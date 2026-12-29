@@ -1,0 +1,274 @@
+# Source First
+
+**Start here:** [Try it, verify it and go back safely](MIGRATION.md). The two panes share one task. Neovim owns the source and review; Pi owns the conversation. Switching tasks is not the same as sending a message.
+
+An opt-in terminal workspace, not a replacement for the normal profiles. Run from a trusted checkout:
+
+```sh
+source-first --doctor
+source-first --ghostty .    # new Ghostty instance, separate config
+source-first .              # attach here, or open Ghostty if already in another tmux
+source-first --detach .     # prepare without taking focus
+source-first --pick         # search open and recently visited projects
+source-first --pick-session # switch to an existing project session only
+source-first --fleet        # list existing tasks, leads and active entry counts
+source-first --pick-agent   # switch to an existing task; never send or start one
+source-first --task retry . # open/create an independent task
+source-first --task main .  # return to the original checkout
+```
+
+The executable lives in `scripts/.local/bin/source-first` (the `scripts` Stow package). Run it in place or via a symlink, not a standalone copy. Use `~/.local/bin/source-first` if your shell hasn't refreshed its command cache. Requires Python 3.9+, Git, tmux 3.5+ with `tmux-256color` terminfo, Neovim and Pi. The tested stack uses tmux 3.6a, Neovim 0.11.6 and Pi 1.12.0. The Ghostty config was validated with 1.4.0. Normal launches never install or update packages.
+
+## Visual profile
+
+- Ghostty uses its built-in Catppuccin Mocha palette with Menlo 13 pt, a mauve cursor and slightly taller cells. Use `--ghostty` to get this profile, rather than the current terminal's settings.
+- tmux shows a readable project, the final four characters of its checkout fingerprint, task, zoom state and focused pane. The full session ID still controls targeting. Check the path in the project picker before switching. Hints shorten below 130 columns and disappear below 90; use `Ctrl-S m` to zoom.
+- Neovim shows path, file type, read-only and unsaved flags above the buffer. Its lower bar shows mode, checkout branch and position. The branch updates on entry, directory change, return to the editor and completion of a shell command.
+- `source-first-mocha.json` is the shared Pi/Neovim palette. Pi loads it with `--theme` and `--use-theme` for this launch only. Pi retains its native header, footer, model/effort controls and extension system. The optional Vim prompt extends Pi's own editor.
+
+**Upgrading an open workspace:** reattaching does not replace running applications. To try the new UI without closing them, run the following from the dotfiles root, choosing a different trusted checkout. The first command applies tmux settings to the private server only. Existing Pi and Neovim processes keep their current themes.
+
+```sh
+tmux -S "${XDG_STATE_HOME:-$HOME/.local/state}/source-first/tmux.sock" source-file "$PWD/source-first/tmux.conf"
+source-first --ghostty /path/to/another/checkout
+```
+
+For an existing project, save work, exit both programs, then close its old tmux window with `Ctrl-S &` and confirm. Reopen the project with the launcher. Don't use the restart key to upgrade an old Pi pane: tmux would reuse its original command line.
+
+## Use
+
+Neovim starts on the left with recent files and a file tree. Press Enter to open a file, `Space e` to hide or show the tree, `Space sf` to search and `Space ww` to write. Press `Space` and wait to see every shortcut. Clean files refresh on focus, buffer entry or cursor idle, and while you work in the paired Pi pane. [Your place is kept](#watch-edits-land) when they do. Unsaved buffers are not force-reloaded. This does not lock files against external writers.
+
+**`Ctrl-H/J/K/L` move left/down/up/right, without a prefix: first between Neovim's own splits, then between panes.** H/L stop at the edge instead of wrapping. J/K go to the focused program when there is no pane in that direction, so `Ctrl-J` can still add a line in a bottommost Pi prompt. Changing pane leaves zoom. These are directions, not fixed Neovim/Pi destinations.
+
+**`Ctrl-E` opens projects directly**, including recently visited Git roots. It replaces `Ctrl-S p`; `p` and `n` now navigate windows. To send a program its native `Ctrl-E`, press `Ctrl-S`, release, then `Ctrl-E`.
+
+For the other actions press `Ctrl-S`, release, then press:
+
+| Key | Action |
+| --- | --- |
+| `\|` / `v` | Choose what to open to the right |
+| `-` | Choose what to open below |
+| `o` | Choose what to open in a new window |
+| `h` / `j` / `k` / `l` | Resize left/down/up/right by 20 columns / 7 rows. Repeat these letters without the prefix while resize-repeat mode is active. |
+| `Ctrl-H/J/K/L/E` | Send the native control key to the focused program. Keep Ctrl held for the second key: `Ctrl-S Ctrl-L` opens Pi's model picker; `Ctrl-S l` resizes. |
+| `p` / `n` | Previous / next window |
+| `m` | Zoom or restore the active pane |
+| `s` | Search open project sessions in the themed modal (fzf) |
+| `f` | Search the agent fleet across projects; Enter switches task, Esc cancels |
+| `t` | Open/create a named task; blank Enter cancels |
+| `w` | Browse windows and panes in the tmux tree |
+| `1`–`9` / `a` | Switch by window number / return to the previous window |
+| `x` | Close the focused pane after confirmation; save work first |
+| `d` | Detach, leaving processes running |
+| `r` | Restart an exited pane, never replace a running one |
+| `Ctrl-S` | Forward literal Ctrl-S |
+
+### Open a pane: where, then what
+
+Choose the location first: `Ctrl-S |` (or `Ctrl-S v`) for **Open right**, `Ctrl-S -` for **Open below**, or `Ctrl-S o` for **New window**. Then choose an item by its menu key or use the arrow keys and Enter. **Shell is first, so Enter opens a shell. Esc opens nothing.**
+
+| Menu | Items |
+| --- | --- |
+| Open right / Open below | Shell (`s`), Pi (`p`), Neovim (`e`), Lazygit (`g`), Command… (`:`) |
+| New window | Shell (`s`), New task (`t`), Lazygit (`g`), Command… (`:`) |
+
+Pi and Neovim are offered only in task windows. Each task has at most one of each: choosing one that is already open focuses it rather than creating a duplicate. Use **New task** when you need a separate Neovim/Pi pair and worktree.
+
+A shell pane closes when its shell exits. Lazygit closes on success but stays visible on failure. Command runs through the shell **non-interactively**, so do not rely on interactive aliases; use executable names or explicit shell commands. Its output stays visible after exit until you close the pane; `Ctrl-S r` runs that command again. Extra panes and utility windows are real processes, not read-only previews.
+
+**Bring back a closed Pi pane:** in its task window, press `Ctrl-S v`, then `p` (or choose Pi from Open below). The replacement rejoins the running Neovim's pair and continues the task's latest saved conversation. If Pi is already open, this only focuses it. Closing Pi loses its unsent draft and staged snapshots; continuing a saved conversation does not recover them. A task window created before pairing metadata was recorded can show **“This Neovim predates pairing”**. Save its buffers and quit that Neovim with `:qa`. In its exited source pane, press `Ctrl-S x` and confirm to close it; then press `Ctrl-S |` and choose Neovim (`e`) to reopen with the task's pair. Do not use `Ctrl-S r` for this migration: the old command line has no recorded pair.
+
+## Pi conversation
+
+Install once with `source-first --setup-pi`, then check `source-first --doctor`. This fetches **pi-vim 0.16.0** using npm with package scripts disabled, verifies the pinned SHA-512 digest before extraction and installs the editor and a versioned adapter into `${XDG_DATA_HOME:-$HOME/.local/share}/source-first`. Use `npm_config_offline=true` if the package is cached. No global Pi packages, keybinding files or settings are written by the installer. Rerun setup after editing the adapter. New task windows use the updated profile. Reattaching, respawning and `/reload` do not update an old pane's command line.
+
+**Check for the INSERT or NORMAL badge and the review hint before typing.** Without the adapter, including old panes and explicit native mode, Pi's normal Enter can submit immediately. Do not enable another prompt editor in the same Pi process. If an editor conflict is detected, input is blocked; Ctrl-D exits. To opt out, use `SOURCE_FIRST_NATIVE_PI=1 source-first --detach /another/checkout` for a **new** workspace. Extension load failures or Pi upgrades can change input behavior; verify on a disposable draft first.
+
+| Keys in the lead Pi prompt | Action |
+| --- | --- |
+| `Esc` / `i`, `a`, `A` | Dismiss suggestions first, then Normal / Insert. Repeated Esc does not interrupt a run. |
+| `h j k l`, `w b`, `ciw`, `dd`, `u`, `v`, `y`, `p` | Vim motions, changes, undo, selection and the prompt-local register. No OS clipboard mirroring. Paste terminal text in Insert. |
+| Insert `Enter` / native `Ctrl-J` | New line. With suggestions, Enter accepts a completion without sending. If a pane is below, `Ctrl-J` moves there; use `Ctrl-S Ctrl-J` to send the native key. |
+| `Shift-Enter` or Normal `Enter` | Review the expanded draft, including slash input and shell commands. During a run, a regular prompt steers. |
+| `Alt-Enter` | Review a follow-up during a run; regular submission when idle. |
+| Review `j/k`, `Ctrl-Y`, `Esc` | Scroll, confirm once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
+| `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
+| `Ctrl-S Ctrl-L`, `Ctrl-P`, `Shift-Tab` | Model picker, cycle model, cycle reasoning effort. Keep Ctrl held for the second key; `Ctrl-S l` resizes instead. |
+| `Ctrl-O`, `Ctrl-T`, `Ctrl-G` | Native tool output expansion, thinking visibility, external prompt editor. |
+| `F7` | Inspect this lead and its children, without changing the draft or recipient. |
+| `F9` | [Open code Pi mentioned](#open-what-pi-mentions) in Neovim. |
+| `Ctrl-Alt-T` or `/toolbox [filter]` | Inspect active (`+`) versus inactive (`-`) tools, exposure and observed call/error counts since load. Enter for details, Esc to dismiss. This does not change tools or permissions. |
+
+The preview displays the prompt text before Pi processes commands, templates, skills or other extensions. It is not the final provider payload or a permission prompt. It guards keyboard submissions from this editor, not independent extension API calls. The adapter uses Pi's internal submit method to retain paste expansion and undo behavior; retest on upgrades. It disables pi-vim's Ex-to-Pi dispatch. Use native slash commands such as `/model`, `/thinking`, `/session`, `/tree` and `/hotkeys` via review. There is no automatic source attachment or child-agent routing.
+
+Detaching preserves a live draft. **Exiting Pi does not.** Save drafts separately before closing. Reopening Pi through the pane menu continues the task's latest saved conversation; `/resume` lets you choose another saved conversation. A fresh task's first launch starts a new one.
+
+## Follow concurrent work
+
+- **Across projects:** `Ctrl-S f` opens the same list as `source-first --fleet`. Check the checkout path and task, not just the project name. Enter switches to the task with its last active pane; it does not focus Pi or send input. Esc cancels. The picker needs fzf; the list does not.
+- **From source:** `Space pt` reads the paired lead into a Neovim drawer. `r` requests a fresh snapshot; `q` closes it. An unavailable lead never falls back to a different task.
+- **From the Pi prompt:** `F7`, then `j/k` and Enter for details. Esc backs out, then closes. `r` refreshes. The panel shows the lead session, model, effort, active children and a bounded list of recent background outcomes. Foreground entries disappear when they finish. Labels, activity, token counts and goals depend on what the extension reports. A selected child is for inspection only. Close the panel before using interrupt or submit keys.
+- **To delegate:** ask the intended lead explicitly. For example: “Use a read-only scout to trace this caller, and a reviewer to check the patch. Return file:line evidence. Do not edit.” A request is not a permission boundary. Use separate task worktrees for concurrent writers. For detailed transcripts, steering or stopping an individual run, use the installed `/subagents-fleet` and verify its target. Native `/intercom` remains separate. Availability depends on your extensions.
+
+The task strip shows lead activity and `+N` active fleet entries. An entry may be a workflow coordinator, not just an individual child; do not treat this as a headcount. `! fleet` means a lead reported a blocking prompt during a run or ended in error, even on another project. This is passive: no bell, notification text, automatic switch or automatic response. `working`, `waiting`, `done`, `error` and `stopped` describe Pi lifecycle events, not file safety or test results. A lead can finish while background children continue. Only prompts that emit Pi's UI events can signal waiting; native menus and shortcut dialogs may not. Inspect the lead when in doubt.
+
+Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in LIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state and a count are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
+
+## Share source with the lead
+
+Use a **new task or project window** after installing the current adapter. Both panes must have launched together with a pair ID. Existing windows stay untouched. For example, in a Git repository with a commit, use `source-first --task context-demo .` for a separate worktree at HEAD. It will not include uncommitted edits from the original checkout.
+
+| From Neovim | Action |
+| --- | --- |
+| `Space pa` | Stage the current line or exact Visual selection from memory. Modified buffers are marked unsaved. |
+| `Space pb` | Stage the relative path only. No file contents. |
+| `Space pl` | Stage the path and cursor line number only. |
+| `Space pa` in a patch view | Stage the hunk under the cursor, or the lines you selected with `V`. On the heading lines it stages the whole patch. |
+| `Space pb` in a patch or the changes list | Stage that file's path. |
+| `Space pm` / `Space pe` | Choose the model / effort for the paired conversation, without leaving the source. |
+| `Space pi` | Explicitly focus the paired Pi. Use `Ctrl-H/J/K/L` to return toward the source pane. |
+
+Try `V j j` → `Space pa`. The cursor, selection, registers and disk file stay put. Pi shows a staged count beside the untouched draft. **No message is sent.** Check the task and session suffix in Neovim's acknowledgement against Pi's review screen. In Pi:
+
+1. Use `F6` to inspect the list, `j/k` to select, `d` to remove one, `Esc` to close.
+2. Type a question. `Shift-Enter` reviews the combined text, or `Alt-Enter` reviews a follow-up. Scroll with `j/k`; cancel with `Esc`. Only `Ctrl-Y` confirms.
+3. Unsubmitted snapshots are independent of the prompt text. Clearing or changing the prompt doesn't clear them. Remove them before running slash or shell commands. Once confirmed, the combined text belongs to Pi's normal history or queue. Removing a staged item cannot recall a sent message.
+
+Snapshots are frozen at capture time, not linked to later buffer changes. Path and line references describe the file on disk, which can differ from the buffer. Review sensitive content before sharing. Up to eight distinct items, 32 KiB per selection and 64 KiB total. Only named buffers inside the paired checkout are supported. Attachments are in memory only until confirmed; switching Pi sessions, navigating its conversation tree, reloading or exiting clears them. Switching **tmux** tasks leaves each live conversation intact.
+
+**Patches** arrive as a `diff` block labelled with what they compare, such as `send.ts:9–14 (HEAD → disk)`. They contain exactly what the view shows, as it was when you opened or refreshed it. Line numbers belong to the right-hand side.
+
+**Model and effort** change only the current Pi session, as `Ctrl-S Ctrl-L` and `Shift-Tab` do. Your saved defaults, other tasks and running subagents keep theirs. A new model can bring its own effort level, which the acknowledgement shows. If Pi is working, the change applies from its next request. It is refused while a review, tray or menu is open in Pi.
+
+The bridge uses an owner-only Unix socket directory and checks the tmux roles, live pane IDs and PIDs, checkout, task, pair ID and session registration. It never types into a terminal, changes focus during staging or writes snippets to a staging file. It refuses an ambiguous, disconnected or mismatched pair and won't stage during review or a blocking dialog. Check the tray before retrying a timed-out request. This is local routing, not isolation from other processes running under your account. There is no fallback to another Pi, a child agent or the clipboard.
+
+## Open what Pi mentions
+
+- **From Pi:** `F9` lists the files and lines in its latest replies, its own edits and its subagents' findings. `j/k` choose, `Enter` opens one in the paired Neovim and moves you there, `Esc` closes. Your draft stays as it was.
+- **From Neovim:** `Space po` shows the same list with a preview.
+- `Ctrl-O` returns to where you were reading. Unsaved changes in the current file are kept.
+
+Only existing files inside this checkout are listed. A bare name such as `charges.ts:34` counts if exactly one file matches. The list covers the last three exchanges, up to 40 places. Line numbers are Pi's: later edits can have moved the code. Nothing opens by itself.
+
+Both programs must be from the same task window and this version. If Pi asks you to restart Neovim, use `:qa`, then `Ctrl-S r`.
+
+## Watch edits land
+
+When a file you are reading changes on disk, the line under your cursor stays on the same row, even if code was added above it or the line was rewritten. Other splits and lowercase marks follow too.
+
+New and changed lines are tinted green, and the bar above counts them. `]e` and `[e` jump between them. `Esc` in that file, or saving it, marks them as seen. They cover changes since you last did so, from **any** program; use `Space gd` for everything uncommitted. Files over 20,000 lines or 2 MB refresh without this. A file with unsaved changes is never refreshed.
+
+## Source navigation
+
+Run `source-first --setup-editor` once per machine if `source-first --doctor` reports a missing runtime. This copies the **local** plugins listed in `nvim/editor-lock.json` at those exact commits (about 80 MB), plus their compiled parts and matching Tree-sitter parsers. The installer expects trusted checkouts under `~/.local/share/nvim/lazy` (or run `python3 source-first/setup-editor.py --cache PATH`). It does not fetch missing packages or update the daily profile. lazy.nvim only loads this copy: `:Lazy` is for looking, and installing, updating and checking are switched off. To move to newer plugins, update your daily profile, copy the commits you want into the lock and rerun setup. Without a snapshot the file browser and ordinary Vim editing remain available.
+
+**Existing windows:** save any open buffers and quit only the Source First Neovim with `:qa`, then use `Ctrl-S r` in that exited pane. Leave Pi running. New windows use the runtime immediately. To check the current file, run `:SourceHealth`.
+
+| Normal-mode keys | Action |
+| --- | --- |
+| `Space sf` / `Space sg` / `Space sw` | Find files / live grep / search word under cursor |
+| `Space Space` / `Space /` | Switch buffers / fuzzy search current buffer |
+| `Space sr` / `Space sk` / `Space sh` | Resume picker / find shortcut / search help |
+| `gd` or `grd` / `grr` / `Ctrl-O` | Definition / references / jump back |
+| `gri` / `grt` / `K` | Implementation / type definition / hover |
+| `gO` / `gW` | Document / workspace symbols |
+| `Space ci` / `Space co` | Incoming callers / outgoing calls (when the server supports call hierarchy) |
+| `[d` / `]d` / `Space d` | Previous / next diagnostic / details |
+| `Space sd` / `Space q` | Search diagnostics / current buffer location list |
+| `grn` / `gra` / `Space f` | Rename / code action / format |
+| `grv` / `grD` / `Space ih` | Definition in a split / declaration / toggle inlay hints |
+| `Space s.` / `Space s/` / `Space st` | Recent files here / search open files / TODO comments |
+
+Pickers use Enter to select and Esc to cancel. File and text search use ripgrep, include hidden files, exclude Git metadata and respect ignore rules. In Insert mode, completion appears as you type or with `Ctrl-Space`; select with `Ctrl-N`/`Ctrl-P` and accept with `Ctrl-Y`. **Files are formatted when you save**, except C and C++. `:FormatOnSave off` stops that for the session, which avoids noisy diffs where a project uses another style. Symbol navigation, completion, formatting and edits depend on the server's capabilities; rename and code actions can edit multiple files.
+
+Language servers are resolved from PATH or the existing Mason binaries (`SOURCE_FIRST_MASON_BIN` overrides the fallback). These executables are shared; their versions are not pinned by the plugin lock. Enabled when available: TypeScript/JavaScript, Python, Lua, Rust, C/C++, Svelte, Java (JDTLS with Java 21+, per-root cache), Dart and TeX. Svelte cross-language symbols may need the project's TypeScript plugin. Rust uses the workspace toolchain and Clippy. Use trusted repositories: servers may run project code. 
+
+### Files
+
+| In the tree | Action |
+| --- | --- |
+| `Enter` or `l` / `v` | Open / open in a split |
+| `h` | Close the folder |
+| `a` / `r` / `d` | Create / rename / delete, with confirmation |
+| `x` / `c` / `p` | Cut / copy / paste |
+| `H` / `I` / `f` | Toggle dotfiles / ignored files / filter by name |
+| `?` | All tree keys |
+
+`Space E` finds the current file. Marks on the right: `M` changed, `S` staged, `+` new, `D` deleted, `!` conflict, `●` unsaved, plus the worst diagnostic. The tree follows files written by agents.
+
+### Splits, tabs and languages
+
+| Keys | Action |
+| --- | --- |
+| `Space ww` | Write, unless the file changed on disk |
+| `Space wv` / `ws` / `wx` / `wo` | Split right / below / close / keep only this one |
+| `Space to` / `tn` / `tp` / `tx` / `t1`–`t9` | Tabs: open / next / previous / close / go to |
+| `Space R…` | Rust: run, test, clippy, build, debug (`F5`, `F9`–`F11` while debugging) |
+| `Space J…` / `Space F…` | Java refactoring and tests / Flutter |
+| `Space j…` | Jupyter cells (`# %%`) and `.ipynb` files, through the daily profile's Python host |
+| `Space t…` in TeX / `Space m…` | VimTeX / Markdown preview |
+| `Space a…` | Claude Code in a Neovim split, separate from the paired Pi |
+| `:DBUI` / `:Mason` | Databases / shared language tools |
+
+The Rust, notebook and Java helpers are links to the daily profile's files, so there is one copy to edit. Differences from the daily profile: `Space gd` opens the live changes drawer and `Space gD` Diffview; `Space ww` writes; `Space p` talks to the paired Pi instead of opening one inside Neovim.
+
+## Review and manual edits
+
+The status line separates Git changes from unsaved buffers. Git does **not** establish who made a change. Review the task's checkout, including any changes that predate the agent. A visible, attached Source First window refreshes about every 3.5 seconds, including while Pi has focus. Re-entering Neovim, writing or finishing a shell command also refreshes the list. The review root stays at the original checkout even after `:lcd`.
+
+| Neovim | Action |
+| --- | --- |
+| `Space gd` | Live changes drawer. Git's two columns are index and worktree. `??` means untracked; an extra `+` marks an unsaved draft and `!` a disk conflict. |
+| `Space gv` / `Space gu` | Current file: HEAD to disk / disk to unsaved draft. |
+| `Space gD` / `Space gH` / `Space gc` | Diffview / history of this file / close it. |
+| `Space gb` / `Space gl` / `Space gn` | Toggle line blame / Lazygit / Neogit. Lazygit and Neogit can change Git. |
+| `[h` / `]h` / `Space gh` | Previous / next hunk / hunk preview, using the pinned Gitsigns runtime. |
+| Inside the drawer: `v` / `s` / `w` / `b` | Overall patch / staged / unstaged / unsaved. **These only view changes**; they never stage, write or reset. |
+| `Enter` / `r` / `q` or `Esc` | Open source / refresh / go back or close. Patch views are frozen snapshots; `[h` and `]h` jump between hunks. |
+| `Space gt` | Inspect the last explicit local check. Press `r` to compare the current snapshot, not rerun the command. |
+
+Review uses one read-only floating window. Closing it restores the source view. It does not use your quickfix or location lists. Binary files get Git's summary. Oversized patches are marked truncated; draft comparison supports regular UTF-8 files up to 2 MiB with Unix or DOS line endings. References to deleted files can still be reviewed. Git status above 2 MiB is unavailable rather than silently incomplete.
+
+**Taking over:** ask the lead to pause writes and wait for acknowledgement, or explicitly interrupt it. Neither a request nor the editor's guard is a file lock. Use `Enter` to open the real file, edit normally and inspect `Space gu` before `Space ww`. If the file's identity, size or timestamps changed, the shortcut refuses to write. Keep the draft, compare both versions, and resolve deliberately. Native Ex writes retain their own semantics. Use `Space pa` to share the revised selection when ready.
+
+**Local checks:** in a trusted checkout, run e.g. `:SourceCheck npm test -- send.test.ts`. This executes exactly the program and space-separated arguments you enter, without shell expansion. Escape spaces in a single argument with a backslash. No commands run automatically. Use non-interactive, finite checks; the runner requests termination after 120 seconds and bounds captured output. Closing the drawer does not stop a check. Only the most recent invocation in this editor is retained. The exit code is not proof that tests ran or that the whole suite passed.
+
+Evidence is for **disk only**, not unsaved buffers or Pi's reported tests. Explicit checks fingerprint the checkout before and after execution; opening or refreshing Checks compares it again. This reads tracked files, the index and non-ignored untracked files. Changes invalidate the result. Ignored files, external dependencies, environment changes and transient changes between snapshots are not covered. The scan is not atomic. Unsupported or oversized snapshots show historical results only. No check writes to the Git index on the runner's behalf; the program you choose can modify real files.
+
+## Projects and tasks
+
+Run `source-first --doctor` to see the discovered binaries. Both project/session pickers use fzf (tested with 0.70.0; multiline entries, ghost text and footer support required). `Ctrl-E` includes recent Git roots; `Ctrl-S s` lists only open sessions and never creates one. Both use the reference's mauve-bordered modal, title strip, search field, two-line rows, activity column and keyboard footer. Rows show real task names and checkout paths; waiting/working/done labels reflect verified Pi telemetry, not review approval. Unavailable telemetry is explicit. The live list is a snapshot taken when opened. Escape cancels, Enter chooses; switching preserves the destination's active task and pane. `Ctrl-S w` remains the native tmux-tree fallback without fzf. If zoxide is installed, it includes existing Git roots from `zoxide query -l`, deduplicating visits to subdirectories. Nothing is cloned or launched until you select a project. Use the full path on the command line for a project not listed. The popup bindings require `source-first` on the private tmux server's PATH.
+
+Each project is one tmux session. A task is one persistent window with its own Neovim and Pi processes and optional utility panes. The project can also have standalone shell, Lazygit or Command windows, created through `Ctrl-S o`. Switching back restores its active pane and live draft while those processes are running. Multiple clients attached to the same tmux session share its active window. A project launch without a task resumes the current window. If the first launch specifies a task, only that task starts. Request `main` to open the original directory.
+
+- `main` means **the original checkout**, regardless of the name of its Git branch. Use it to work with existing local changes. Non-Git directories can use only main.
+- Other names must start with a lowercase letter and contain at most 32 lowercase letters, digits, underscores or hyphens. The first use creates a branch `sf/<checkout-key>/<task>` and a Git worktree in `$XDG_STATE_HOME/source-first/worktrees/<project>/<task>` (default state home: `~/.local/state`). This is a real Git operation. It starts at the original checkout's **committed HEAD**. It does not copy staged, unstaged, untracked or unsaved work, even when invoked from another task.
+- Reusing the name or launching from a managed worktree opens that task. Closing a window does not remove the worktree. Reopen with the same name. If the branch or registration is unexpected, inspect `git worktree list` before continuing. No automatic resets, merges, branch deletion or pruning. After integrating changes, save and exit both panes before manually removing an unused clean worktree with `git worktree remove <path>`.
+- The picker operates on verified client and window IDs. The checkout fingerprint and task name identify the workspace; window numbers are only for navigation. `--detach` creates missing windows without selecting them.
+
+## Isolation
+
+- The launcher resolves the checkout root (or the directory outside Git). Independently created Git worktrees have their own project sessions; only Source First's managed task worktrees are grouped with their owner.
+- State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/source-first`. Only the dedicated `tmux.sock` loads `tmux.conf`. No TPM, user tmux reload or simulated keystrokes are used to create panes. Explicit Shell panes use your configured shell and its normal startup files. As with any tmux server, its initial environment persists. Restart the private server after changing provider credentials in environment variables or the tmux profile.
+- `NVIM_APPNAME=nvim-source-first` and `-u` keep Neovim separate from the regular config, data and undo history. The runtime uses its own lock, not your daily editor's configuration.
+- The lead Pi process uses `--session-dir` under `pi/<project>` for main and `pi/<project>.<task>` for named tasks in the state directory. **Login, settings, models, extensions and project trust are shared** with normal Pi. Changing Pi settings here can affect normal Pi. This is not a sandbox. The checkout and files you edit are real.
+
+## Verify and roll back
+
+From the dotfiles root, use `bash tests/source-acceptance.sh --check` for preflight and `bash tests/source-acceptance.sh` for the complete offline regression suite. This includes a real attached terminal workflow, project/session pickers, the pane menus, fleet switching and a simulated child-status service. The optional macOS-only `python3 tests/source-child.py` also drives a real lead and two real pi-subagents processes with a loopback model. It needs the specific installed Pi and extension versions noted in that file. Neither test authenticates to a cloud provider.
+
+For individual checks run `bash tests/source-first.sh` for the baseline and `bash tests/source-editor.sh` for the installed runtime (requires TypeScript, Pyright and Lua language servers). Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
+
+Detaching leaves agents running. Before resuming edits in the same checkout, verify that any agents writing there have finished or deliberately stop them. Then detach and launch your regular tools. To retire this profile, first save your work and exit all applications, including utility panes and windows, in **every project**. Keep the state directory: it can contain real working copies, not just caches. Inspect the dedicated server before stopping it. Never use a bare `tmux kill-server`.
+
+```sh
+sock="${XDG_STATE_HOME:-$HOME/.local/state}/source-first/tmux.sock"
+tmux -S "$sock" list-panes -a -F '#S #W #{pane_id} exited=#{pane_dead} #{pane_current_command}'
+# Only after confirming all work is saved and all applications have exited:
+tmux -S "$sock" kill-server
+# Optional: inspect the link before removing it. Keep history and backups.
+ls -l "$HOME/.local/bin/source-first"
+# Only if it is the Source First symlink into this checkout:
+# unlink "$HOME/.local/bin/source-first"
+```

@@ -1,0 +1,206 @@
+/** One same-user socket per lead for staging source and reading agent status. */
+import type { Agents } from "./agents.ts";
+import type { Place } from "./places.ts";
+import type { Engine } from "./engine.ts";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+
+type Item = { label: string; body: string; sample?: string };
+type Request = {
+  token: string; source: string; target: string; pid: number;
+  project: string; task: string; window: string; cwd: string;
+  kind: "code" | "patch" | "location" | "path" | "inspect" | "places" | "engine" | "model" | "effort";
+  path: string; modified: boolean;
+  first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
+  provider?: string; id?: string; level?: string;
+};
+// What a patch compares. The line numbers in its label belong to the right-hand side.
+const sides: Record<string, string> = {
+  all: "HEAD → disk", staged: "HEAD → index", work: "index → disk", draft: "disk → unsaved draft",
+};
+
+function itemFor(r: Request): Item {
+  if (typeof r.path !== "string" || r.path.length > 1024 ||
+      /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(r.path) ||
+      r.path.split("/").some(p => ["", ".", "..", ".git"].includes(p))) throw Error();
+  let label = r.path;
+  if (r.kind !== "path") {
+    const { first, last } = r;
+    if (!first || !last || !Number.isSafeInteger(first) || !Number.isSafeInteger(last)
+        || first < 1 || last < first) throw Error();
+    label += ":" + first + (first === last ? "" : "–" + last);
+  }
+  if (r.kind === "patch") {
+    if (typeof r.side !== "string" || !Object.hasOwn(sides, r.side)) throw Error();
+    label += " (" + sides[r.side] + (r.clipped ? ", patch cut short" : "") + ")";
+  } else if (r.modified) label += r.kind === "code" ? " (unsaved)" : " (disk only; buffer modified)";
+  if (r.kind === "path" || r.kind === "location") return { label, body: "Reference: " + label };
+  if ((r.kind !== "code" && r.kind !== "patch") || typeof r.text !== "string" || Buffer.byteLength(r.text) > 32768 ||
+      /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(r.text)) throw Error();
+  // Delimit literal snippets even when they contain Markdown fences.
+  const fence = "`".repeat(Math.max(3, ...Array.from(r.text.matchAll(/`+/g), m => m[0].length + 1)));
+  const sample = r.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+  return { label, body: [(r.kind === "patch" ? "Patch: " : "Snapshot: ") + label,
+    fence + (r.kind === "patch" ? "diff" : ""), r.text, fence].join("\n"), sample: sample || "(blank)" };
+}
+
+export class Tray {
+  private items: Item[] = [];
+  private selected = 0;
+  open = false;
+  generation = 0;
+  get count() { return this.items.length; }
+  clear() { this.generation++; this.items = []; this.open = false; this.selected = 0; }
+
+  append(item: Item) {
+    if (this.items.some(i => i.body === item.body)) return "Already staged";
+    if (this.count >= 8 || Buffer.byteLength(this.payload("") + "\n\n" + item.body) > 65536) return undefined;
+    this.items.push(item);
+    return "Staged " + this.count;
+  }
+
+  payload(text: string) {
+    if (!this.count) return text;
+    return [text, "[Source context]", ...this.items.map(i => i.body)].filter(Boolean).join("\n\n");
+  }
+
+  render(ctx: ExtensionContext, width: number) {
+    const line = (s: string) => truncateToWidth(s, width);
+    if (!this.count) return [];
+    const header = this.open ? "Context · j/k select · d remove · Esc"
+      : "F6 · " + this.count + " staged · " + this.items[this.count - 1].label;
+    const rows = [ctx.ui.theme.fg("accent", line(header))];
+    if (this.open) this.items.forEach((item, i) => {
+      const row = line((i === this.selected ? "› " : "  ") + (item.sample ? "CODE  " : "REF   ") + item.label);
+      rows.push(i === this.selected ? ctx.ui.theme.fg("warning", row) : row);
+    });
+    const sample = this.items[this.selected]?.sample;
+    if (this.open && sample) rows.push(ctx.ui.theme.fg("muted", line("  " + sample)));
+    return rows;
+  }
+
+  input(data: string) {
+    if (!this.open) {
+      if (!this.count || !matchesKey(data, "f6")) return false;
+      this.open = true;
+      this.selected = this.count - 1;
+    } else if (matchesKey(data, "escape") || matchesKey(data, "f6")) this.open = false;
+    else if (data === "j" || matchesKey(data, "down")) this.selected = Math.min(this.count - 1, this.selected + 1);
+    else if (data === "k" || matchesKey(data, "up")) this.selected = Math.max(0, this.selected - 1);
+    else if (data === "d") {
+      this.items.splice(this.selected, 1);
+      this.selected = Math.max(0, Math.min(this.selected, this.count - 1));
+      if (!this.count) this.open = false;
+    }
+    return true;
+  }
+}
+
+function tmux(...args: string[]) {
+  return execFileSync("tmux", args, { encoding: "utf8", timeout: 750, stdio: ["ignore", "pipe", "ignore"] }).trimEnd();
+}
+
+export function listen(ctx: ExtensionContext, tray: Tray, available: () => boolean, redraw: () => void, agents: Agents,
+                       places: () => Place[], engine: Engine) {
+  const { SOURCE_FIRST_PAIR: pair, TMUX_PANE: pane } = process.env;
+  if (!pair || !/^[0-9a-f]{32}$/.test(pair) || !pane || !/^%\d+$/.test(pane)) return;
+  const id = ctx.sessionManager.getSessionId();
+  const cwd = realpathSync(ctx.cwd);
+  const dir = mkdtempSync("/tmp/sf-ctx-"); // mode 0700; short enough for Darwin sockaddr_un
+  const token = pair + ":" + process.pid + ":" + dir.slice(-6);
+  const sockets = new Set<Socket>();
+  let active = true;
+
+  async function receive(r: Request) {
+    if (!active || r.token !== token || r.target !== pane || r.cwd !== cwd ||
+        !/^%\d+$/.test(r.source) || ctx.sessionManager.getSessionId() !== id) throw Error();
+    // Recheck both live pane identities at delivery, independent of layout or focus.
+    const fmt = "#{session_name}|#{window_id}|#{@sf-project}|#{@sf-task}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{@sf-role}|#{@sf-context}";
+    const panes = tmux("list-panes", "-t", pane!, "-F", fmt).split("\n");
+    const prefix = [r.project, r.window, r.project, r.task].join("|") + "|";
+    if (!panes.includes(prefix + [pane, process.pid, 0, "PI", token].join("|")) ||
+        !panes.includes(prefix + [r.source, r.pid, 0, "SOURCE", ""].join("|"))) throw Error();
+    if (r.kind === "places") return { ok: true, lines: places() };
+    if (r.kind === "inspect") return { ok: true, lines: await agents.snapshot() };
+    if (r.kind === "engine") return { ok: true, lines: engine.choices() };
+    if (!available() || tray.open) return { ok: false, message: "Close the Pi menu or review first" };
+    if (r.kind === "model" || r.kind === "effort") {
+      const result = await engine.apply(r.kind, r);
+      redraw();
+      return { ...result, session: id.slice(-8) };
+    }
+    const message = tray.append(itemFor(r));
+    if (!message) return { ok: false, message: "Context full (8 items or 64 KiB); F6 to remove" };
+    redraw();
+    return { ok: true, message, session: id.slice(-8) };
+  }
+
+  const server = createServer(socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(2000, () => socket.destroy());
+    let frame = "";
+    socket.setEncoding("utf8");
+    socket.on("data", async chunk => {
+      frame += chunk;
+      if (frame.length > 128 * 1024) return socket.destroy();
+      if (!frame.includes("\n")) return;
+      socket.pause();
+      let reply;
+      socket.setTimeout(3500);
+      try { reply = await receive(JSON.parse(frame)); }
+      catch { reply = { ok: false, message: "Invalid snapshot or changed workspace; check the paired lead" }; }
+      socket.end(JSON.stringify(reply) + "\n");
+    });
+  });
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    try {
+      tmux("if-shell", "-F", "-t", pane, "#{==:#{@sf-context}," + token + "}",
+        "set-option -pu -t " + pane + " @sf-context");
+    } catch { /* pane already gone */ }
+    for (const socket of sockets) socket.destroy();
+    return new Promise<void>(resolve => server.close(() => {
+      try { rmdirSync(dir); } catch { /* never recursively remove */ }
+      resolve();
+    }));
+  };
+  const failed = () => {
+    if (active) ctx.ui.notify("Source link unavailable; prompt editing still works.", "warning");
+    stop();
+  };
+  server.on("error", failed);
+  server.listen(dir + "/lead.sock", () => {
+    if (!active) return;
+    try {
+      const [pid, role, win] = tmux("display-message", "-p", "-t", pane, "#{pane_pid}:#{@sf-role}:#{window_id}").split(":");
+      if (pid !== String(process.pid) || role !== "PI" || !/^@\d+$/.test(win)) return failed();
+      tmux("set-option", "-p", "-t", pane, "@sf-context", token);
+      // Only fixed state labels, a public count and pane identity cross into
+      // tmux. Nothing here prints terminal output, rings a bell or moves focus.
+      let previous = "";
+      agents.connect((state, total) => {
+        const count = total === undefined ? "?" : String(total);
+        const key = state + ":" + count;
+        if (!active || key === previous) return;
+        const values = {
+          "@sf-state": state, "@sf-children": count, "@sf-pid": String(process.pid),
+          "@sf-owner": token, "@sf-window": win,
+        };
+        const guard = "#{&&:#{==:#{pane_pid}," + process.pid + "},#{==:#{@sf-context}," + token + "}}";
+        const command = Object.entries(values).map(([name, value]) =>
+          "set-option -p -t " + pane + " " + name + " '" + value + "'").join(" ; ");
+        try {
+          tmux("if-shell", "-F", "-t", pane, guard, command);
+          previous = key;
+        } catch { /* a disconnected server must never interfere with Pi */ }
+      });
+    } catch { failed(); }
+  });
+  return stop;
+}

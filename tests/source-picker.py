@@ -1,0 +1,245 @@
+"""Project/session modal regression: real fzf + attached tmux, stub apps, no network."""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'source-first'))
+import picker
+import projects
+
+
+def unit():
+    root = Path('/tmp/billing-api')
+    agents = [SimpleNamespace(root=root, task='receipts', state='working'),
+              SimpleNamespace(root=root, task='retries', state='waiting')]
+    row = picker.entries({root: 'open'}, agents, 86)[0]
+    assert 'billing-api' in row and '1 working' in row and '1 waiting for you' in row
+    assert '2 tasks · receipts / retries · /tmp/billing-api' in row
+    assert picker.activity([])[0] == 'status unavailable'
+    assert 'not open' in picker.entries({root: 'git'}, [], 86)[0]
+    assert picker.safe('a\x1b[31m\n\t\u202eb') == 'a\\x1b[31m\\n\\t\\u202eb'
+    assert picker.width(picker.fit('项目名字abcdefgh', 9)) <= 9
+    assert picker.width(picker.sides('项目' * 20, 'working', 50)) == 50
+    result = SimpleNamespace(returncode=0, stdout='0\0', check_returncode=lambda: None)
+    with patch('picker.shutil.which', return_value='/bin/fzf'), \
+         patch('picker.subprocess.run', return_value=result) as run:
+        env = dict(PATH='/bin', FZF_DEFAULT_OPTS='--select-1', FZF_DEFAULT_OPTS_FILE='/bad')
+        assert picker.choose({root: 'open'}, agents, env, sessions=True) == root
+        args, kwargs = run.call_args
+        assert '--highlight-line' in args[0] and '--read0' in args[0]
+        assert '--accept-nth=1' in args[0] and '--bind=double-click:ignore,ctrl-j:down,ctrl-k:up' in args[0]
+        assert kwargs['env'] == dict(PATH='/bin')
+        assert 'Ghostty  /  tmux sessions' in ' '.join(args[0])
+        for cols in (96, 60):
+            with patch('picker.columns', return_value=cols):
+                assert picker.choose({root: 'open'}, agents, env) == root
+            footer = next(arg for arg in run.call_args.args[0] if arg.startswith('--footer='))
+            assert 'Ctrl-E' in footer and 'Ctrl-S p' not in footer
+        for value in ('99\0', '0\0junk', '0\n', '/tmp/billing-api\0'):
+            result.stdout = value
+            try:
+                picker.choose({root: 'open'}, agents, env)
+                raise AssertionError('accepted an unknown selection')
+            except SystemExit as error:
+                assert 'unknown project selection' in str(error)
+        for code in (1, 130):
+            result.returncode = code
+            try:
+                picker.choose({root: 'open'}, agents, env)
+                raise AssertionError('cancellation did not stop launch')
+            except SystemExit as error:
+                assert error.code == 0
+    print('PASS: row hierarchy, real telemetry, safe labels, cell widths, IDs and cancellation')
+
+
+class Client:
+    def __init__(self, command, env):
+        self.pid, self.fd = pty.fork()
+        if not self.pid:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 46, 160, 0, 0))
+            os.execvpe(command[0], list(map(str, command)), env)
+        self.seen = b''
+
+    def pump(self, seconds=.1):
+        end = time.monotonic() + seconds
+        while (remaining := end - time.monotonic()) > 0:
+            if select.select([self.fd], [], [], remaining)[0]:
+                try:
+                    self.seen += os.read(self.fd, 65536)
+                except OSError:
+                    return
+
+    def press(self, *keys):
+        for key in keys:
+            os.write(self.fd, key.encode())
+            self.pump(.05)
+
+    def wait(self, text):
+        end = time.monotonic() + 15
+        while time.monotonic() < end:
+            self.pump()
+            if text.encode() in self.seen:
+                return
+        raise AssertionError(f'{text!r} not shown: {self.seen[-5000:]!r}')
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+        os.kill(self.pid, signal.SIGWINCH)
+        self.pump(.3)
+
+    def close(self):
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+        os.close(self.fd)
+
+
+def exercise(tmp):
+    stubs = tmp / 'bin'
+    stubs.mkdir()
+    for name in ('pi', 'nvim'):
+        (stubs / name).write_text('#!/bin/sh\nexec cat\n')
+        (stubs / name).chmod(0o755)
+    # No user HOME, credentials, Git config, zoxide database or Pi extensions.
+    env = dict(PATH=f'{stubs}:{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'),
+               LANG='en_US.UTF-8', TERM='xterm-256color', COLORTERM='truecolor', SHELL='/bin/sh',
+               XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
+               XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', SOURCE_FIRST_NATIVE_PI='1',
+               FZF_DEFAULT_OPTS=f'--select-1 --bind=start:execute-silent(touch {tmp}/pwned)+accept')
+    sock = tmp / 'state/source-first/tmux.sock'
+
+    def run(*args):
+        return subprocess.check_output(list(map(str, args)), cwd=tmp, env=env, text=True).strip()
+
+    def mx(*args):
+        return run('tmux', '-u', '-S', sock, *args)
+
+    def focus():
+        return mx('list-clients', '-F', '#{session_name}:#{pane_id}')
+
+    def shape():
+        return mx('list-panes', '-a', '-F', '#{session_id}:#{window_id}:#{pane_id}:#{pane_pid}')
+
+    def until(check):
+        end = time.monotonic() + 15
+        while not check():
+            assert time.monotonic() < end, f'condition timed out; {client.seen[-2500:]!r}'
+            client.pump()
+
+    def open_modal(key, title):
+        client.seen = b''
+        if key == '\x05':
+            client.press(key)  # Projects are a direct Ctrl-E binding, without the prefix.
+        else:
+            client.press('\x13', key)
+        client.wait(title)
+        client.wait('billing-api')
+        client.wait('Switch project')
+        client.wait('choose')
+
+    def cancel_modal():
+        client.press('\x1b')
+        ttys = '|'.join(mx('list-clients', '-F', '#{client_name}').splitlines())
+        until(lambda: subprocess.run(
+            ['pgrep', '-f', f'source-first --pick(-session)? --origin ({ttys})[|]'],
+            stdout=subprocess.DEVNULL).returncode != 0)
+        client.pump(.2)
+
+    client = None
+    try:
+        names = []
+        for label in ('billing-api', 'web-app', 'dotfiles'):
+            root = tmp / label
+            root.mkdir()
+            names.append(run(LAUNCHER, '--detach', root))
+        recent = tmp / 'recent-only'
+        recent.mkdir()
+        run('git', 'init', '-q', recent)
+        (stubs / 'zoxide').write_text(f'#!/bin/sh\nprintf "%s\\n" "{recent}"\n')
+        (stubs / 'zoxide').chmod(0o755)
+        for name, state in zip(names, ('working', 'done', 'waiting')):
+            pane = mx('display-message', '-pt', '=' + name + ':main.2', '#{pane_id}')
+            pid = mx('display-message', '-pt', pane, '#{pane_pid}')
+            token = 'ab' * 16 + ':' + pid + ':aB3xYz'
+            for field, value in dict(context=token, owner=token, state=state).items():
+                mx('set-option', '-p', '-t', pane, '@sf-' + field, value)
+        # Keep a visible draft in the destination Pi, with Pi as its active pane.
+        destination = mx('display-message', '-pt', '=' + names[1] + ':main.2', '#{pane_id}')
+        mx('select-pane', '-t', destination)
+        mx('send-keys', '-t', destination, '-l', 'draft stays here')
+        before = shape()
+        client = Client(['tmux', '-S', sock, 'attach-session', '-t', '=' + names[0]], env)
+        until(lambda: focus().startswith(names[0] + ':'))
+        open_modal('s', 'Ghostty  /  tmux sessions')
+        client.wait('1 task')
+        client.wait('working')
+        client.wait('waiting for you')
+        client.wait('restores source, draft and recipient')
+        assert b'recent-only' not in client.seen
+        assert focus().startswith(names[0] + ':') and shape() == before
+        cancel_modal()
+        assert focus().startswith(names[0] + ':') and shape() == before
+        print('PASS: styled session popup, live statuses, Esc cancellation and no auto-accept')
+
+        open_modal('s', 'Ghostty  /  tmux sessions')
+        client.press(*'web-app')
+        client.pump(.2)
+        assert focus().startswith(names[0] + ':')
+        client.press('\r')
+        until(lambda: focus() == names[1] + ':' + destination)
+        assert 'draft stays here' in mx('capture-pane', '-pt', destination)
+        assert shape() == before
+        print('PASS: session search + Enter retains the destination active pane, draft and PIDs')
+
+        open_modal('\x05', 'Ghostty  /  projects')
+        client.wait('Ctrl-E')
+        client.wait('recent-only')
+        client.wait('not open')
+        cancel_modal()
+        client.resize(80, 24)
+        open_modal('s', 'Ghostty  /  tmux sessions')
+        client.wait('Ctrl-S s')
+        cancel_modal()
+        assert shape() == before and not (tmp / 'pwned').exists()
+        print('PASS: project/recent distinction, 80-column modal and hostile fzf defaults ignored')
+
+        # Noninteractive regression of the session-only path: removing the chosen
+        # session while the modal is open must fail, not provision a replacement.
+        client.resize(160, 46)
+        fake = stubs / 'fzf'
+        fake.write_text('#!/usr/bin/env python3\nimport os, subprocess, sys\n'
+                        'row = sys.stdin.read().split("\\0")[0]\n'
+                        f'subprocess.run(["tmux", "-S", {str(sock)!r}, "kill-session", "-t", "={names[0]}"], check=True)\n'
+                        'sys.stdout.write(row.split("\\t")[0] + "\\0")\n')
+        fake.chmod(0o755)
+        result = subprocess.run([LAUNCHER, '--detach', '--pick-session'], env=env, cwd=tmp,
+                                text=True, capture_output=True)
+        assert result.returncode and 'session changed' in result.stderr, result
+        assert names[0] not in mx('list-sessions', '-F', '#{session_name}')
+        print('PASS: a closed session is not recreated by session selection')
+    finally:
+        if client:
+            client.close()
+        if sock.exists():
+            subprocess.run(['tmux', '-S', str(sock), 'kill-server'], env=env, check=False)
+
+
+if __name__ == '__main__':
+    unit()
+    with tempfile.TemporaryDirectory(prefix='sf-picker.', dir='/tmp') as temp:
+        exercise(Path(temp).resolve())
