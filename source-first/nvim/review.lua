@@ -1,56 +1,19 @@
--- One ephemeral review surface. Never replace the user's quickfix/location lists.
+-- Changes, patches, agents and checks in the drawer. Never touch the user's
+-- quickfix/location lists.
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local changes = dofile(here .. '/changes.lua')
 local api, fn = vim.api, vim.fn
-local ns = api.nvim_create_namespace('SourceFirstReview')
-local drawer, checks
+local drawer = dofile(here .. '/drawer.lua')
+local checks
 local labels = { all = 'HEAD → disk', staged = 'HEAD → index', work = 'Index → disk', draft = 'Disk → draft' }
 -- Keep tabs: a patch is read, and shared, as the file's own text.
 local function visible(line) return (line:gsub('[^\t]+', fn.strtrans)) end
 local function warn(msg) vim.notify(msg, vim.log.levels.WARN) end
 
-local function alive(d)
-  return d and drawer == d and api.nvim_win_is_valid(d.win) and api.nvim_win_get_buf(d.win) == d.buf
-end
-
-local function close(d)
-  if alive(d) then api.nvim_win_close(d.win, true) end
-end
+local alive, close, paint = drawer.alive, drawer.close, drawer.paint
 
 local function selected(d)
   return d.rows and d.rows[api.nvim_win_get_cursor(d.win)[1]]
-end
-
-local function layout(d)
-  local w = math.max(10, vim.o.columns - 4)
-  local h = math.max(2, math.min(vim.o.lines - 6, d.view == 'list' and 10 or math.floor(vim.o.lines * 0.70)))
-  local title = ' ' .. d.title .. ' '
-  local footer = d.footer
-  if w < fn.strdisplaywidth(footer) + 2 then
-    footer = ({ list = 'Enter open · v diff · b draft · q',
-      patch = '[h ]h · Space pa to Pi · v/s/w/b · q', checks = ':SourceCheck · r compare · q', agents = 'r refresh · q close' })[d.view]
-  end
-  return {
-    relative = 'editor', col = 1, row = math.max(0, vim.o.lines - h - 4),
-    width = w, height = h, style = 'minimal', border = 'rounded',
-    title = fn.strcharpart(title, 0, w - 2), title_pos = 'left',
-    footer = ' ' .. footer .. ' ', footer_pos = 'left',
-  }
-end
-
-local function paint(d, title, footer, lines, highlights, line)
-  if not alive(d) then return end
-  d.title, d.footer = title, footer
-  api.nvim_win_set_config(d.win, layout(d))
-  vim.wo[d.win].cursorline = true
-  vim.bo[d.buf].modifiable = true
-  api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
-  vim.bo[d.buf].modifiable = false
-  api.nvim_buf_clear_namespace(d.buf, ns, 0, -1)
-  for n, group in pairs(highlights or {}) do
-    api.nvim_buf_set_extmark(d.buf, ns, n - 1, 0, { line_hl_group = group, priority = 80 })
-  end
-  api.nvim_win_set_cursor(d.win, { math.min(line or 1, #lines), 0 })
 end
 
 local function list(d)
@@ -73,8 +36,11 @@ local function list(d)
   if #lines == 0 then
     lines[1] = changes.error or (changes.ready and 'No changes in this checkout.' or 'No Git status available.')
   end
-  paint(d, 'Changes · ' .. #d.rows .. '   XY index/disk   + draft   ! conflict',
-    'Enter open · v patch · s staged · w disk · b draft · r refresh · q close', lines, hl, exact or pos)
+  drawer.counts.changes = #d.rows
+  paint(d, lines, hl, {
+    line = exact or pos, note = 'XY index/disk   + draft   ! conflict',
+    hints = 'Enter open · v patch · s staged · w disk · b draft · Tab next',
+  })
 end
 
 local function patch(d, row, mode)
@@ -83,8 +49,10 @@ local function patch(d, row, mode)
   d.revision = d.revision + 1
   local revision = d.revision
   local title = labels[mode] .. ' · snapshot'
-  local footer = '[h ]h hunks · Space pa to Pi · Enter source · v/s/w/b compare · r refresh · q back'
-  paint(d, title, footer, { 'Reading patch…' })
+  local look = {
+    tall = true, nested = d.from_list, hints = ']h hunks · Space pa to Pi · Enter source · v/s/w/b compare',
+  }
+  paint(d, { 'Reading patch…' }, nil, look)
   local function render(text, clipped)
     if not alive(d) or d.view ~= 'patch' or d.revision ~= revision then return end
     local lines, hl = { fn.strtrans(row.path) }, { 'SfReviewHead' }
@@ -105,7 +73,8 @@ local function patch(d, row, mode)
     end
     d.clipped = clipped
     if clipped then title = title .. ' · TRUNCATED' end
-    paint(d, title, footer, lines, hl)
+    lines[1] = lines[1] .. '  ·  ' .. title
+    paint(d, lines, hl, look)
   end
   changes.refresh(function()
     if not alive(d) or d.view ~= 'patch' or d.revision ~= revision then return end
@@ -141,9 +110,9 @@ local function open_file(d)
       elseif target and i < cursor and not line:match('^[-\\]') then target = target + 1 end
     end
   end
+  local win = drawer.target(d)
   close(d)
-  if not api.nvim_win_is_valid(d.source) then return end
-  api.nvim_set_current_win(d.source)
+  api.nvim_set_current_win(win)
   local dest = buf or fn.bufadd(path)
   if dest < 1 then warn('Unable to open file.'); return end
   vim.bo[dest].buflisted = true
@@ -201,8 +170,8 @@ end
 local function inspect(d)
   d.revision = d.revision + 1
   local revision = d.revision
-  local title, footer = 'Agents · read only', 'r refresh · q close · F7 in Pi for live details'
-  paint(d, title, footer, { 'Reading the paired lead…' })
+  local look = { hints = 'read only · r refresh · F7 in Pi for live details · Tab next', wrap = true, tall = true }
+  paint(d, { 'Reading the paired lead…' }, nil, look)
   local request = { kind = 'inspect', pid = fn.getpid(), parent = vim.uv.os_getppid() }
   vim.system({ 'python3', '-B', here .. '/../context.py' }, {
     stdin = vim.json.encode(request), text = true, timeout = 5500,
@@ -213,27 +182,14 @@ local function inspect(d)
       local message = vim.trim(result.stderr or '')
       lines = { message ~= '' and fn.strtrans(message) or 'No response from the paired lead.' }
     end
-    paint(d, title, footer, lines, { 'SfReviewHead' })
-    vim.wo[d.win].wrap = true
+    drawer.counts.agents = tostring(lines[4] or ''):match('^(%d+) active') or '?'
+    paint(d, lines, { 'SfReviewHead' }, look)
   end))
 end
 
-local function show(view)
-  if alive(drawer) then close(drawer) end
-  local d = { source = api.nvim_get_current_win(), buf = api.nvim_create_buf(false, true),
-    title = 'Review', footer = 'q close', view = view, revision = 0 }
-  drawer = d
-  vim.bo[d.buf].bufhidden = 'wipe'
-  vim.bo[d.buf].modeline = false
-  vim.bo[d.buf].undolevels = -1
-  vim.bo[d.buf].filetype = 'sfReview'
-  d.win = api.nvim_open_win(d.buf, true, layout(d))
-  vim.wo[d.win].wrap = false
-  vim.wo[d.win].cursorline = true
-  vim.wo[d.win].winhl = 'FloatBorder:TelescopeBorder,FloatTitle:TelescopeTitle,FloatFooter:Comment'
-  local function bind(key, action)
-    vim.keymap.set('n', key, action, { buffer = d.buf, nowait = true, silent = true })
-  end
+local function show_changes(path, mode)
+  local d = drawer.open('changes', 'list')
+  d.path, d.from_list = path, not mode
   local function back()
     if d.view == 'patch' and d.from_list then
       d.view, d.rows = 'list', nil
@@ -241,62 +197,64 @@ local function show(view)
       d.row = nil
     else close(d) end
   end
-  bind('q', back)
-  bind('<Esc>', back)
-  bind('r', function()
-    if d.view == 'checks' then checks.show(d)
-    elseif d.view == 'agents' then inspect(d)
-    elseif d.view == 'patch' then patch(d, d.row, d.mode)
-    else changes.refresh() end
-  end)
-  if view == 'list' then
-    bind('<CR>', function() open_file(d) end)
-    vim.keymap.set('n', '<leader>pa', function() share_patch(d) end, { buffer = d.buf, desc = 'Pi: stage this hunk' })
-    vim.keymap.set('x', '<leader>pa', function() share_patch(d, true) end, { buffer = d.buf, desc = 'Pi: stage these patch lines' })
-    vim.keymap.set('n', '<leader>pb', function() share_path(d) end, { buffer = d.buf, desc = 'Pi: stage file path' })
-    for key, mode in pairs({ v = 'all', w = 'work', s = 'staged', b = 'draft' }) do
-      bind(key, function()
-        local row = d.view == 'list' and selected(d) or d.row
-        if row then patch(d, row, mode) end
-      end)
-    end
-    for key, flags in pairs({ [']h'] = 'w', ['[h'] = 'bw' }) do
-      bind(key, function() if d.view == 'patch' then fn.search('^@@', flags) end end)
-    end
+  drawer.bind(d, 'q', back, 'Back')
+  drawer.bind(d, '<Esc>', back, 'Back')
+  drawer.bind(d, 'r', function()
+    if d.view == 'patch' then patch(d, d.row, d.mode) else changes.refresh() end
+  end, 'Refresh')
+  drawer.bind(d, '<CR>', function() open_file(d) end, 'Open')
+  drawer.bind(d, '<leader>pa', function() share_patch(d) end, 'Pi: stage this hunk')
+  drawer.bind(d, '<leader>pa', function() share_patch(d, true) end, 'Pi: stage these patch lines', 'x')
+  drawer.bind(d, '<leader>pb', function() share_path(d) end, 'Pi: stage file path')
+  for key, choice in pairs({ v = 'all', w = 'work', s = 'staged', b = 'draft' }) do
+    drawer.bind(d, key, function()
+      local row = d.view == 'list' and selected(d) or d.row
+      if row then patch(d, row, choice) end
+    end, 'Compare ' .. labels[choice])
   end
-  api.nvim_create_autocmd('WinClosed', {
-    pattern = tostring(d.win), once = true,
-    callback = function() if drawer == d then drawer = nil end end,
-  })
-  return d
-end
-
-api.nvim_create_autocmd('VimResized', {
-  callback = function() if alive(drawer) then api.nvim_win_set_config(drawer.win, layout(drawer)) end end,
-})
-changes.on_update = function()
-  if alive(drawer) and drawer.view == 'list' then list(drawer) end
-end
-
-local function review(mode)
-  local path = changes.relative(0)
-  if mode and not path then warn('Open a source file first, or Space gd for all changes.'); return end
-  local d = show('list')
-  d.path, d.from_list = path, not mode
+  for key, flags in pairs({ [']h'] = 'w', ['[h'] = 'bw' }) do
+    drawer.bind(d, key, function() if d.view == 'patch' then fn.search('^@@', flags) end end, 'Hunk')
+  end
   if mode then
     patch(d, { path = path }, mode)
   else
     list(d)
     changes.refresh()
   end
+  drawer.changes = d
 end
 
-checks = dofile(here .. '/checks.lua')(changes, function(d, title, lines, hl)
-  paint(d, title, ':SourceCheck program args · r recheck snapshot · q close', lines, hl)
+changes.on_update = function()
+  local d = drawer.changes
+  if alive(d) and d.view == 'list' then list(d) end
+end
+
+local function review(mode)
+  local path = changes.relative(0)
+  if mode and not path then warn('Open a source file first, or Space gd for all changes.'); return end
+  show_changes(path, mode)
+end
+
+checks = dofile(here .. '/checks.lua')(changes, function(d, state, lines, hl)
+  drawer.counts.checks = state
+  paint(d, lines, hl, { hints = ':SourceCheck program args · r compare snapshot · Tab next', tall = #lines > 6 })
 end)
-vim.keymap.set('n', '<leader>pt', function() inspect(show('agents')) end, { desc = 'Inspect paired lead and children' })
+dofile(here .. '/references.lua')(drawer, changes.root)
+-- Coming back to a tab shows the file you were on, not a stale patch.
+drawer.views.changes = function() show_changes(drawer.changes and drawer.changes.path) end
+drawer.views.agents = function()
+  local d = drawer.open('agents', 'agents')
+  drawer.bind(d, 'r', function() inspect(d) end, 'Refresh')
+  inspect(d)
+end
+drawer.views.checks = function()
+  local d = drawer.open('checks', 'checks')
+  drawer.bind(d, 'r', function() checks.show(d) end, 'Compare snapshot')
+  checks.show(d)
+end
+vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Inspect paired lead and children' })
 _G.SourceFirstReview = function() review() end
 vim.keymap.set('n', '<leader>gd', _G.SourceFirstReview, { desc = 'Changes in this checkout' })
 vim.keymap.set('n', '<leader>gv', function() review('all') end, { desc = 'Current patch against HEAD' })
 vim.keymap.set('n', '<leader>gu', function() review('draft') end, { desc = 'Compare disk and unsaved draft' })
-vim.keymap.set('n', '<leader>gt', function() checks.show(show('checks')) end, { desc = 'Last local check' })
+vim.keymap.set('n', '<leader>gt', function() drawer.show('checks') end, { desc = 'Last local check' })

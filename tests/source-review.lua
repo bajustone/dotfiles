@@ -15,6 +15,9 @@ local function patch(key, expected)
   expect(expected)
   assert(vim.bo.filetype == 'sfReview' and not vim.bo.modifiable and not vim.bo.swapfile)
 end
+local function bar()
+  return api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 200 }).str
+end
 local function reset()
   keys('q')
   assert(vim.bo.filetype ~= 'sfReview', 'drawer did not close')
@@ -64,7 +67,7 @@ for _, test in ipairs({
   assert(not has('outside secret') and not has('other change'))
   if test[1] == 'large.txt' then
     assert(api.nvim_buf_line_count(0) < 6100)
-    assert(vim.inspect(api.nvim_win_get_config(0).title):find('TRUNCATED'))
+    assert(fn.getline(1):find('TRUNCATED'))
   end
   keys('q')
 end
@@ -126,7 +129,7 @@ vim.cmd('SourceCheck printf test-evidence')
 keys(' gt')
 expect('test-evidence')
 wait('completion', function() return has('At completion') or has('Matched at') end)
-assert(vim.inspect(api.nvim_win_get_config(0).title):find('exit 0'))
+assert(bar():find('Checks exit 0', 1, true), bar())
 assert(has('unsaved buffers excluded'))
 fn.writefile({ 'alt content' }, 'new %.txt')
 keys('r')
@@ -135,8 +138,54 @@ reset()
 vim.cmd('SourceCheck false')
 wait('failed check', function()
   if vim.bo.filetype ~= 'sfReview' then keys(' gt') end
-  return vim.inspect(api.nvim_win_get_config(0).title):find('exit 1') and has('At completion')
+  return bar():find('exit 1', 1, true) and has('At completion')
 end)
 reset()
 assert(api.nvim_get_current_buf() == buf and vim.bo.modified)
 print('ok: real check output and exit status, same-status untracked change invalidates evidence')
+
+-- The drawer is a split below the source: it must not move what is being read.
+local long = {}
+for i = 1, 120 do long[i] = 'line ' .. i end
+fn.writefile(long, 'long.txt')
+vim.cmd.edit('long.txt')
+local source = api.nvim_get_current_win()
+local function at() return api.nvim_win_call(source, function() return { fn.line('w0'), fn.winline(), fn.line('.'), fn.col('.') } end) end
+for _, spot in ipairs({ { 50, 'zt5\5' }, { 50, 'zb' }, { 60, 'zz' } }) do
+  vim.cmd(('normal! %dGzz3l'):format(spot[1]))
+  if spot[2] == 'zb' then vim.cmd('normal! zb') end
+  local was = at()
+  keys(' gd')
+  assert(api.nvim_win_get_config(0).relative == '' and vim.wo.winfixbuf and bar():find('Changes', 1, true))
+  local during = at()
+  assert(during[3] == was[3] and during[4] == was[4], 'cursor moved')
+  if spot[2] ~= 'zb' then assert(during[2] == was[2], 'text moved while the cursor fits') end
+  select_row('tracked.txt')
+  patch('v', '@@')
+  assert(at()[3] == was[3])
+  keys('qq')
+  assert(api.nvim_get_current_win() == source and vim.deep_equal(at(), was), vim.inspect({ was, at() }))
+end
+-- Tabs share one window; Esc from any of them closes it. No quickfix is touched.
+keys(' gd')
+local drawer = api.nvim_get_current_win()
+keys('<Tab>')
+assert(api.nvim_get_current_win() == drawer and has('paired') or has('context') or has('Reading'), text())
+keys('<Tab>')
+expect('checkout')
+keys('<Tab>')
+expect('No references yet')
+keys('<S-Tab><S-Tab><S-Tab>')
+expect('tracked.txt')
+assert(api.nvim_get_current_win() == drawer and #api.nvim_tabpage_list_wins(0) == 2)
+assert(not pcall(vim.cmd.edit, 'tracked.txt'), 'the drawer gave up its window')
+keys('<Esc>')
+assert(#api.nvim_tabpage_list_wins(0) == 1 and api.nvim_get_current_win() == source)
+-- :q in the only source window takes the drawer with it.
+vim.cmd('silent tabedit long.txt')
+keys(' gd')
+vim.cmd.wincmd('k')
+vim.cmd('silent quit')
+assert(fn.tabpagenr('$') == 1 and #api.nvim_tabpage_list_wins(0) == 1, 'drawer was left behind')
+assert(fn.getqflist()[1].text == 'quickfix marker')
+print('ok: docked drawer keeps the view, one window for all tabs, closes with its source')

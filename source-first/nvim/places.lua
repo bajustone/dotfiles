@@ -8,7 +8,7 @@ local ns = api.nvim_create_namespace('SourceFirstPlace')
 local function source_window()
   local function usable(win)
     return api.nvim_win_get_config(win).relative == ''
-      and not ({ NvimTree = true, qf = true })[vim.bo[api.nvim_win_get_buf(win)].filetype]
+      and not ({ NvimTree = true, qf = true, sfReview = true })[vim.bo[api.nvim_win_get_buf(win)].filetype]
   end
   local current = api.nvim_get_current_win()
   if usable(current) then return current end

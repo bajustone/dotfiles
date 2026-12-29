@@ -23,13 +23,13 @@ return function(changes, paint)
       end
       if last.clipped then table.insert(lines, '[Output truncated]') end
     end
-    paint(viewer, 'Checks · ' .. last.state, lines, hl)
+    paint(viewer, last.state, lines, hl)
   end
 
   local function show(d)
     viewer = d
     if not last then
-      paint(d, 'Checks', { 'No local check recorded.', 'Run :SourceCheck program args in this trusted checkout.' })
+      paint(d, nil, { 'No local check recorded.', 'Run :SourceCheck program args in this trusted checkout.' })
       return
     end
     generation = {}

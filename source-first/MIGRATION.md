@@ -141,6 +141,7 @@ These need your login, a real window or your eyes. A passing suite does not cove
 - [ ] `Ctrl-H/J/K/L` move in the expected direction. H/L stop at the edge; J/K still reach the program with no pane that way. `Ctrl-S h/j/k/l` resize and repeat. `Ctrl-S Ctrl-L` opens Pi's model picker; `Ctrl-S l` resizes. `Ctrl-S m` zooms and Backspace still deletes text.
 - [ ] Open right/below/new-window menus (`Ctrl-S v`, `Ctrl-S -`, `Ctrl-S o`) show the expected items. Esc opens nothing; Enter opens Shell. Close a disposable Pi after saving its draft, then choose Pi from the task's pane menu: it restores the saved conversation and source pairing, not the unsent draft.
 - [ ] Ask Pi about a file, press `F9`, then Enter: it opens in Neovim at that line. Let Pi edit the file you are reading: your line stays put and new lines turn green until `Esc`.
+- [ ] `grr` on a function lists its callers below your code. `Tab` goes through Changes, Agents and Checks. `Esc` closes it and your code has not moved.
 - [ ] `Ctrl-E` opens projects, `Ctrl-S s` opens sessions, and `Ctrl-S p/n` navigate windows. Colours, font and the status line are readable at your usual window size.
 - [ ] `Space pa` stages a selection in the paired Pi without sending it. `F6` shows it. In a patch (`Space gv`) it stages the hunk.
 - [ ] `Space pm` and `Space pe` list your real models and efforts, and Pi's footer shows the choice.

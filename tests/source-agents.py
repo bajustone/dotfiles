@@ -194,7 +194,7 @@ def exercise(tmp, port):
 
         keys(':e sample.txt', 'Enter', target=source)
         keys('Space', 'p', 't', target=source)
-        wait('Agents · read only', source)
+        wait('Agents 2', source)
         for text in ('scout-kid · explorer', 'worker-kid · builder', 'Goal: Map the fixture', '2 active'):
             wait(text, source)
         assert focused() == source and 'unsent draft kept' in screen(pane)

@@ -41,7 +41,7 @@ function M.setup()
     },
     filters = { custom = { '^\\.git$', '^\\.DS_Store$' } },
     view = { side = 'left', width = width, signcolumn = 'yes' },
-    actions = { open_file = { window_picker = { enable = false } } },
+    actions = { open_file = { window_picker = { enable = true, picker = function() return SourceFirstWindow() end } } },
     renderer = {
       root_folder_label = false, -- the bar above already names the project
       group_empty = true,

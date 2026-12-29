@@ -80,6 +80,45 @@ assert(#refs >= 2, 'missing cross-file references')
 local symbols = request(ts, 'textDocument/documentSymbol', { textDocument = position.textDocument })
 assert(#symbols > 0)
 print('ok: TypeScript definitions, references and symbols')
+
+-- grr lists callers in the drawer, named by function, from files that are not open.
+fn.writefile({
+  'import { attempts } from "./send";', 'class Refunds {', '  create() {', '    return attempts("POST");', '  }', '}',
+  'export const list = () => {', '  return attempts("GET");', '};',
+}, 'src/refunds.ts')
+ts:notify('workspace/didChangeWatchedFiles', { changes = { { uri = vim.uri_from_fname(vim.uv.cwd() .. '/src/refunds.ts'), type = 1 } } })
+local function press(keys) fn.feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), 'xt') end
+local function rows() return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n') end
+local function splits() -- progress notices float above and are not splits
+  return #vim.tbl_filter(function(w) return vim.api.nvim_win_get_config(w).relative == '' end, vim.api.nvim_tabpage_list_wins(0))
+end
+local source = vim.api.nvim_get_current_win()
+wait_for('callers', function()
+  if vim.bo.filetype == 'sfReview' then press('q') end
+  press('grr')
+  vim.wait(1500, function() return not rows():find('Finding', 1, true) end)
+  return rows():find('refunds', 1, true)
+end)
+assert(rows():find('src/refunds.ts:4%s+Refunds.create%(%)%s+return attempts') and rows():find('refunds.ts:8%s+list%(%)'), rows())
+assert(rows():find('src/charges.ts:2', 1, true), rows())
+assert(fn.getline(1):find('attempts(', 1, true) and fn.getline('$'):find('import', 1, true), 'imports are not last')
+assert(fn.bufloaded('src/refunds.ts') == 0, 'listing references loaded a file')
+fn.search('list()')
+press('o')
+assert(vim.bo.filetype == 'sfReview', 'o left the list')
+assert(vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(source)):find('refunds.ts$'))
+fn.search('Refunds.create')
+press('<CR>')
+assert(vim.api.nvim_get_current_win() == source and fn.line('.') == 4 and fn.expand('%:t') == 'refunds.ts')
+assert(splits() == 1, 'Enter left the drawer open')
+-- An answer that arrives after you closed the list must not reopen it.
+vim.cmd.edit('src/charges.ts')
+vim.api.nvim_win_set_cursor(0, { 2, fn.getline(2):find('attempts') - 1 })
+press('grrq')
+vim.wait(800)
+assert(vim.bo.filetype == 'typescript' and splits() == 1)
+fn.delete('src/refunds.ts')
+print('ok: grr lists callers by function without opening files; o and Enter; late answers stay put')
 local methods = request(ts, 'textDocument/prepareCallHierarchy', position)
 assert(methods and methods[1], 'missing TypeScript call hierarchy')
 local callers = request(ts, 'callHierarchy/incomingCalls', { item = methods[1] })
@@ -115,7 +154,11 @@ vim.cmd.FormatOnSave('off')
 vim.cmd('silent write')
 assert(fn.readfile('src/extra.ts')[1] == 'const  a   =  1', 'formatted while switched off')
 vim.cmd.FormatOnSave('on')
-vim.cmd('silent write')
+-- The formatter's first start can exceed the time a save may take.
+wait_for('formatted save', function()
+  vim.cmd('silent write')
+  return fn.readfile('src/extra.ts')[1]:find('^const a = 1')
+end)
 assert(fn.readfile('src/extra.ts')[1]:find('^const a = 1'), fn.readfile('src/extra.ts')[1])
 print('ok: format on save, and its switch')
 

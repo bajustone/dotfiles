@@ -107,7 +107,7 @@ Detaching preserves a live draft. **Exiting Pi does not.** Save drafts separatel
 ## Follow concurrent work
 
 - **Across projects:** `Ctrl-S f` opens the same list as `source-first --fleet`. Check the checkout path and task, not just the project name. Enter switches to the task with its last active pane; it does not focus Pi or send input. Esc cancels. The picker needs fzf; the list does not.
-- **From source:** `Space pt` reads the paired lead into a Neovim drawer. `r` requests a fresh snapshot; `q` closes it. An unavailable lead never falls back to a different task.
+- **From source:** `Space pt` reads the paired lead into the Agents tab of [the drawer](#the-drawer). `r` requests a fresh snapshot; `q` closes it. An unavailable lead never falls back to a different task.
 - **From the Pi prompt:** `F7`, then `j/k` and Enter for details. Esc backs out, then closes. `r` refreshes. The panel shows the lead session, model, effort, active children and a bounded list of recent background outcomes. Foreground entries disappear when they finish. Labels, activity, token counts and goals depend on what the extension reports. A selected child is for inspection only. Close the panel before using interrupt or submit keys.
 - **To delegate:** ask the intended lead explicitly. For example: “Use a read-only scout to trace this caller, and a reviewer to check the patch. Return file:line evidence. Do not edit.” A request is not a permission boundary. Use separate task worktrees for concurrent writers. For detailed transcripts, steering or stopping an individual run, use the installed `/subagents-fleet` and verify its target. Native `/intercom` remains separate. Availability depends on your extensions.
 
@@ -213,18 +213,33 @@ Language servers are resolved from PATH or the existing Mason binaries (`SOURCE_
 
 The Rust, notebook and Java helpers are links to the daily profile's files, so there is one copy to edit. Differences from the daily profile: `Space gd` opens the live changes drawer and `Space gD` Diffview; `Space ww` writes; `Space p` talks to the paired Pi instead of opening one inside Neovim.
 
+## The drawer
+
+References, changes, agents and checks share one drawer along the bottom. Your code stays visible above it and does not scroll when the drawer opens or closes.
+
+| Keys | Action |
+| --- | --- |
+| `grr` | **References:** everywhere the name under the cursor is used, with the calling function. Imports come last. |
+| `Space gd` / `Space pt` / `Space gt` | **Changes** / **Agents** / **Checks** |
+| `Tab` / `Shift-Tab` | Next / previous tab. A click works too. |
+| `Enter` / `o` in references | Open it and close the drawer / show it above and keep the list |
+| `Esc` or `q` | Back from a patch, otherwise close |
+| `Ctrl-K` | Move up to the source and leave the drawer open |
+
+The bottom bar shows the keys for the current tab. References are a snapshot: `r` asks again, from the same name even if edits moved it. They need a language server; `Space sw` searches for the word without one, and `Space sR` shows references in a picker with a preview. If you leave before an answer arrives, it waits in its tab and never moves you.
+
 ## Review and manual edits
 
 The status line separates Git changes from unsaved buffers. Git does **not** establish who made a change. Review the task's checkout, including any changes that predate the agent. A visible, attached Source First window refreshes about every 3.5 seconds, including while Pi has focus. Re-entering Neovim, writing or finishing a shell command also refreshes the list. The review root stays at the original checkout even after `:lcd`.
 
 | Neovim | Action |
 | --- | --- |
-| `Space gd` | Live changes drawer. Git's two columns are index and worktree. `??` means untracked; an extra `+` marks an unsaved draft and `!` a disk conflict. |
+| `Space gd` | Live changes, in [the drawer](#the-drawer). Git's two columns are index and worktree. `??` means untracked; an extra `+` marks an unsaved draft and `!` a disk conflict. |
 | `Space gv` / `Space gu` | Current file: HEAD to disk / disk to unsaved draft. |
 | `Space gD` / `Space gH` / `Space gc` | Diffview / history of this file / close it. |
 | `Space gb` / `Space gl` / `Space gn` | Toggle line blame / Lazygit / Neogit. Lazygit and Neogit can change Git. |
 | `[h` / `]h` / `Space gh` | Previous / next hunk / hunk preview, using the pinned Gitsigns runtime. |
-| Inside the drawer: `v` / `s` / `w` / `b` | Overall patch / staged / unstaged / unsaved. **These only view changes**; they never stage, write or reset. |
+| Inside Changes: `v` / `s` / `w` / `b` | Overall patch / staged / unstaged / unsaved. **These only view changes**; they never stage, write or reset. |
 | `Enter` / `r` / `q` or `Esc` | Open source / refresh / go back or close. Patch views are frozen snapshots; `[h` and `]h` jump between hunks. |
 | `Space gt` | Inspect the last explicit local check. Press `r` to compare the current snapshot, not rerun the command. |
 

@@ -49,10 +49,9 @@ local function name(node, buf)
 end
 
 -- The innermost named function, and the type it belongs to.
-function M.at(buf, row, col)
-  local ok, node = pcall(vim.treesitter.get_node, { bufnr = buf, pos = { row, col }, ignore_injections = false })
+local function around(node, buf)
   local inside, owner
-  while ok and node do
+  while node do
     local kind = node:type()
     if node:named() then
       if not inside and matches(kind, functions) and not kind:find('call', 1, true) and not kind:find('type', 1, true) then
@@ -66,6 +65,23 @@ function M.at(buf, row, col)
   end
   if inside then return (owner and owner .. '.' or '') .. inside .. '()' end
   return owner or ''
+end
+
+function M.at(buf, row, col)
+  local ok, node = pcall(vim.treesitter.get_node, { bufnr = buf, pos = { row, col }, ignore_injections = false })
+  return ok and around(node, buf) or ''
+end
+
+-- The same for a file that is not open, without loading it into a buffer.
+function M.reader(source, filetype)
+  local lang = filetype and vim.treesitter.language.get_lang(filetype)
+  if not lang or not pcall(vim.treesitter.language.inspect, lang) and not vim.treesitter.language.add(lang) then return end
+  local ok, parser = pcall(vim.treesitter.get_string_parser, source, lang)
+  if not ok or not pcall(parser.parse, parser, true) then return end
+  return function(row, col)
+    local found, node = pcall(parser.named_node_for_range, parser, { row, col, row, col }, { ignore_injections = false })
+    return found and around(node, source) or ''
+  end
 end
 
 local queued = {}
