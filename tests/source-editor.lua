@@ -38,6 +38,34 @@ local function request(client, method, params)
   return response.result
 end
 
+-- The bar names the function around the cursor, without a language server.
+vim.cmd.edit('src/send.ts')
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+vim.api.nvim_exec_autocmds('CursorMoved', {})
+wait_for('function name', function() return vim.w.sf_symbol == 'attempts()' end)
+vim.g.actual_curwin = tostring(vim.api.nvim_get_current_win())
+local shown = vim.api.nvim_eval_statusline(vim.o.winbar, { use_winbar = true, maxwidth = 120 }).str
+assert(shown:find('src/send.ts › attempts() ', 1, true), shown)
+for _, case in ipairs({
+  { 'a.ts', { 'class Api {', '  async send() {', '    [1].map(x => {', '      return x', '    })', '  }', '}' }, 4, 'Api.send()' },
+  { 'b.ts', { 'const retry = async () => {', '  return 1', '}', 'const x = 1' }, 2, 'retry()' },
+  { 'b.ts', nil, 4, '' },
+  { 'c.py', { 'class Api:', '    def send(self):', '        return 1' }, 3, 'Api.send()' },
+  { 'd.lua', { 'M.send = function()', '  return 1', 'end' }, 2, 'M.send()' },
+  { 'e.rs', { 'impl Api {', '    fn send() {', '        go()', '    }', '}' }, 3, 'Api.send()' },
+  { 'f.c', { 'static int *send(int a) {', '  return 0;', '}' }, 2, 'send()' },
+}) do
+  if case[2] then
+    vim.cmd('noautocmd enew!')
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, case[2])
+    vim.treesitter.get_parser(0, vim.filetype.match({ filename = case[1] })):parse(true)
+  end
+  local got = SourceFirstSymbols.at(0, case[3] - 1, #fn.getline(case[3]):match('^%s*'))
+  assert(got == case[4], case[1] .. ': ' .. got)
+end
+vim.cmd('noautocmd bwipeout!')
+print('ok: function names from the syntax tree')
+
 local ts = open('src/charges.ts', 'ts_ls')
 wait_for('TypeScript type error', function()
   return #vim.diagnostic.get(0, { severity = vim.diagnostic.severity.ERROR }) > 0

@@ -82,6 +82,7 @@ function _G.SourceFirstHighlights()
   hl('SnacksDashboardIcon', c.blue)
   hl('SnacksDashboardKey SnacksDashboardDir', c.subtle)
   hl('SnacksDashboardTitle', c.mauve, nil, true)
+  hl('SfSymbol', c.text, c.panel)
   hl('SfDirty', c.peach, c.panel, true)
   hl('SfLanded', nil, c.added)
   hl('SfLandedBar', c.green, c.panel, true)
@@ -137,7 +138,19 @@ function _G.SourceFirstPath()
   return vim.api.nvim_buf_get_name(0) == '' and '[New buffer]' or vim.fn.expand('%:~:.')
 end
 
-vim.o.winbar = ' %<%{v:lua.SourceFirstPath()} %#SfDirty#%{&modified ? "[+]" : ""}'
+-- tmux puts this in the window title. Trees, pickers and drawers keep the last file.
+local titled = ''
+function _G.SourceFirstTitle()
+  local name = vim.api.nvim_buf_get_name(0)
+  if vim.bo.buftype == '' and name ~= '' and vim.fn.isdirectory(name) == 0 then
+    titled = vim.fn.strtrans(vim.fs.basename(name)) .. (vim.bo.modified and ' ●' or '')
+  end
+  return titled == '' and 'Neovim' or titled
+end
+vim.o.titlestring = '%{v:lua.SourceFirstTitle()}'
+vim.o.title = true
+
+vim.o.winbar = ' %<%{v:lua.SourceFirstPath()} %{%v:lua.SourceFirstSymbol()%}%#SfDirty#%{&modified ? "[+]" : ""}'
   .. '%{get(b:,"sf_conflict",0) ? " DISK CHANGED " : ""}'
   .. '%#SfLandedBar#%{get(b:,"sf_landed","")}%#SfDirty#'
   .. '%{&readonly && &buftype == "" && &filetype != "netrw" ? "[RO]" : ""}%*%=%{v:lua.SourceFirstKind()} '

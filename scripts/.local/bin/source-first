@@ -47,7 +47,8 @@ def check_tools(doctor):
     for name in ['tmux.conf', 'ghostty.conf', THEME.name, 'nvim/init.lua', 'nvim/ui.lua',
                  'nvim/editor-lock.json', 'nvim/source.lua', 'nvim/lsp.lua', 'nvim/context.lua',
                  'nvim/review.lua', 'nvim/changes.lua', 'nvim/checks.lua', 'nvim/keys.lua',
-                 'nvim/plugins.lua', 'nvim/explorer.lua', 'nvim/follow.lua', 'nvim/places.lua', 'context.py', 'evidence.py',
+                 'nvim/plugins.lua', 'nvim/explorer.lua', 'nvim/follow.lua', 'nvim/places.lua',
+                 'nvim/symbol.lua', 'context.py', 'evidence.py',
                  'projects.py', 'picker.py']:
         if not (PROFILE / name).is_file():
             sys.exit(f'source-first: missing {PROFILE / name}; keep the launcher in the dotfiles tree')

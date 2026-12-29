@@ -185,6 +185,33 @@ def exercise(tmp):
         before = shape()
         client = Client(['tmux', '-S', sock, 'attach-session', '-t', '=' + names[0]], env)
         until(lambda: focus().startswith(names[0] + ':'))
+        # The bar names other projects that need an answer, never the current one,
+        # and ignores telemetry that a previous process left behind.
+        def bar(session):
+            mx('switch-client', '-c', mx('list-clients', '-F', '#{client_name}'), '-t', '=' + session)
+            return mx('display-message', '-pt', '=' + session + ':', '#{T:status-right}')
+        assert 'needs you' not in bar(names[0]) and 'Ctrl-E projects' in bar(names[0])
+        leads = [mx('display-message', '-pt', '=' + name + ':main.2', '#{pane_id}') for name in names]
+        for pane in leads:
+            for field, form in dict(window='#{window_id}', pid='#{pane_pid}').items():
+                mx('set-option', '-p', '-t', pane, '@sf-' + field, mx('display-message', '-pt', pane, form))
+        assert '!  dotfiles needs you' in bar(names[0]) and 'billing-api' not in bar(names[0]), bar(names[0])
+        client.wait('dotfiles needs you')
+        words = mx('display-message', '-p', '#{T:set-titles-string}')
+        assert words.startswith('!  dotfiles needs you  —  billing-api · main · ') and words.endswith(' · working'), words
+        assert '#[' not in words, words
+        assert 'needs you' not in bar(names[2]), bar(names[2])
+        assert 'needs you' in mx('display-message', '-pt', leads[2], '#{T:window-status-format}')
+        mx('set-option', '-p', '-t', leads[1], '@sf-state', 'error')
+        assert 'web-app error' in bar(names[0]) and 'dotfiles needs you' in bar(names[0]), bar(names[0])
+        assert 'web-app' not in bar(names[1]) and 'dotfiles needs you' in bar(names[1]), bar(names[1])
+        mx('set-option', '-p', '-t', leads[1], '@sf-state', 'done')
+        mx('set-option', '-p', '-t', leads[2], '@sf-pid', '1')
+        assert 'needs you' not in bar(names[0]), bar(names[0])
+        mx('set-option', '-p', '-t', leads[2], '@sf-pid', mx('display-message', '-pt', leads[2], '#{pane_pid}'))
+        assert bar(names[0]) and focus().startswith(names[0] + ':')
+        print('PASS: the bar names the projects that need you')
+
         open_modal('s', 'Ghostty  /  tmux sessions')
         client.wait('1 task')
         client.wait('working')

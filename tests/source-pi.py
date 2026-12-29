@@ -118,9 +118,8 @@ export default function(pi) {
             time.sleep(.06)
         assert actual == expected, (actual, expected, screen())
         if expected != 'idle':
-            assert expected in mx('display-message', '-pt', source, '#{T:window-status-current-format}')
-        bar = mx('display-message', '-pt', source, '#{T:status-right}')
-        assert ('! fleet' in bar) == (expected in ('waiting', 'error')), bar
+            label = 'needs you' if expected == 'waiting' else expected
+            assert label in mx('display-message', '-pt', source, '#{T:window-status-current-format}')
 
     def confirm(text, label):
         draft(text)

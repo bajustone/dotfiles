@@ -50,7 +50,8 @@ end
 
 if vim.env.TMUX_PANE and vim.env.NVIM_APPNAME == 'nvim-source-first' then
   vim.system({ 'tmux', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-nav', '1',
-    ';', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-server', vim.v.servername })
+    ';', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-server', vim.v.servername,
+    ';', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-titled', '1' })
 end
 
 vim.api.nvim_create_autocmd('TextYankPost', {

@@ -163,6 +163,13 @@ def exercise(tmp, tree, runtime):
         for text in expected:
             until(f'{text!r} in {name}', lambda: text in screen(name))
 
+    def title(expected):
+        # The last title sent to the terminal itself, not tmux's opinion of it.
+        def last():
+            found = re.findall(rb'\x1b\][02];([^\x07\x1b]*)', terminal.output)
+            return found[-1].decode() if found else ''
+        until(f'window title {expected!r}, not {last()!r}', lambda: last() == expected)
+
     def go(key, name):
         terminal.press(PREFIX, key)
         until(f'focus on {name}', lambda: focus() == name)
@@ -200,16 +207,17 @@ def exercise(tmp, tree, runtime):
         else:
             terminal.press(*'/demo.txt', ENTER, ENTER)
         wait('main:SOURCE', 'third line', 'NORMAL')
+        title('checkout · main · demo.txt')
         if runtime:
-            # Ctrl-L crosses Neovim's own split to the file tree before leaving for Pi.
+            # The tree is on the left: Ctrl-H reaches it inside Neovim, and Ctrl-L
+            # comes back through the source before leaving for Pi.
             wait('main:SOURCE', 'FILES')
-            terminal.press(RIGHT)
-            terminal.pump(.4)
-            assert focus() == 'main:SOURCE'
+            for key in (LEFT, LEFT, RIGHT):
+                terminal.press(key)
+                terminal.pump(.4)
+                assert focus() == 'main:SOURCE'
             move(RIGHT, 'main:PI')
             move(LEFT, 'main:SOURCE')
-            terminal.press(LEFT)
-            terminal.pump(.4)
             # A file written by an agent appears without a refresh.
             (project / 'from-agent.txt').write_text('new\n')
             wait('main:SOURCE', 'from-agent.txt')
@@ -221,6 +229,7 @@ def exercise(tmp, tree, runtime):
         move(RIGHT, 'main:PI')
         terminal.press(*'explain the main change')
         wait('main:PI', 'explain the main change')
+        title('checkout · main · Pi')
         print('PASS: attached launch, file opened, Ctrl-L to Pi, draft typed')
 
         # At an edge, and while zoomed there, the key must not wrap or unzoom.
@@ -283,6 +292,7 @@ def exercise(tmp, tree, runtime):
         move(LEFT, 'main:SOURCE')
         terminal.press(*'GA + unsaved', ESC)
         wait('main:SOURCE', 'agent line + unsaved', '[+]', 'NORMAL')
+        title('checkout · main · demo.txt ●')
         move(RIGHT, 'main:PI')
         external = BASE + 'agent rewrite\n'
         demo.write_text(external)
@@ -350,7 +360,9 @@ def exercise(tmp, tree, runtime):
         terminal.press(*'separate retry draft')
         wait('retry:PI', 'separate retry draft')
         assert 'F6 ·' not in screen('retry:PI') and 'explain the main' not in screen('retry:PI')
+        title('checkout · retry · Pi')
         go('a', 'main:PI')
+        title('checkout · main · Pi')
         main_kept()
         go('a', 'retry:PI')
         wait('retry:PI', 'separate retry draft')
