@@ -44,6 +44,58 @@ export class Engine {
   }
 }
 
+/** Pick an effort without submitting a command or replacing the draft. */
+export class Effort {
+  private choice?: { provider: string; id: string };
+  private levels: ReturnType<typeof getSupportedThinkingLevels> = [];
+  private selected = 0;
+
+  constructor(private engine: Engine, private ctx: ExtensionContext, private redraw: () => void) {}
+
+  get open() { return !!this.choice; }
+
+  show() {
+    const model = this.ctx.model;
+    if (!model) return this.ctx.ui.notify("Choose a model with Space m first.", "info");
+    const levels = getSupportedThinkingLevels(model);
+    if (levels.length < 2) return this.ctx.ui.notify("This model has no reasoning levels to choose from.", "info");
+    this.choice = { provider: model.provider, id: model.id };
+    this.levels = levels;
+    this.selected = Math.max(0, levels.findIndex(level => level === this.ctx.thinkingLevel));
+  }
+
+  hide() { this.choice = undefined; }
+
+  private pick(index: number) {
+    if (!this.choice || !this.levels[index]) return;
+    const choice = { ...this.choice, level: this.levels[index] };
+    this.hide();
+    this.redraw();
+    void this.engine.apply("effort", choice).then(result => this.ctx.ui.notify(result.message, result.ok ? "info" : "warning"),
+      () => this.ctx.ui.notify("Could not change reasoning effort.", "warning"));
+  }
+
+  input(data: string) {
+    if (!this.open) return false;
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || data === "q") this.hide();
+    else if (matchesKey(data, "enter")) this.pick(this.selected);
+    else if (data === "j" || matchesKey(data, "down")) this.selected = Math.min(this.levels.length - 1, this.selected + 1);
+    else if (data === "k" || matchesKey(data, "up")) this.selected = Math.max(0, this.selected - 1);
+    this.redraw();
+    return true;
+  }
+
+  view(): View {
+    const fg = this.ctx.ui.theme.fg.bind(this.ctx.ui.theme);
+    return {
+      title: "Reasoning effort", about: clean(this.choice?.id ?? ""),
+      rows: this.levels.map(level => ({ title: level, status: level === this.ctx.thinkingLevel ? "current" : undefined })),
+      selected: this.selected, pick: index => this.pick(index),
+      hint: fg("muted", "This conversation"), keys: [fg("muted", "j/k move"), fg("border", "↵ choose")],
+    };
+  }
+}
+
 type Call = { name: string; args?: Record<string, unknown>; status: "running" | "done" | "failed" | "no result"; via?: string; result?: string };
 const looks: Record<Call["status"], [string, Color]> = {
   done: ["✓ done", "success"], failed: ["failed", "error"], running: ["running", "warning"], "no result": ["no result", "muted"],

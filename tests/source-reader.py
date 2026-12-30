@@ -104,7 +104,7 @@ def exercise(s):
     s.keys('Escape')
     s.wait('Space c chat')
     s.keys('Space')
-    s.wait('c chat · gd changes · ? keys')
+    s.wait('c chat · gd changes · m model · r effort · ? keys')
     s.keys('Escape')
     s.wait('i insert')
     s.keys('Space', 'c')

@@ -5,7 +5,7 @@ import { ModalEditor } from "../package/index.ts";
 import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, named, Places, show, visit } from "./places.ts";
-import { Engine, Tools } from "./engine.ts";
+import { Effort, Engine, Tools } from "./engine.ts";
 import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
 import { Turns } from "./turns.ts";
@@ -33,7 +33,7 @@ type Head = ReturnType<ReturnType<typeof look>>;
 // draws. Pi's own custom dialogs restore saved text on close, which would overwrite
 // concurrent edits and reset undo.
 function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places, tools: Tools,
-                      footer: Footer, head: () => Head,
+                      effort: Effort, footer: Footer, head: () => Head,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
   // Pi 1.11–1.12 have no public pre-submit hook. Gate the TUI method that
@@ -168,7 +168,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   }
 
   const inspected = () => preview ? previewed(preview) : agents.open ? agents.view() : places.open ? places.view()
-    : tray.open ? tray.view(ctx) : tools.open ? tools.view() : undefined;
+    : tray.open ? tray.view(ctx) : tools.open ? tools.view() : effort.open ? effort.view() : undefined;
   let height = 0;
   const popup = new Popup(tui, () => ctx.ui.theme, () => inspected() ?? completion(), {
     get focused() { return editor.focused; },
@@ -188,6 +188,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
         preview = undefined;
         tray.open = agents.open = places.open = false;
         tools.hide();
+        effort.hide();
         popup.sync();
       });
     },
@@ -235,6 +236,12 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   const chords: Record<string, { says: string; go: () => void }> = {
     c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
     gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
+    m: { says: "model", go: () => {
+      const select = editor.actionHandlers.get("app.model.select");
+      if (select) select();
+      else ctx.ui.notify("Model picker unavailable. Try /model.", "warning");
+    } },
+    r: { says: "effort", go: () => effort.show() },
     "?": { says: "keys", go: () => {
       if (!process.env.TMUX) return ctx.ui.notify("The key guide is available in a Source First workspace.", "info");
       execFile("tmux", ["sf-keys"], { timeout: 1000 }, error => {
@@ -342,12 +349,13 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   editor.handleInput = data => {
     // In the agents list F8 could be meant for a child, so it does nothing there and
     // the bottom row says so. Everywhere else in our own drawing it stops the lead.
-    if (!preview && !tray.open && !places.open && !tools.open && agents.input(data)) return;
+    if (!preview && !tray.open && !places.open && !tools.open && !effort.open && agents.input(data)) return;
     if (kb.matches(data, "app.interrupt")) {
       places.open = false;
       preview = undefined;
       tray.open = false;
       tools.hide();
+      effort.hide();
       editor.onEscape?.();
       tui.requestRender();
       return;
@@ -370,6 +378,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       tui.requestRender();
       return;
     }
+    if (effort.input(data)) return;
     if (!preview && !tray.open && !tools.open && places.input(data)) return;
     if (tools.input(data)) return;
     if (tray.input(data)) {
@@ -399,7 +408,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (chord(data)) return;
     handle(data);
   };
-  return () => !preview && !agents.open && !places.open && !tools.open && editor.focused;
+  return () => !preview && !agents.open && !places.open && !tools.open && !effort.open && editor.focused;
 }
 
 /** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
@@ -451,6 +460,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
     panel = agents;
     const places = new Places(ctx, () => redraw());
     const inspector = tools = new Tools(pi, ctx, () => redraw());
+    const engine = new Engine(pi, ctx);
+    const effort = new Effort(engine, ctx, () => redraw());
     const footer: Footer = { rows: 1, branch: () => null };
     ctx.ui.setEditorComponent((tui, theme, kb) => {
       function block(reason: string) {
@@ -470,7 +481,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.setClipboardReadFn(() => editor.getRegister());
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
-      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, footer, head, tui, kb);
+      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
       redraw = () => tui.requestRender();
@@ -501,7 +512,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
     const owner = ctx.ui.getEditorComponent();
     if (owner && available) {
       stop = listen(ctx, tray, () => owner === ctx.ui.getEditorComponent() && !!available?.(), redraw, agents,
-        () => mentioned(ctx), new Engine(pi, ctx));
+        () => mentioned(ctx), engine);
       if (stop) turns = new Turns(ctx, redraw);
     }
     let warned = false;

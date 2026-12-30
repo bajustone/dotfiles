@@ -145,7 +145,8 @@ Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prom
 | `Alt-Enter` | Review a follow-up during a run; regular submission when idle. |
 | Preview `j/k`, `Ctrl-Y`, `Esc` | Scroll, send once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
 | `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
-| `Ctrl-S Ctrl-L`, `Ctrl-P`, `Shift-Tab` | Model picker, cycle model, cycle reasoning effort. Keep Ctrl held for the second key; `Ctrl-S l` resizes instead. |
+| Normal `Space m` / `Space r` | Open Pi's model picker / pick an exact reasoning effort. Enter chooses; Esc cancels. Your draft stays in place. |
+| `Ctrl-P` / `Shift-Tab` | Cycle models / reasoning effort. `Ctrl-S Ctrl-L` still opens the model picker. |
 | `Ctrl-O`, `Ctrl-T`, `Ctrl-G` | Native tool output expansion, thinking visibility, external prompt editor. |
 | `F7` | Inspect this lead and its children, without changing the draft or recipient. `F8` does nothing here, so it cannot be mistaken for stopping a child. |
 | `F9` | [Open code Pi mentioned](#open-what-pi-mentions) in Neovim. |
