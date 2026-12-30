@@ -18,7 +18,7 @@ SOURCE = Path(__file__).with_name('pi')
 COMMANDS = ('install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp')
 PRINTS = ('-p', '--print', '--mode', '--export', '--list-models', '-h', '--help', '-v', '--version')
 SESSIONS = ('-r', '--resume', '--session', '--session-dir', '--session-id', '--fork', '--no-session')
-FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts')
+FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts', 'turns.ts', 'reader.ts')
 
 
 def extension():

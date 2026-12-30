@@ -8,6 +8,7 @@ import { mentioned, Places } from "./places.ts";
 import { Engine, Tools } from "./engine.ts";
 import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
+import { Turns } from "./turns.ts";
 
 // What the prompt needs from Pi 1.12 and pi-vim 0.16 beyond their public types.
 type Host = {
@@ -340,11 +341,24 @@ export default function sourceFirst(pi: ExtensionAPI) {
   let stop: ReturnType<typeof listen>;
   let panel: Agents | undefined;
   let tools: Tools | undefined;
+  let turns: Turns | undefined;
+  let running = false;
+  // A follow-up starts again before the run has settled. That is still the same turn.
+  pi.on("agent_start", async () => {
+    if (running) return;
+    running = true;
+    await turns?.mark();
+  });
+  pi.on("agent_settled", () => {
+    running = false;
+    void turns?.compare();
+  });
   const head = look(pi, () => panel?.status ?? "idle");
   observe(pi, () => panel);
   pi.on("session_shutdown", async () => {
     panel?.close();
-    panel = tools = undefined;
+    turns?.close();
+    panel = tools = turns = undefined;
     await stop?.();
     stop = undefined;
     tray.clear();
@@ -414,6 +428,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
     if (owner && available) {
       stop = listen(ctx, tray, () => owner === ctx.ui.getEditorComponent() && !!available?.(), redraw, agents,
         () => mentioned(ctx), new Engine(pi, ctx));
+      if (stop) turns = new Turns(ctx, redraw);
     }
     let warned = false;
     ctx.ui.onTerminalInput(data => {

@@ -312,6 +312,14 @@ drawer.views.checks = function()
 end
 vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Inspect paired lead and children' })
 _G.SourceFirstReview = function() review() end
+-- Called by the paired Pi through this editor's own socket: Space gd works there too.
+function _G.SourceFirstShow(pair, pane)
+  if pair ~= vim.env.SOURCE_FIRST_PAIR then return 'not the paired editor' end
+  if fn.getcmdtype() ~= '' then return 'finish the command line in Neovim first' end
+  vim.cmd.stopinsert()
+  review()
+  return 'ok'
+end
 vim.keymap.set('n', '<leader>gd', _G.SourceFirstReview, { desc = 'Changes in this checkout' })
 vim.keymap.set('n', '<leader>gv', function() review('all') end, { desc = 'Current patch against HEAD' })
 vim.keymap.set('n', '<leader>gu', function() review('draft') end, { desc = 'Compare disk and unsaved draft' })
