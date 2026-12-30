@@ -111,9 +111,9 @@ class Checkout:
         tree = self.git('rev-parse', '--verify', '--quiet', 'HEAD^{tree}', allowed=1)
         return (tree or self.git('hash-object', '-t', 'tree', '--stdin')).decode().strip()
 
-    def compare(self, before, after, left=None):
-        """Files that differ. left is what the first tree could not include, if it came from disk."""
-        fields = self.git('diff-tree', '-r', '-z', '-M', '--raw', '--no-abbrev', '--no-ext-diff', before, after).split(b'\0')
+    @staticmethod
+    def paths(raw):
+        fields = raw.split(b'\0')
         files, i = [], 0
         while i + 1 < len(fields):
             old_mode, mode, old_oid, oid, status = fields[i].decode().lstrip(':').split(' ')
@@ -121,14 +121,24 @@ class Checkout:
             path, old = fields[i + 1 + renamed], fields[i + 1] if renamed else None
             i += 2 + renamed
             files.append(dict(status=status[0], path=path, old=old, modes=(old_mode, mode), oids=(old_oid, oid)))
+        return files
+
+    def compare(self, before, after, left=None):
+        """Files that differ. left is what the first tree could not include, if it came from disk."""
+        files = self.paths(self.git('diff-tree', '-r', '-z', '-M', '--raw', '--no-abbrev', '--no-ext-diff', before, after))
         return [f for f in files if self.known(f, left)] if left else files
+
+    def staged(self, head):
+        return self.paths(self.git('diff-index', '--cached', '-z', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff', head))
 
     def known(self, f, left):
         """Whether it really changed. A file that is still there was too large or is ignored by now, and one
         that was too large before is not new."""
         def there(path):
             full = os.path.join(os.fsencode(self.root), path)
-            return os.path.lexists(full) and not os.path.isdir(full)
+            with contextlib.suppress(OSError):
+                return not stat.S_ISDIR(os.lstat(full).st_mode)
+            return False
         if f['old'] and there(f['old']):
             f.update(status='A', old=None, modes=('000000', f['modes'][1]), oids=('0' * len(f['oids'][0]), f['oids'][1]))
         if f['status'] in 'AR' and os.fsdecode(f['path']) in left['large']:
@@ -191,7 +201,8 @@ def marked(home, root):
 
 
 def record(home, deadline):
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    TURNS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home.mkdir(mode=0o700, exist_ok=True)
     for name in ('mark', 'changed'):
         with contextlib.suppress(FileNotFoundError):
             (home / name).unlink()
@@ -256,8 +267,16 @@ def changes(home, scope):
             files, left = since(checkout, mark)
         else:
             scope = 'all'
+            head = checkout.head()
+            staged = checkout.staged(head)
             after, left = checkout.snapshot()
-            files = checkout.compare(checkout.head(), after)
+            files = checkout.compare(head, after)
+            on_disk = {path for f in files for path in (f['path'], f['old'])}
+            for f in staged:
+                if f['path'] not in on_disk and f['status'] != 'U':
+                    f['staged_only'] = True
+                    files.append(f)
+            files.sort(key=lambda f: f['path'])
         checkout.texts(files)
     # A line of JSON, then every name and text exactly as it is, located by offset and length.
     body, end = [], 0
@@ -270,7 +289,7 @@ def changes(home, scope):
     head = dict(scope=scope, at=mark and mark['at'], left={key: value if key == 'many' else len(value) for key, value in left.items()}, files=[
         dict(status=f['status'], kind=f['kind'], modes=f['modes'], path=put(f['path']), old=f['old'] and put(f['old']),
              oids=[oid[:9] for oid in f['oids']], conflict=f['path'] in conflicts,
-             texts=[put(text) for text in f['texts']] if f['kind'] == 'text' else None) for f in files])
+             staged_only=f.get('staged_only', False), texts=[put(text) for text in f['texts']] if f['kind'] == 'text' else None) for f in files])
     sys.stdout.buffer.write(json.dumps(head).encode() + b'\n' + b''.join(body))
 
 

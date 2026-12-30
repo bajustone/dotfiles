@@ -114,6 +114,22 @@ def basics(tmp):
     print('PASS: committed and uncommitted changes since the mark, both scopes, nothing written to the repository')
 
 
+def staged_only(tmp):
+    r = Repo(tmp, 'staged-only')
+    r.mark()
+    r.write(('a.txt', 'staged text\n'), ('b.txt', 'also staged\n'), ('deep/added.txt', 'only in index\n'))
+    r.git('add', '.')
+    r.write(('a.txt', 'one\ntwo\n'), ('b.txt', 'worktree version\n'))
+    (r.path / 'deep/added.txt').unlink()
+    assert r.brief() == {'b.txt': 'M text'}
+    files = r.changes('all')['files']
+    assert set(files) == {'a.txt', 'b.txt', 'deep/added.txt'}, files
+    assert files['a.txt']['staged_only'] and files['a.txt']['texts'] == ['one\ntwo\n', 'staged text\n']
+    assert not files['b.txt']['staged_only'] and files['b.txt']['texts'] == ['b\n', 'worktree version\n']
+    assert files['deep/added.txt']['staged_only'] and files['deep/added.txt']['texts'] == ['', 'only in index\n']
+    print('PASS: staged-only paths appear in Uncommitted without affecting the disk comparison')
+
+
 def names(tmp):
     r = Repo(tmp, 'names')
     odd = ('with space.txt', 'quo"te\'s.txt', 'new\nline.txt', 'tab\there.txt', '-dash', ':(top)x', 'a[1]*.txt', 'é界.txt', 'back\\slash', 'deep/er/f')
@@ -325,7 +341,7 @@ def speed(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='sf-turns.', dir='/tmp') as temp:
-        for check in (basics, names, shapes, bounds, hostile, failures, speed):
+        for check in (basics, staged_only, names, shapes, bounds, hostile, failures, speed):
             base = Path(temp).resolve() / check.__name__
             base.mkdir()
             check(base)
