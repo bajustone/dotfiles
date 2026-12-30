@@ -240,6 +240,26 @@ def exercise(tmp, tree, runtime):
         move(RIGHT, 'main:PI')
         print('PASS: attached launch, file opened, Ctrl-L to Pi, draft typed')
 
+        def guide(role):
+            before = panes()
+            terminal.output = b''
+            terminal.press(' ', '?')
+            until('key guide opens', lambda: b'Source First keys' in terminal.output)
+            terminal.press(ESC)
+            until('key guide closes', lambda: subprocess.run(
+                ['pgrep', '-f', str(launcher) + ' --keys$'], stdout=subprocess.DEVNULL).returncode != 0)
+            assert focus() == 'main:' + role and panes() == before
+
+        terminal.press(ESC)
+        wait('main:PI', 'NORMAL')
+        guide('PI')
+        terminal.press('i')
+        wait('main:PI', 'INSERT', 'explain the main change')
+        move(LEFT, 'main:SOURCE')
+        guide('SOURCE')
+        move(RIGHT, 'main:PI')
+        print('PASS: Space ? from both panes preserves focus, pane processes and the Pi draft')
+
         # At an edge, and while zoomed there, the key must not wrap or unzoom.
         for edge, other, name, far in ((RIGHT, LEFT, 'main:PI', 'main:SOURCE'),
                                        (LEFT, RIGHT, 'main:SOURCE', 'main:PI')):

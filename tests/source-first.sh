@@ -179,6 +179,7 @@ echo 'ok: picker cancellation, missing directories and deduplicated Git roots'
 # Exit and respawn only the test editor. Do not type anything into Pi.
 mx send-keys -t "$source_pane" ':qa' Enter
 wait_for "$source_pane" 'Ctrl-S r restarts this pane.'
+[[ "$(bar right "$source_pane")" = *'#f38ba8]EXITED'* && "$(bar right "$source_pane")" != *Ctrl-* ]] || die $LINENO
 mx respawn-pane -t "$source_pane"
 wait_for "$source_pane" 'FILES'
 [[ "$(mx display-message -p -t "$source_pane" '#{pane_current_path}')" = "$one" ]] || die $LINENO

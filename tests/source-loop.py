@@ -23,11 +23,16 @@ requests = []
 
 
 class Provider(BaseHTTPRequestHandler):
+    before_reply = None
+
     def log_message(self, *_):
         pass
 
     def do_POST(self):
         requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        if callback := type(self).before_reply:
+            type(self).before_reply = None
+            callback()
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -114,13 +119,39 @@ def exercise(tmp, port):
         keys(pi, 'F9')
         wait(pi, 'No files from this checkout')
         keys(pi, 'Escape')
+        (project / 'src/index.ts').write_text('older uncommitted work\n')
+        marks_at_request = []
+
+        def provider_edits():
+            # The provider sees a mark before its first output. Commit during the
+            # response, with pre-existing dirty work in another file.
+            marks_at_request.extend((tmp / 'state/source-first/turns').glob('*/mark'))
+            (project / 'app/index.ts').write_text('index 1\nadded by this turn\nindex 3\n')
+            run('git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'during turn', 'app/index.ts')
+
+        Provider.before_reply = provider_edits
         mx('send-keys', '-t', pi, '-l', 'where is the risk?')
         keys(pi, 'S-Enter')
         wait(pi, 'Send → pi:main')
         keys(pi, 'C-y')
         wait(pi, 'Too far')
         mx('send-keys', '-t', pi, '-l', 'half a thought')
-        wait(pi, 'half a thought')
+        wait(pi, 'half a thought', '1 file changed')
+        assert len(marks_at_request) == 1 and active() == pi
+        keys(pi, 'Escape', 'Space', 'g', 'd')
+        until(lambda: active() == source, 'Pi did not open Changes in the paired editor')
+        wait(source, 'app/index.ts:2', 'added by this turn')
+        assert 'src/index.ts:' not in screen(source) and 'half a thought' in screen(pi)
+        keys(source, 'S')
+        wait(source, 'Uncommitted', 'src/index.ts:1')
+        assert 'app/index.ts:2' not in screen(source)
+        keys(source, 'S')
+        wait(source, 'app/index.ts:2')
+        keys(source, 'Enter')
+        until(lambda: cursor() == 'app/index.ts:2', 'Enter did not open the committed hunk')
+        mx('select-pane', '-t', pi)
+        keys(pi, 'i')
+        print('PASS: message snapshot before network, committed hunk from Pi, prior uncommitted work separate, draft preserved')
 
         keys(pi, 'F9')
         wait(pi, '▍  › src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
