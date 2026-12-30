@@ -145,6 +145,7 @@ function M.refresh(done)
       end
       M.rows = M.ready and parse(raw) or {}
       publish()
+      if M.on_status then M.on_status() end
       for _, callback in ipairs(callbacks) do callback() end
       if again then again = false; M.refresh() end
     end)

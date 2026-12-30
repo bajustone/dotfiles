@@ -2,7 +2,7 @@
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local helper, results = here .. '/../evidence.py', dofile(here .. '/results.lua')
 return function(changes, columns, paint)
-  local last, viewer, generation
+  local last, viewer
   local function fingerprint(done)
     changes.run({ 'python3', '-B', helper }, { timeout = 12000, limit = 256 }, function(code, out, clipped, signal)
       local value = vim.trim(out)
@@ -12,22 +12,29 @@ return function(changes, columns, paint)
     end)
   end
 
-  -- Failures first, then the rest, then the output they were read from.
-  local function draw(status)
-    if last then last.status = status end
-    if not viewer or not last then return end
+  -- Only the recorded outcome belongs to the run. Its relevance can change
+  -- even when the drawer is closed, so publish both summaries together.
+  local function draw(phase, detail)
+    if phase then last.phase, last.detail = phase, detail end
+    local matched = last.phase == 'matched'
+    local label = matched and last.summary or last.phase
+    vim.g.sf_check = label == 'checking…' and label or 'last check ' .. label
+    vim.g.sf_check_group = matched and last.group or 'SfChanged'
+    vim.cmd.redrawstatus()
+    if not viewer or not viewer.alive() then viewer = nil; return end
     local counts, words = last.counts or {}, {}
     for _, word in ipairs({ 'failed', 'passed', 'skipped' }) do
       if (counts[word] or 0) > 0 then table.insert(words, counts[word] .. ' ' .. word) end
     end
+    local keys = last.busy and '' or last.before and last.before == last.after and 'r compare · R rerun · ' or 'R rerun for new evidence · '
     local lines = {
       ' $ ' .. last.command .. '   ·   ' .. last.state .. (#words > 0 and '   ·   ' .. table.concat(words, ', ') or ''),
-      ' ' .. status .. ' · disk only, unsaved buffers excluded',
+      ' ' .. (matched and '' or label .. ' · ') .. last.detail,
+      ' ' .. keys .. 'disk only, unsaved buffers excluded',
     }
     local hl, spans, places, states = { 'SfReviewHead' }, {}, {}, {}
-    -- Orange only when the result no longer describes these files.
-    if status:find('STALE', 1, true) or status:find('unavailable', 1, true) then hl[2] = 'SfReviewWarn'
-    else spans[1] = { 2, 0, #lines[2], 'SfNote' } end
+    if last.phase == 'STALE' or last.phase == 'unverified' then hl[2] = 'SfReviewWarn' end
+    spans[1] = { 3, 0, #lines[3], 'SfNote' }
     local function put(text, target) table.insert(lines, text); places[#lines] = target end
     local first
     if last.output then
@@ -35,7 +42,7 @@ return function(changes, columns, paint)
       local text, names, marks = columns(vim.tbl_map(function(row)
         local about = row.count and row.count .. ' tests' or row.path ~= row.name and row.path or ''
         return { vim.fn.strtrans(row.name):sub(1, 400), vim.fn.strtrans(about), row.status,
-          ({ failed = 'SfFailed', passed = 'SfPassed', skipped = 'SfNote' })[row.status] }
+          ({ failed = 'SfFailed', passed = matched and 'SfPassed' or 'SfNote', skipped = 'SfNote' })[row.status] }
       end, last.rows))
       if #text > 0 then first = #lines + 1 end
       for _, s in ipairs(names) do s[1] = s[1] + #lines; table.insert(spans, s) end
@@ -62,7 +69,7 @@ return function(changes, columns, paint)
     -- Later status updates repaint the same run; keep the reader's line.
     local same = viewer.run == last and viewer.first == first
     viewer.places, viewer.run, viewer.first = places, last, first
-    paint(viewer, last.summary or last.state, lines, hl, spans, same and 'keep' or first, states)
+    paint(viewer, label, lines, hl, spans, same and 'keep' or first, states)
   end
 
   -- Search for the test by name. The runner printed no location for it.
@@ -104,6 +111,100 @@ return function(changes, columns, paint)
     if target.status then find(target, go) else go(target) end
   end
 
+  -- Git status already polls visible workspaces. Bound the extra work and
+  -- notice writes even when an untracked or modified path keeps the same XY.
+  -- These stamps can withdraw a match, never establish one.
+  local function observe(run)
+    if not changes.ready or #changes.rows > 256 or not run.paths then return end
+    local stamps = {}
+    local function add(path)
+      local s, _, err = vim.uv.fs_lstat(path)
+      if s then
+        stamps[path] = table.concat({ s.dev, s.ino, s.size, s.mtime.sec, s.mtime.nsec, s.ctime.sec, s.ctime.nsec }, ':')
+      elseif err == 'ENOENT' then stamps[path] = 'missing'
+      else return false end
+      return true
+    end
+    for _, path in ipairs(run.paths) do if not add(path) then return end end
+    for i, row in ipairs(changes.rows) do
+      if not add(changes.root .. '/' .. row.path) then return end
+      stamps[i] = row.xy .. row.path
+    end
+    return stamps
+  end
+
+  -- Resolve metadata in the actual worktree, including linked checkouts.
+  local function prepare(run, done)
+    if run.paths then return changes.refresh(done) end
+    changes.run({ 'git', 'rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'HEAD',
+      '--git-path', 'logs/HEAD', '--git-path', 'packed-refs' }, { limit = 16384 }, function(code, out, clipped, signal)
+      if last ~= run then return end
+      local paths = vim.split(out, '\n', { plain = true, trimempty = true })
+      if code == 0 and signal == 0 and not clipped and #paths == 4 then run.paths = paths end
+      changes.refresh(done)
+    end)
+  end
+
+  local function compare(completing)
+    local run = last
+    run.comparing, run.pending, run.disturbed, run.seen = true, nil, false, nil
+    draw('checking…', completing and 'Recording final snapshot…' or 'Comparing current checkout…')
+    prepare(run, function()
+      if last ~= run then return end
+      run.seen = observe(run)
+      fingerprint(function(current)
+        if last ~= run then return end
+        run.comparing = false
+        if completing then run.after, run.busy = current, false end
+        if not run.before or not current then
+          draw('unverified', 'Snapshot unavailable · historical result only')
+        elseif run.before ~= run.after then
+          draw('STALE', 'checkout changed during this run')
+        elseif current ~= run.after then
+          draw('STALE', 'checkout differs from tested snapshot')
+        elseif run.disturbed or (run.seen and not vim.deep_equal(run.seen, observe(run))) then
+          draw('unverified', 'Checkout may have changed during comparison')
+        elseif not run.seen then
+          draw('unverified', 'Matched at ' .. os.date('%H:%M:%S') .. ' · checkout monitoring unavailable')
+        else
+          local when = completing and 'At completion' or 'Matched at ' .. os.date('%H:%M:%S')
+          draw('matched', when .. ' · ' .. current:sub(1, 12))
+        end
+        if completing then
+          vim.notify('Check: ' .. run.state .. (run.summary ~= run.state and ', ' .. run.summary or '')
+            .. (run.phase == 'matched' and '' or ' · ' .. run.phase) .. ' · Space gt for evidence')
+        end
+      end)
+    end)
+  end
+
+  -- At most one delayed comparison per invalidation. More edits during that
+  -- scan leave the result unverified until an explicit comparison or rerun.
+  local function invalidate()
+    local run = last
+    if not run then return end
+    if run.comparing then run.disturbed = true; return end
+    if run.phase ~= 'matched' then return end
+    draw('unverified', 'Checkout may have changed')
+    -- Repeated touches with identical content must not cause a scan loop.
+    if run.automatic and vim.uv.hrtime() - run.automatic < 10e9 then return end
+    local token = {}
+    run.pending = token
+    vim.defer_fn(function()
+      if last ~= run or run.pending ~= token then return end
+      run.automatic = vim.uv.hrtime()
+      compare(false)
+    end, 750)
+  end
+  changes.on_status = function()
+    if last and (last.phase == 'matched' or last.comparing) and last.seen
+        and not vim.deep_equal(last.seen, observe(last)) then invalidate() end
+  end
+  vim.api.nvim_create_autocmd({ 'BufWritePost', 'FileChangedShellPost' }, {
+    group = vim.api.nvim_create_augroup('SourceFirstEvidence', { clear = true }),
+    callback = function(e) if changes.relative(e.buf) then invalidate() end end,
+  })
+
   local function show(d)
     viewer = d
     if not last then
@@ -111,23 +212,12 @@ return function(changes, columns, paint)
         ' It runs here as you, exactly as typed, without a shell.' })
       return
     end
-    generation = {}
-    if last.busy then draw('Running · closing this view will not interrupt the check'); return end
-    if not last.after or not last.before then draw('Snapshot unavailable · historical result only'); return end
-    if last.before ~= last.after then draw('STALE · checkout changed during this run'); return end
-    local token = generation
-    draw('Comparing current checkout…')
-    fingerprint(function(current)
-      if generation ~= token then return end
-      if not current then draw('Snapshot unavailable · historical result only')
-      elseif current ~= last.after then draw('STALE · checkout differs from tested snapshot')
-      else draw('Matched at ' .. os.date('%H:%M:%S') .. ' · ' .. current:sub(1, 12) .. ' · r to compare again') end
-    end)
+    if last.busy or last.comparing or not last.before or last.before ~= last.after then return draw() end
+    compare(false)
   end
 
   local function start(args)
     if last and last.busy then vim.notify('A local check is already running.', vim.log.levels.WARN); return end
-    generation = {}
     last = {
       time = os.date('%Y-%m-%d %H:%M:%S'), state = 'starting', busy = true,
       args = args,
@@ -136,12 +226,10 @@ return function(changes, columns, paint)
     last.command = table.concat(vim.tbl_map(function(arg)
       return arg:match('^[%w%-_./:=@,+]+$') and arg or vim.fn.strtrans(vim.json.encode(arg))
     end, args), ' ')
-    vim.g.sf_check, vim.g.sf_check_group = 'checking…', 'SfChanged'
-    vim.cmd.redrawstatus()
-    draw('Recording checkout snapshot…')
+    draw('checking…', 'Recording checkout snapshot…')
     fingerprint(function(before)
       last.before, last.state = before, 'running'
-      draw('Running · closing this view will not interrupt the check')
+      draw('checking…', 'Running · closing this view will not interrupt the check')
       changes.run(args, { timeout = 120000, merge = true }, function(code, output, clipped, signal)
         last.output, last.clipped = output, clipped
         last.state = code == -1 and 'failed to start' or code == 124 and 'timeout / exit 124'
@@ -150,17 +238,8 @@ return function(changes, columns, paint)
         -- Never let a tidy list outrank the exit status, or the other way round.
         local failed, passed = last.counts.failed, last.counts.passed
         last.summary = failed > 0 and failed .. ' failed' or code == 0 and signal == 0 and passed > 0 and passed .. ' passed' or last.state
-        fingerprint(function(after)
-          last.after, last.busy = after, false
-          vim.g.sf_check = 'last check ' .. last.summary
-          vim.g.sf_check_group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfNew'
-          changes.refresh()
-          local state = not before or not after
-          draw(state and 'Snapshot unavailable · historical result only'
-            or before ~= after and 'STALE · checkout changed during this run'
-            or 'At completion · ' .. after:sub(1, 12) .. ' · r to compare again')
-          vim.notify('Check: ' .. last.state .. (last.summary ~= last.state and ', ' .. last.summary or '') .. ' · Space gt for evidence')
-        end)
+        last.group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfNew'
+        compare(true)
       end)
     end)
   end

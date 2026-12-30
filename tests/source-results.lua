@@ -92,3 +92,93 @@ run('python3 -c print("PASS:\\ one");raise\\ SystemExit(3)', { 'exit 3', ' one  
 assert(vim.g.sf_check == 'last check exit 3' and vim.g.sf_check_group == 'SfGone', vim.g.sf_check)
 press('q')
 print('ok: results from 10 runner formats, unknown lines ignored, tests and locations open, R runs again')
+
+-- No key or refresh below may run the command except :SourceCheck and R.
+vim.cmd.edit('src/a.ts')
+fn.writefile({ 'with open("../runs", "a") as f: print("ran", file=f)', 'print("PASS: fixture")' }, 'proof.py')
+local function wait_for(phase)
+  assert(vim.wait(9000, function() return vim.g.sf_check == 'last check ' .. phase end, 20), vim.g.sf_check)
+  if phase == 'STALE' or phase == 'unverified' then assert(vim.g.sf_check_group == 'SfChanged') end
+  if vim.bo.filetype == 'sfReview' then
+    local tab = api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 160 }).str
+    assert(tab:find('Checks ' .. phase, 1, true), tab)
+    assert(text():find(phase, 1, true) and text():find('exit 0   ·   1 passed', 1, true) and text():find(' PASS: fixture', 1, true), text())
+  end
+end
+local system, scans = vim.system, 0
+vim.system = function(args, ...)
+  if args[3] and args[3]:match('/evidence%.py$') then scans = scans + 1 end
+  return system(args, ...)
+end
+run('python3 proof.py', { '1 passed', 'fixture  passed' })
+press('q')
+-- Exercise the same Git refresh used by the visible-workspace poll; no UI or tmux needed.
+local function poll() api.nvim_exec_autocmds('FocusGained', { group = 'SourceFirstChanges' }) end
+poll()
+vim.wait(1000)
+assert(scans == 2 and vim.g.sf_check_group == 'SfNew', scans)
+fn.writefile({ '# sends once: the edit' }, 'NOTES.md') -- same XY, same size, not open
+poll()
+wait_for('unverified')
+poll()
+wait_for('STALE')
+assert(vim.bo.filetype ~= 'sfReview' and scans == 3, scans)
+press(' gt')
+wait_for('STALE')
+fn.writefile({ '# sends once: the rule' }, 'NOTES.md')
+press('rrr')
+wait_for('1 passed')
+assert(scans == 5 and vim.g.sf_check_group == 'SfNew', scans)
+press('q')
+api.nvim_set_current_line('edited')
+assert(vim.g.sf_check_group == 'SfNew') -- drafts excluded
+vim.cmd('silent write')
+assert(vim.g.sf_check == 'last check unverified' and vim.g.sf_check_group == 'SfChanged')
+press(' gt')
+wait_for('STALE')
+assert(#fn.readfile('../runs') == 1)
+press('R')
+wait_for('1 passed')
+assert(#fn.readfile('../runs') == 2)
+-- Touching a file is not proof of a change. Repeated touches do not start a scan loop.
+local before = scans
+assert(vim.uv.fs_utime('NOTES.md', os.time(), os.time() + 5))
+poll()
+wait_for('unverified')
+wait_for('1 passed')
+assert(vim.uv.fs_utime('NOTES.md', os.time(), os.time() + 10))
+poll()
+wait_for('unverified')
+vim.wait(1000)
+assert(scans == before + 1 and vim.g.sf_check == 'last check unverified', scans)
+vim.system = system
+
+-- A comparison that cannot establish a match must not advertise an earlier pass.
+local large = assert(vim.uv.fs_open('too-big', 'w', 384))
+assert(vim.uv.fs_ftruncate(large, 33 * 1024 * 1024))
+vim.uv.fs_close(large)
+press('r')
+wait_for('unverified')
+assert(text():find('Snapshot unavailable', 1, true), text())
+press('R')
+wait_for('unverified')
+fn.delete('too-big')
+press('r')
+assert(vim.g.sf_check == 'last check unverified' and #fn.readfile('../runs') == 3)
+-- A valid digest is still useful when the status watch would be too large.
+for i = 1, 257 do fn.writefile({}, 'extra-' .. i) end
+press('R')
+wait_for('unverified')
+assert(text():find('Matched at', 1, true) and text():find('monitoring unavailable', 1, true), text())
+fn.delete('extra-1')
+press('r')
+wait_for('STALE')
+assert(#fn.readfile('../runs') == 4)
+press('q')
+fn.writefile({ 'open("changed-during-run", "w").close()', 'print("PASS: fixture")' }, 'mutate.py')
+vim.cmd('SourceCheck python3 mutate.py')
+press(' gt')
+wait_for('STALE')
+assert(text():find('changed during this run', 1, true), text())
+press('q')
+print('ok: drawer and closed status agree through edits, comparisons, bounded watches, unavailable evidence and explicit reruns')

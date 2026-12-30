@@ -162,9 +162,15 @@ wait('completion', function() return has('At completion') or has('Matched at') e
 assert(bar():find('Checks exit 0', 1, true), bar())
 assert(has('unsaved buffers excluded') and has('No individual tests recognised'))
 fn.writefile({ 'alt content' }, 'new %.txt')
+select_row('^ test-evidence')
 keys('r')
+assert(bar():find('Checks checking…', 1, true) and has('checking…') and vim.g.sf_check == 'checking…', bar())
 expect('STALE')
+assert(bar():find('Checks STALE', 1, true) and not bar():find('exit 0'), bar())
+assert(has('r compare · R rerun') and has('exit 0') and fn.getline('.') == ' test-evidence', text())
 reset()
+local status = api.nvim_eval_statusline(vim.wo.statusline, { winid = 0, maxwidth = 200 }).str
+assert(status:find('last check STALE', 1, true) and vim.g.sf_check_group == 'SfChanged', status)
 vim.cmd('SourceCheck false')
 wait('failed check', function()
   if vim.bo.filetype ~= 'sfReview' then keys(' gt') end
