@@ -23,6 +23,7 @@ The executable lives in `scripts/.local/bin/source-first` (the `scripts` Stow pa
 
 - Ghostty uses its built-in Catppuccin Mocha palette with Menlo 13 pt, a mauve cursor and slightly taller cells. Use `--ghostty` to get this profile, rather than the current terminal's settings.
 - tmux shows a readable project, the final four characters of its checkout fingerprint, task, zoom state and focused pane. The full session ID still controls targeting. Check the path in the project picker before switching. Hints shorten below 130 columns and disappear below 90; use `Ctrl-S m` to zoom.
+- Each pane has a title row. Pi's shows its task and state, then the model, effort and context used, and stays put while the conversation scrolls: `π retry needs you … claude-opus-5-6 · high · 27%`. Narrow panes drop the model first. A lead that has stopped, or an older adapter, shows no model.
 - Neovim shows path, the function around the cursor (`send.ts › send()`, from Tree-sitter), file type, read-only and unsaved flags above the buffer. Its lower bar shows mode, checkout branch and position. The branch updates on entry, directory change, return to the editor and completion of a shell command.
 - `source-first-mocha.json` is the shared Pi/Neovim palette. Pi loads it with `--theme` and `--use-theme` for this launch only. Pi retains its native header, footer, model/effort controls and extension system. The optional Vim prompt extends Pi's own editor.
 
@@ -56,7 +57,7 @@ For the other actions press `Ctrl-S`, release, then press:
 | `m` | Zoom or restore the active pane |
 | `s` | Search open project sessions in the themed modal (fzf) |
 | `f` | Search the agent fleet across projects; Enter switches task, Esc cancels |
-| `t` | Open/create a named task; blank Enter cancels |
+| `t` | Open/create a named task; Esc or an empty name cancels |
 | `w` | Browse windows and panes in the tmux tree |
 | `1`–`9` / `a` | Switch by window number / return to the previous window |
 | `x` | Close the focused pane after confirmation; save work first |
@@ -106,14 +107,14 @@ Detaching preserves a live draft. **Exiting Pi does not.** Save drafts separatel
 
 ## Follow concurrent work
 
-- **Across projects:** `Ctrl-S f` opens the same list as `source-first --fleet`. Check the checkout path and task, not just the project name. Enter switches to the task with its last active pane; it does not focus Pi or send input. Esc cancels. The picker needs fzf; the list does not.
+- **Across projects:** `Ctrl-S f` opens the same list as `source-first --fleet`. Check the checkout path and task, not just the project name. Tasks waiting for you come first. Enter switches to the task with its last active pane; it does not focus Pi or send input. Esc cancels. The picker needs fzf; the list does not.
 - **From source:** `Space pt` reads the paired lead into the Agents tab of [the drawer](#the-drawer). `r` requests a fresh snapshot; `q` closes it. An unavailable lead never falls back to a different task.
 - **From the Pi prompt:** `F7`, then `j/k` and Enter for details. Esc backs out, then closes. `r` refreshes. The panel shows the lead session, model, effort, active children and a bounded list of recent background outcomes. Foreground entries disappear when they finish. Labels, activity, token counts and goals depend on what the extension reports. A selected child is for inspection only. Close the panel before using interrupt or submit keys.
 - **To delegate:** ask the intended lead explicitly. For example: “Use a read-only scout to trace this caller, and a reviewer to check the patch. Return file:line evidence. Do not edit.” A request is not a permission boundary. Use separate task worktrees for concurrent writers. For detailed transcripts, steering or stopping an individual run, use the installed `/subagents-fleet` and verify its target. Native `/intercom` remains separate. Availability depends on your extensions.
 
 The task strip shows lead activity and `+N` active fleet entries. An entry may be a workflow coordinator, not just an individual child; do not treat this as a headcount. A tab reads `needs you` when its lead reported a blocking prompt during a run. For **other** projects the bar replaces its key hints with their names, such as `!  web-app needs you` or `!  web-app error`; press `Ctrl-S f` to go there. The window title carries the same alert, followed by the project, task, open file and the lead's state: `!  web-app needs you  —  billing-api · retry · send.ts · working`. This is passive: no bell, notification text, automatic switch or automatic response. `working`, `waiting`, `done`, `error` and `stopped` describe Pi lifecycle events, not file safety or test results. A lead can finish while background children continue. Only prompts that emit Pi's UI events can signal waiting; native menus and shortcut dialogs may not. Inspect the lead when in doubt.
 
-Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in LIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state and a count are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
+Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in LIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state, a count, the model's id, effort and context percentage are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
 
 ## Share source with the lead
 

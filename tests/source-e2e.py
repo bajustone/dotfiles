@@ -345,7 +345,7 @@ def exercise(tmp, tree, runtime):
 
         mark = len(terminal.output)
         terminal.press(PREFIX, 't')
-        until('task prompt', lambda: b'blank to cancel' in terminal.output[mark:])
+        until('task prompt', lambda: b'without uncommitted changes' in terminal.output[mark:])
         terminal.press(*'retry', ENTER)
         until('task window', lambda: focus() == 'retry:SOURCE', 15)
         wait('retry:PI', '⇧Enter review')

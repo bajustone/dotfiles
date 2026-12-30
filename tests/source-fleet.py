@@ -108,7 +108,9 @@ def exercise(tmp):
     def fzf(script):
         """Put a scripted fzf first on PATH for one invocation."""
         folder = Path(tempfile.mkdtemp(prefix='fzf.', dir=tmp))
-        (folder / 'fzf').write_text('#!/bin/sh\necho\n' + script + '\n')  # an empty query comes first
+        # The script sees one task per line. The picker gets an empty query and an ID.
+        (folder / 'fzf').write_text('#!/bin/bash\nout=$(tr "\\n\\0" " \\n" | { ' + script + '\n}) || exit\n'
+                                    'printf "\\0%s\\0" "$(head -1 <<< "$out" | cut -f1)"\n')
         (folder / 'fzf').chmod(0o755)
         return {'PATH': f'{folder}:{env["PATH"]}'}
 
@@ -168,14 +170,14 @@ def exercise(tmp):
         assert run(launcher, '--detach', '--pick-agent', **choose) == name + ':retry'
         for code in (1, 130):
             assert run(launcher, '--detach', '--pick-agent', **fzf(f'exit {code}')) == ''
-        fails('unknown task selection', '--detach', '--pick-agent', **fzf('echo "0\tidle"'))
+        fails('unknown task selection', '--detach', '--pick-agent', **fzf('echo "99\tidle"'))
         fails('originating client or pane changed', '--pick-agent', '--origin', '/dev/none|$0|@0|%0', **choose)
         # Enter can overtake the search. The typed name decides, not the old highlight.
-        hasty = 'case "$*" in *--filter=*) exec ' + shutil.which('fzf') + ' "$@";; esac; echo retry; grep -m1 main'
+        hasty = 'case "$*" in *--filter=*) exec ' + shutil.which('fzf') + ' "$@";; esac; printf "retry\\0000\\000"'
         folder = fzf('')['PATH'].split(':')[0]
         (Path(folder) / 'fzf').write_text('#!/bin/sh\n' + hasty + '\n')
         assert run(launcher, '--detach', '--pick-agent', PATH=f'{folder}:{env["PATH"]}') == name + ':retry'
-        (Path(folder) / 'fzf').write_text('#!/bin/sh\n' + hasty.replace('echo retry', 'echo nothing-like-it') + '\n')
+        (Path(folder) / 'fzf').write_text('#!/bin/sh\n' + hasty.replace('retry', 'nothing-like-it') + '\n')
         assert run(launcher, '--detach', '--pick-agent', PATH=f'{folder}:{env["PATH"]}') == ''
         # Telemetry may move while the picker is open. Identity may not.
         tm = f'tmux -S {sock}'
@@ -227,7 +229,7 @@ def exercise(tmp):
             home = focus()
             assert home == 'main ' + panes['main:SOURCE']
             client.press(b'\x13f')
-            client.wait(b'Enter switch')
+            client.wait('↵ choose'.encode())
             time.sleep(.3)
             assert focus() == home and not (tmp / 'pwned').exists()
             client.press(b'\x1b')
@@ -241,7 +243,7 @@ def exercise(tmp):
             time.sleep(.3)
             assert focus() == home
             client.press(b'\x13f')
-            client.wait(b'Enter switch')
+            client.wait('↵ choose'.encode())
             client.press(b'retry')
             time.sleep(.4)
             assert focus() == home
@@ -290,7 +292,7 @@ def exercise(tmp):
 
         # From a plain terminal, attach; from an unrelated tmux, open the GUI profile.
         outside = Client([str(launcher), '--pick-agent'], env)
-        outside.wait(b'Enter switch')
+        outside.wait('↵ choose'.encode())
         outside.press(b'retry')
         time.sleep(.4)
         outside.press(b'\r')

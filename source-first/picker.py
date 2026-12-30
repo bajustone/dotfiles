@@ -84,22 +84,26 @@ def activity(agents):
     return ' · '.join(labels), color
 
 
+def row(title, status, color, detail, cells):
+    """Two lines. Only the status is colored, not the identity or the padding."""
+    line = sides(title, status, cells)
+    status = fit(status, max(0, cells // 2))
+    if status:
+        line = line[:-len(status)] + f'\x1b[38;2;{rgb(color)}m{status}{RESET}'
+    return line + '\n\x1b[38;2;186;194;222m' + fit(detail, cells) + RESET
+
+
 def entries(roots, agents, cells):
     rows = []
     for path, state in roots.items():
         tasks = [agent for agent in agents if agent.root == path]
         status, color = activity(tasks) if state == 'open' else ('not open', '#bac2de')
-        title = sides(safe(path.name or str(path)), status, cells)
-        # Color only the status, not the selectable identity or the padding.
-        status = fit(status, max(0, cells // 2))
-        if status:
-            title = title[:-len(status)] + f'\x1b[38;2;{rgb(color)}m{status}{RESET}'
         if tasks:
             names = ' / '.join(safe(agent.task) for agent in tasks)
             detail = f'{len(tasks)} task{"s" if len(tasks) != 1 else ""} · {names} · {path_label(path)}'
         else:
             detail = ('Task details unavailable' if state == 'open' else 'Git checkout') + ' · ' + path_label(path)
-        rows.append(title + '\n\x1b[38;2;186;194;222m' + fit(detail, cells) + RESET)
+        rows.append(row(safe(path.name or str(path)), status, color, detail, cells))
     return rows
 
 
@@ -132,37 +136,55 @@ def search(options, matching, rows, env, end='\n'):
     return selected if selected in matches else matches[0]
 
 
-def choose(roots, agents, env, *, sessions=False):
-    if not shutil.which('fzf'):
-        sys.exit('source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree')
+def modal(title, hint, action, ghost, env):
+    """The one popup design: title strip, search line, two-line rows and a footer."""
     # Leave room for fzf's pointer and gutter inside the tmux popup border.
     cells = max(12, columns() - 5)
-    title = 'Ghostty  /  tmux sessions' if sessions else 'Ghostty  /  projects'
     close = fit('Esc close', cells // 2)
-    header = sides(title, close, cells)
-    header = header.removesuffix(close) + '\x1b[0;38;2;186;194;222m' + close
-    header = f'\n\x1b[1;38;2;203;166;247m{header}{RESET}\n'
-    hint = 'Ctrl-S s · restores source, draft and recipient' if sessions else 'Ctrl-E · open or resume a project'
-    if cells < 76:
-        hint = 'Ctrl-S s · resume project' if sessions else 'Ctrl-E · open project'
-    footer = sides(hint, '↑ ↓ move · ↵ choose', cells)
-    lines = [f'{index}\t{row}' for index, row in enumerate(entries(roots, agents, cells))]
+    header = sides('Ghostty  /  ' + title, close, cells).removesuffix(close)
+    header = f'\n\x1b[1;38;2;203;166;247m{header}\x1b[0;38;2;186;194;222m{close}{RESET}\n'
     # Ignore global defaults, including executable bindings, auto-accept and a
     # user's own preview. Never interpolate labels into a shell command.
     clean = {key: value for key, value in env.items()
              if key not in ('FZF_DEFAULT_OPTS', 'FZF_DEFAULT_OPTS_FILE')}
-    selected = search([
+    options = [
         '--reverse',
         '--style=minimal', '--border=none', '--highlight-line', '--gap=1', '--gap-line=',
         '--no-scrollbar', '--no-hscroll', '--no-multi', '--info=hidden',
         '--header-first', '--header=' + header, '--header-border=none',
-        '--prompt=› ', '--ghost=Switch project…', '--input-border=bottom',
-        '--footer=' + footer, '--footer-border=top', '--pointer=▎',
+        '--prompt=› ', '--ghost=' + ghost, '--input-border=bottom',
+        '--footer=' + sides(hint, action, cells), '--footer-border=top', '--pointer=▎',
         '--bind=double-click:ignore,ctrl-j:down,ctrl-k:up', '--color=' + COLORS,
-    ], ['--read0', '--print0', '--ansi', '--no-sort', '--delimiter=\t', '--with-nth=2..', '--accept-nth=1'],
-        lines, clean, '\0')
-    # fzf returns only a generated numeric ID, never a path or a tmux command.
-    ids = {str(index): path for index, path in enumerate(roots)}
-    if selected not in ids:
+    ]
+    return options, clean
+
+
+def pick(title, hint, ghost, rows, env):
+    """Return the index of the chosen row. fzf only ever sees generated numbers."""
+    options, clean = modal(title, hint, '↑ ↓ move · ↵ choose', ghost, env)
+    selected = search(options, ['--read0', '--print0', '--ansi', '--no-sort', '--delimiter=\t', '--with-nth=2..',
+                                '--accept-nth=1'], [f'{i}\t{row}' for i, row in enumerate(rows)], clean, '\0')
+    return int(selected) if selected in map(str, range(len(rows))) else None
+
+
+def ask(title, note, hint, ghost, env):
+    """One line of text in the same popup; '' when cancelled."""
+    options, clean = modal(title, hint, '↵ open', ghost, env)
+    answer = subprocess.run(['fzf', '--disabled', '--read0', *options, '--gap=0', '--pointer= ', '--color=bg+:#181825',
+                             '--bind=enter:print-query'], input=note, stdout=subprocess.PIPE, env=clean, encoding='utf-8')
+    if answer.returncode not in (0, 1):
+        return ''
+    return answer.stdout.rstrip('\n')
+
+
+def choose(roots, agents, env, *, sessions=False):
+    if not shutil.which('fzf'):
+        sys.exit('source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree')
+    cells = max(12, columns() - 5)
+    hint = 'Ctrl-S s · restores source, draft and recipient' if sessions else 'Ctrl-E · open or resume a project'
+    if cells < 76:
+        hint = 'Ctrl-S s · resume project' if sessions else 'Ctrl-E · open project'
+    chosen = pick('tmux sessions' if sessions else 'projects', hint, 'Switch project…', entries(roots, agents, cells), env)
+    if chosen is None:
         sys.exit('source-first: unknown project selection')
-    return ids[selected]
+    return list(roots)[chosen]

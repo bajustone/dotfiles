@@ -135,16 +135,23 @@ def pick(found, env):
         sys.exit('source-first: task search needs fzf; use --fleet to list tasks')
     if not found:
         sys.exit('source-first: no live tasks; open a project first')
-    lines = [f'{i}\t{row}' for i, row in enumerate(rows(found))]
-    clean = {k: v for k, v in env.items() if k not in ('FZF_DEFAULT_OPTS', 'FZF_DEFAULT_OPTS_FILE')}
-    row = picker.search([
-        '--reverse', '--bind=double-click:ignore',
-        '--prompt=Task > ', '--header=Enter switch   Esc cancel',
-        '--color=fg:#cdd6f4,fg+:#cdd6f4,bg+:#39304e,prompt:#cba6f7,pointer:#cba6f7,hl:#89b4fa,hl+:#89b4fa',
-    ], ['--no-sort', '--delimiter=\t', '--with-nth=2..'], lines, clean)
-    if row not in lines:
+    # Whoever is waiting for you comes first; otherwise keep the server's order.
+    found = sorted(found, key=lambda agent: agent.state not in ('waiting', 'error'))
+    cells = max(12, picker.columns() - 5)
+    lines = []
+    for agent in found:
+        status, color = picker.activity([agent])
+        if agent.state in ('ambiguous', 'missing'):
+            status = agent.state + ' Pi pane'
+        elif agent.children not in ('-', '0'):
+            status += f' · {agent.children} active'
+        lines.append(picker.row(f'{agent.task} · {picker.safe(agent.root.name)}', status, color,
+                                f'{agent.project[-4:]} · {picker.path_label(agent.root)}', cells))
+    chosen = picker.pick('agent fleet', 'Ctrl-S f · switches task, sends nothing' if cells >= 76 else 'Ctrl-S f · switch task',
+                         'Switch task…', lines, env)
+    if chosen is None:
         sys.exit('source-first: unknown task selection')
-    agent = found[lines.index(row)]
+    agent = found[chosen]
     if agent.state in ('ambiguous', 'missing'):
         sys.exit(f'source-first: {agent.state} Pi pane for task {agent.task}; inspect it with Ctrl-S w')
     return agent

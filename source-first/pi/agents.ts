@@ -80,7 +80,7 @@ export class Agents {
   private timer?: ReturnType<typeof setTimeout>;
   private cancel?: () => void;
   private off: Array<() => void> = [];
-  private report?: (state: State, children?: number) => void;
+  private report?: (state: State, children: number | undefined, engine: Record<"model" | "effort" | "usage", string>) => void;
   private readonly id: string;
 
   constructor(private pi: ExtensionAPI, private ctx: ExtensionContext, private redraw: () => void) {
@@ -113,7 +113,14 @@ export class Agents {
 
   update() {
     if (this.stopped) return;
-    this.report?.(this.status, this.summary?.total);
+    const { model } = this.ctx;
+    const used = this.ctx.getContextUsage()?.percent;
+    // Only short, plain values may enter tmux options and formats.
+    this.report?.(this.status, this.summary?.total, {
+      model: model && /^[\w.:/@+-]{1,64}$/.test(model.id) ? model.id : "",
+      effort: model?.reasoning ? this.pi.getThinkingLevel() : "",
+      usage: typeof used === "number" && used >= 0 ? Math.round(used) + "%" : "",
+    });
     if (this.open) this.redraw();
   }
 
@@ -267,6 +274,11 @@ export function observe(pi: ExtensionAPI, current: () => Agents | undefined) {
     a.update();
     a.refresh();
   });
+  const changed = () => current()?.update();
+  pi.on("model_select", changed);
+  pi.on("thinking_level_select", changed);
+  pi.on("turn_end", changed);
+  pi.on("session_compact", changed);
   pi.on("ui_prompt_start", () => {
     const a = current();
     if (a) { a.waiting = true; a.update(); }

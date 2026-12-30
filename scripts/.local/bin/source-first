@@ -335,9 +335,14 @@ def main():
             if len(roots) != 1:
                 sys.exit('source-first: unknown originating project')
             args.directory = roots[0]
-        print(f'Project: {args.directory}')
-        print('New tasks start at the project HEAD, without uncommitted edits.')
-        args.task = input('Task (main for original, blank to cancel) > ').strip()
+        name, place = projects.picker.safe(args.directory.name), projects.picker.path_label(args.directory)
+        note = 'A new name starts from the last commit, without uncommitted changes.'
+        if shutil.which('fzf'):
+            args.task = projects.picker.ask('open task', f'{name} · {place}\0{note}\0Use main for the original checkout.',
+                                            'Ctrl-S t · opens or creates', 'Task name…', env).strip()
+        else:
+            print(f'{name} · {place}\n{note}')
+            args.task = input('Task (main for original, blank to cancel) > ').strip()
         if not args.task:
             return
     if agent:

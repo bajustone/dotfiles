@@ -181,16 +181,17 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
       const [pid, role, win] = tmux("display-message", "-p", "-t", pane, "#{pane_pid}:#{@sf-role}:#{window_id}").split(":");
       if (pid !== String(process.pid) || role !== "PI" || !/^@\d+$/.test(win)) return failed();
       tmux("set-option", "-p", "-t", pane, "@sf-context", token);
-      // Only fixed state labels, a public count and pane identity cross into
-      // tmux. Nothing here prints terminal output, rings a bell or moves focus.
+      // Only fixed state labels, a public count, the model's id, effort, context
+      // use and pane identity cross into tmux. Nothing here prints terminal output, rings a bell or moves focus.
       let previous = "";
-      agents.connect((state, total) => {
+      agents.connect((state, total, engine) => {
         const count = total === undefined ? "?" : String(total);
-        const key = state + ":" + count;
+        const key = [state, count, engine.model, engine.effort, engine.usage].join("|");
         if (!active || key === previous) return;
         const values = {
           "@sf-state": state, "@sf-children": count, "@sf-pid": String(process.pid),
           "@sf-owner": token, "@sf-window": win,
+          "@sf-model": engine.model, "@sf-effort": engine.effort, "@sf-usage": engine.usage,
         };
         const guard = "#{&&:#{==:#{pane_pid}," + process.pid + "},#{==:#{@sf-context}," + token + "}}";
         const command = Object.entries(values).map(([name, value]) =>

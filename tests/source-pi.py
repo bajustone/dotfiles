@@ -134,6 +134,9 @@ export default function(pi) {
         wait('⇧Enter review')
         wait('fixture-a')
         state('idle')
+        def heading():
+            return mx('display-message', '-pt', pane, '#{T:pane-border-format}')
+        assert 'π main' in heading() and 'fixture-a' in heading() and '#[fg=#f9e2af]low' in heading(), heading()
         wait('• low')
         draft('Check this draft')
         keys('Escape')
@@ -165,6 +168,7 @@ export default function(pi) {
         keys('i')
         keys('BTab')
         wait('• medium')
+        assert '#[fg=#f9e2af]medium' in heading(), heading()
         keys('C-c')
         draft('/relo')
         wait('Reload keybindings')

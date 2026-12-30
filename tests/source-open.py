@@ -350,7 +350,7 @@ def exercise(tmp):
         mx('kill-window', '-t', command)
         menu('o', 'New window')
         client.press('t')
-        until(lambda: b'blank to cancel' in client.seen, 'no task prompt')
+        until(lambda: b'without uncommitted changes' in client.seen, 'no task prompt')
         client.press(ENTER)
         client.pump(.5)
         assert shape() == before and not list(tmp.rglob('pwned'))

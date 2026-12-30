@@ -143,6 +143,7 @@ These need your login, a real window or your eyes. A passing suite does not cove
 - [ ] Ask Pi about a file, press `F9`, then Enter: it opens in Neovim at that line. Let Pi edit the file you are reading: your line stays put and new lines turn green until `Esc`.
 - [ ] `grr` on a function lists its callers below your code. `Tab` goes through Changes, Agents and Checks. `Esc` closes it and your code has not moved.
 - [ ] `Space gt`, then `c` and your project's test command: each test is listed, and `Enter` on one opens it.
+- [ ] The row above Pi shows its model, effort and context use, and follows `Space pm`.
 - [ ] `Ctrl-E` opens projects, `Ctrl-S s` opens sessions, and `Ctrl-S p/n` navigate windows. Colours, font and the status line are readable at your usual window size.
 - [ ] `Space pa` stages a selection in the paired Pi without sending it. `F6` shows it. In a patch (`Space gv`) it stages the hunk.
 - [ ] `Space pm` and `Space pe` list your real models and efforts, and Pi's footer shows the choice.
