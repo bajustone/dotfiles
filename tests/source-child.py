@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from source_runtime import MISE_DATA
 import shutil
 import subprocess
 import sys
@@ -129,8 +130,7 @@ def exercise(tmp, port):
     (tools / 'pi').symlink_to(PI / 'dist/bundle/cli.js')
     for name in ('node', 'nvim', 'tmux', 'git'):
         (tools / name).symlink_to(os.path.realpath(shutil.which(name)))
-    (tools / 'python3').symlink_to(os.path.realpath(sys.executable))
-    env = dict(PATH=f'{tools}:/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(tmp / 'home'), SHELL='/bin/sh',
+    env = dict(MISE_DATA_DIR=MISE_DATA, PATH=f'{tools}:/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(tmp / 'home'), SHELL='/bin/sh',
                LANG=os.environ.get('LANG', 'en_US.UTF-8'), TMPDIR=str(tmp / 't'),
                XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),

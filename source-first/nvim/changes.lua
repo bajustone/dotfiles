@@ -3,7 +3,7 @@ local api, uv = vim.api, vim.uv
 local M = { root = vim.fs.root(uv.cwd(), '.git') or uv.cwd(), rows = {}, drafts = {}, ready = false }
 local group = api.nvim_create_augroup('SourceFirstChanges', { clear = true })
 local baseline, busy, again, waiting = {}, false, false, {}
-local turns = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/../turns.py'
+local turns = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/../run'
 local pair = vim.env.SOURCE_FIRST_PAIR
 local state = (vim.env.XDG_STATE_HOME or vim.env.HOME .. '/.local/state') .. '/source-first/'
 local review = state .. 'reviews/' .. vim.fn.sha256(M.root) .. '/mark'
@@ -228,7 +228,7 @@ local function around(name, lines, first, count)
 end
 
 function M.checkpoint(source, previous, done)
-  M.run({ 'python3', '-B', turns, 'checkpoint', source, previous or '-' }, { timeout = 22000 }, function(code, _, _, signal)
+  M.run({ turns, 'turns', 'checkpoint', source, previous or '-' }, { timeout = 22000 }, function(code, _, _, signal)
     done(code == 0 and signal == 0)
   end)
 end
@@ -236,7 +236,7 @@ end
 -- One row per change since the message, HEAD or checkpoint. Both sides come as
 -- text from one moment, so nothing here is read again later.
 function M.compare(scope, done)
-  M.run({ 'python3', '-B', turns, 'changes', scope }, { limit = 64 * 1024 * 1024, timeout = 22000 }, function(code, raw, clipped)
+  M.run({ turns, 'turns', 'changes', scope }, { limit = 64 * 1024 * 1024, timeout = 22000 }, function(code, raw, clipped)
     local stop = raw:find('\n', 1, true)
     if code ~= 0 or clipped or not stop then return done() end
     local all, start = vim.json.decode(raw:sub(1, stop), { luanil = { object = true, array = true } }), uv.hrtime()

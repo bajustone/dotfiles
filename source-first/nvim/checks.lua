@@ -1,10 +1,10 @@
 -- Run only user-entered argv, never a command inferred from project files or Pi.
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
-local helper, results = here .. '/../evidence.py', dofile(here .. '/results.lua')
+local helper, results = here .. '/../run', dofile(here .. '/results.lua')
 return function(changes, columns, paint)
   local last, viewer
   local function fingerprint(done)
-    changes.run({ 'python3', '-B', helper }, { timeout = 12000, limit = 256 }, function(code, out, clipped, signal)
+    changes.run({ helper, 'evidence' }, { timeout = 12000, limit = 256 }, function(code, out, clipped, signal)
       local value = vim.trim(out)
       if code == 0 and signal == 0 and not clipped and #value == 64 and value:match('^%x+$') then
         done(value)

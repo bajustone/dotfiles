@@ -6,10 +6,15 @@ import { dlopen } from "bun:ffi";
 const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
   flock: { args: ["i32", "i32"], returns: "i32" },
 });
-const EXCLUSIVE = 2, NONBLOCK = 4;
+const EXCLUSIVE = 2,
+  NONBLOCK = 4;
 
 function acquire(path: string, wait: boolean): number {
-  const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  const fd = openSync(
+    path,
+    constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW,
+    0o600,
+  );
   if (libc.symbols.flock(fd, wait ? EXCLUSIVE : EXCLUSIVE | NONBLOCK) !== 0) {
     closeSync(fd);
     throw new Error("source-first: could not acquire lock");

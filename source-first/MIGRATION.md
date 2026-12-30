@@ -11,8 +11,18 @@ A reversible checklist. Source First runs beside your normal Ghostty, tmux, Neov
 
 Pi login, settings, models, extensions and project trust are **shared** with normal Pi. A change made inside a Source First Pi can affect your normal one. The files you edit are real.
 
+## Upgrading from the Python launcher
+
+This is a runtime change, not a data migration. Existing task names, worktrees, session files, review checkpoints and pair IDs carry over. Keep the state and data directories. Nothing needs to be imported or cleared.
+
+1. Before changing versions, finish any checks, save Neovim buffers and keep a separate copy of unsent Pi drafts. Note which agents are still writing. **Old Neovim processes call helpers by filename.** Close those editors with `:qa` when ready; they need reopening after the upgrade. Don’t kill the tmux server.
+2. Install the versions in [mise.toml](mise.toml) with `mise install bun@1.4.2 node@24.14.0`. The launcher never fetches a runtime. After updating the checkout, run `source-first --setup-pi`, then `source-first --doctor`. Check both the Bun path and the Pi adapter.
+3. Use `Ctrl-S r` on an **exited Neovim**. An existing Pi can keep running its versioned adapter. To switch it too, let work finish and save your draft separately. Close its old pane when safe and use `Ctrl-S |`, then `p`, to reopen it. Restarting a menu-launched Pi or typing `/reload` can reuse its original adapter path.
+4. To try the old launcher again, run it by absolute path in a separate checkout of the previous revision. Keep the corresponding installed Pi adapter. Use a disposable state directory for experiments. Reopening a project on the same server attaches to its existing processes; it does not change their software.
+
 ## 1. Before you start
 
+- [ ] Install the pinned Bun and Node.js versions with `mise install bun@1.4.2 node@24.14.0`. The acceptance drivers also need Python 3.9+.
 - [ ] Save all editors, and copy any unsent Pi draft you care about to a file.
 - [ ] Look at uncommitted work with `git status --short` in this repository and in the projects you will open. Leave it in place; nothing here needs a clean tree.
 - [ ] Confirm a preflight backup exists. List names only:

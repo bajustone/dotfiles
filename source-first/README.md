@@ -15,7 +15,9 @@ Neovim keeps the source and review on the left; Pi keeps the conversation on the
 
 ## Get started
 
-[Try it, verify it and go back safely](MIGRATION.md). Source First can run beside your normal setup or [be the default](#make-it-the-default). Run from a trusted checkout:
+[Try it, verify it and go back safely](MIGRATION.md). Source First can run beside your normal setup or [be the default](#make-it-the-default). Install the [pinned tools](mise.toml) once with `mise install bun@1.4.2 node@24.14.0`. On an existing installation, see [upgrading from the Python launcher](MIGRATION.md#upgrading-from-the-python-launcher) first.
+
+Run from a trusted checkout:
 
 ```sh
 source-first --doctor
@@ -30,7 +32,7 @@ source-first --task retry . # open/create an independent task
 source-first --task main .  # return to the original checkout
 ```
 
-The executable lives in `scripts/.local/bin/source-first` (the `scripts` Stow package). Run it in place or via a symlink, not a standalone copy. Use `~/.local/bin/source-first` if your shell hasn't refreshed its command cache. Requires Python 3.9+, Git, tmux 3.5+ with `tmux-256color` terminfo, Neovim and Pi. The tested stack uses tmux 3.6a, Neovim 0.11.6 and Pi 1.12.0. The Ghostty config was validated with 1.4.0. Normal launches never install or update packages.
+The executable lives in `scripts/.local/bin/source-first` (the `scripts` Stow package). Run it in place or via a symlink, not a standalone copy. Use `~/.local/bin/source-first` if your shell hasn't refreshed its command cache. Requires the mise installation of Bun shown above, Git, tmux 3.5+ with `tmux-256color` terminfo, Neovim and native Pi on Node.js. The tested stack uses tmux 3.6a, Neovim 0.11.6 and Pi 1.12.0. The Ghostty config was validated with 1.4.0. Normal launches never install or update packages.
 
 ## Make it the default
 
@@ -230,7 +232,7 @@ New and changed lines are tinted green, and the bar above counts them. `]e` and 
 
 ## Source navigation
 
-Run `source-first --setup-editor` once per machine if `source-first --doctor` reports a missing runtime. This copies the **local** plugins listed in `nvim/editor-lock.json` at those exact commits (about 80 MB), plus their compiled parts and matching Tree-sitter parsers. The installer expects trusted checkouts under `~/.local/share/nvim/lazy` (or run `python3 source-first/setup-editor.py --cache PATH`). It does not fetch missing packages or update the daily profile. lazy.nvim only loads this copy: `:Lazy` is for looking, and installing, updating and checking are switched off. To move to newer plugins, update your daily profile, copy the commits you want into the lock and rerun setup. Without a snapshot the file browser and ordinary Vim editing remain available.
+Run `source-first --setup-editor` once per machine if `source-first --doctor` reports a missing runtime. This copies the **local** plugins listed in `nvim/editor-lock.json` at those exact commits (about 80 MB), plus their compiled parts and matching Tree-sitter parsers. The installer expects trusted checkouts under `~/.local/share/nvim/lazy` (or run `source-first --setup-editor --cache PATH`). It does not fetch missing packages or update the daily profile. lazy.nvim only loads this copy: `:Lazy` is for looking, and installing, updating and checking are switched off. To move to newer plugins, update your daily profile, copy the commits you want into the lock and rerun setup. Without a snapshot the file browser and ordinary Vim editing remain available.
 
 **Existing windows:** save any open buffers and quit only the Source First Neovim with `:qa`, then use `Ctrl-S r` in that exited pane. Leave Pi running. New windows use the runtime immediately. To check the current file, run `:SourceHealth`.
 
@@ -357,11 +359,23 @@ Each project is one tmux session. A task is one persistent window with its own N
 - `NVIM_APPNAME=nvim-source-first` and `-u` keep Neovim separate from the regular config, data and undo history. The runtime uses its own lock, not your daily editor's configuration.
 - The lead Pi process uses `--session-dir` under `pi/<project>` for main and `pi/<project>.<task>` for named tasks in the state directory. **Login, settings, models, extensions and project trust are shared** with normal Pi. Changing Pi settings here can affect normal Pi. This is not a sandbox. The checkout and files you edit are real.
 
-## Phase 2 direction (not a runtime requirement yet)
+## Runtime and development
 
-Replace the Python launcher and helpers with TypeScript on Bun **before** adding a database. Pin the Source First toolchain with mise, and manage JavaScript dependencies with Bun and a committed lockfile. Resolve the IDE's runtime independently of the project being opened; never install dependencies on launch. Pi stays on Node.js and Neovim stays on Lua.
+- **Ghostty** displays the terminal. **tmux** keeps sessions and processes alive. **Neovim** runs the Lua editor and review views. **Pi** runs its own Node.js CLI, extensions and session store. **Git** provides worktrees and saved comparison objects.
+- **Bun** runs the TypeScript launcher and short-lived helpers in [core/](core/). They exit after each operation. There’s no background service, database, build step or runtime npm dependency. The optional Python host for notebooks and your project’s own tools are independent.
+- **mise** installs the versions in [mise.toml](mise.toml). [The bootstrap](run) resolves Bun directly in mise’s installation directory, even if `~/.bun/bin` comes first or Ghostty has no mise shell hook. It uses `MISE_DATA_DIR`, otherwise the XDG mise directory or `~/.local/share/mise`. It starts in the trusted profile with dotenv and auto-install disabled, then restores the caller’s directory. It does not change your shell’s tool versions. Pi still chooses its native Node runtime.
+- The helpers use POSIX file locks, descriptor-relative reads and resource limits. The supported targets are macOS and glibc Linux on arm64 or x86-64. The checkout scanner refuses unknown file layouts rather than following links or recording an unreliable match.
 
-Keep the CLI, pairing protocol, private snapshot formats and offline acceptance scenarios compatible during cutover. Compare startup and review latency with the existing implementation and verify rollback in disposable workspaces. Python support for editing or running a project's own code is independent of the IDE runtime.
+To develop the helpers, review the pins before trusting this checkout. From `source-first/`:
+
+```sh
+mise trust ./mise.toml                      # once, after inspection
+mise exec -- bun install --frozen-lockfile --ignore-scripts
+mise exec -- bun run typecheck
+mise exec -- bun test core
+```
+
+The [lockfile](bun.lock) covers development dependencies. The core typecheck excludes the native Pi extension, which needs the matching Pi and pi-vim APIs. The end-to-end test drivers still use Python 3.9+; opening and using the IDE does not.
 
 ## Verify and roll back
 

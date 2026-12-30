@@ -22,7 +22,9 @@ const libc = (() => {
       closedir: { args: ["ptr"], returns: "i32" },
       [errnoName]: { args: [], returns: "ptr" },
     });
-  } catch { throw new Error("checkout evidence unavailable"); }
+  } catch {
+    throw new Error("checkout evidence unavailable");
+  }
 })();
 const native = libc.symbols;
 const errnoPointer = native[errnoName]() as Pointer;
@@ -30,7 +32,9 @@ const errno = new Int32Array(toArrayBuffer(errnoPointer, 0, 4));
 const nofollow = darwin ? 0x20 : 0x100; // AT_SYMLINK_NOFOLLOW
 const cloexec = darwin ? 0x1000000 : 0x80000; // O_CLOEXEC
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | cloexec;
-const fail = (): never => { throw new Error("checkout evidence unavailable"); };
+const fail = (): never => {
+  throw new Error("checkout evidence unavailable");
+};
 function cstring(name: Buffer): Buffer {
   if (name.includes(0)) fail();
   return Buffer.concat([name, Buffer.from([0])]);
@@ -45,11 +49,21 @@ export interface Signature {
   ctimeNs: bigint;
 }
 export function same(a: Signature, b: Signature): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size
-    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.mode === b.mode &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
 }
-export function kind(info: Signature): number { return Number(info.mode) & 0o170000; }
-export const REGULAR = 0o100000, DIRECTORY = 0o040000, SYMLINK = 0o120000;
+export function kind(info: Signature): number {
+  return Number(info.mode) & 0o170000;
+}
+export const REGULAR = 0o100000,
+  DIRECTORY = 0o040000,
+  SYMLINK = 0o120000;
 
 export function statAt(fd: number, name: Buffer): Signature | null {
   // Native struct stat layouts for the supported 64-bit POSIX ABIs only.
@@ -59,17 +73,26 @@ export function statAt(fd: number, name: Buffer): Signature | null {
     if (errno[0] === 2) return null; // ENOENT, not ENOTDIR or ELOOP
     return fail();
   }
-  const time = (offset: number) => bytes.readBigInt64LE(offset) * 1_000_000_000n + bytes.readBigInt64LE(offset + 8);
+  const time = (offset: number) =>
+    bytes.readBigInt64LE(offset) * 1_000_000_000n + bytes.readBigInt64LE(offset + 8);
   const modeOffset = process.arch === "x64" ? 24 : 16;
-  return darwin ? {
-    dev: BigInt(bytes.readUInt32LE(0)), ino: bytes.readBigUInt64LE(8),
-    mode: BigInt(bytes.readUInt16LE(4)), size: bytes.readBigInt64LE(96),
-    mtimeNs: time(48), ctimeNs: time(64),
-  } : {
-    dev: bytes.readBigUInt64LE(0), ino: bytes.readBigUInt64LE(8),
-    mode: BigInt(bytes.readUInt32LE(modeOffset)), size: bytes.readBigInt64LE(48),
-    mtimeNs: time(88), ctimeNs: time(104),
-  };
+  return darwin
+    ? {
+        dev: BigInt(bytes.readUInt32LE(0)),
+        ino: bytes.readBigUInt64LE(8),
+        mode: BigInt(bytes.readUInt16LE(4)),
+        size: bytes.readBigInt64LE(96),
+        mtimeNs: time(48),
+        ctimeNs: time(64),
+      }
+    : {
+        dev: bytes.readBigUInt64LE(0),
+        ino: bytes.readBigUInt64LE(8),
+        mode: BigInt(bytes.readUInt32LE(modeOffset)),
+        size: bytes.readBigInt64LE(48),
+        mtimeNs: time(88),
+        ctimeNs: time(104),
+      };
 }
 
 export function directory(root: number, parts: Buffer[]): number | null {
@@ -79,7 +102,10 @@ export function directory(root: number, parts: Buffer[]): number | null {
     for (const part of parts) {
       const child = native.openat(current, cstring(part), directoryFlags);
       if (child < 0) {
-        if (errno[0] === 2) { closeSync(current); return null; }
+        if (errno[0] === 2) {
+          closeSync(current);
+          return null;
+        }
         fail();
       }
       closeSync(current);
@@ -100,20 +126,28 @@ export function openRoot(root: Buffer): number {
     const fd = directory(slash, splitPath(root).slice(1));
     if (fd === null) return fail();
     return fd;
-  } finally { closeSync(slash); }
+  } finally {
+    closeSync(slash);
+  }
 }
 
 export function enterRoot(root: Buffer): void {
   const fd = openRoot(root);
-  try { if (native.fchdir(fd) !== 0) fail(); }
-  finally { closeSync(fd); }
+  try {
+    if (native.fchdir(fd) !== 0) fail();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function splitPath(path: Buffer): Buffer[] {
   const parts: Buffer[] = [];
   let start = 0;
   for (let i = 0; i < path.length; i++) {
-    if (path[i] === 47) { parts.push(path.subarray(start, i)); start = i + 1; }
+    if (path[i] === 47) {
+      parts.push(path.subarray(start, i));
+      start = i + 1;
+    }
   }
   parts.push(path.subarray(start));
   return parts;
@@ -123,7 +157,10 @@ export function children(fd: number): Buffer[] {
   const copy = native.dup(fd);
   if (copy < 0) return fail();
   const stream = native.fdopendir(copy);
-  if (!stream) { closeSync(copy); return fail(); }
+  if (!stream) {
+    closeSync(copy);
+    return fail();
+  }
   try {
     const names: Buffer[] = [];
     for (;;) {
@@ -145,7 +182,9 @@ export function children(fd: number): Buffer[] {
       if (name.includes(47)) fail();
       names.push(name);
     }
-  } finally { if (native.closedir(stream) !== 0) fail(); }
+  } finally {
+    if (native.closedir(stream) !== 0) fail();
+  }
 }
 
 export function linkAt(fd: number, name: Buffer, size: bigint): Buffer {
@@ -158,20 +197,28 @@ export function linkAt(fd: number, name: Buffer, size: bigint): Buffer {
   return target.subarray(0, count);
 }
 
+// Sequential short-lived helper: reuse one read buffer across the checkout.
+// The callback consumes each slice synchronously, before the next read.
+const block = Buffer.allocUnsafe(1024 * 1024);
 export function readAt(parent: number, name: Buffer, before: Signature, chunk: (bytes: Buffer) => void): void {
-  const fd = native.openat(parent, cstring(name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | cloexec);
+  const fd = native.openat(
+    parent,
+    cstring(name),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | cloexec,
+  );
   if (fd < 0) return fail();
   try {
     if (!same(before, fstatSync(fd, { bigint: true }))) fail();
-    const buffer = Buffer.alloc(1024 * 1024);
     let read = 0n;
     for (;;) {
-      const count = readSync(fd, buffer, 0, buffer.length, null);
+      const count = readSync(fd, block, 0, block.length, null);
       if (!count) break;
       read += BigInt(count);
       if (read > before.size) fail();
-      chunk(buffer.subarray(0, count));
+      chunk(block.subarray(0, count));
     }
     if (read !== before.size || !same(before, fstatSync(fd, { bigint: true }))) fail();
-  } finally { closeSync(fd); }
+  } finally {
+    closeSync(fd);
+  }
 }

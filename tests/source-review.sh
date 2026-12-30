@@ -47,14 +47,14 @@ git add .
 git -c user.name=test -c user.email=test@example.invalid commit -qm baseline
 printf 'earlier work\n' > earlier.txt
 pair=0123456789abcdef0123456789abcdef
-SOURCE_FIRST_PAIR=$pair python3 -B "$root/source-first/turns.py" mark
+SOURCE_FIRST_PAIR=$pair "$root/source-first/run" turns mark
 printf 'return "after"\n' > alpha.lua
 sed -e '30s/.*/replacement/' -e '60d' beta.txt > next && mv next beta.txt
 git add alpha.lua beta.txt
 git -c user.name=test -c user.email=test@example.invalid commit -qm during
 printf 'new file\n' > gamma.txt
 # The list and preview also work without the pinned plugins.
-SF_TURNS="$root/source-first/turns.py" SOURCE_FIRST_PAIR=$pair XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
+SF_RUN="$root/source-first/run" SOURCE_FIRST_PAIR=$pair XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
 # The editor advanced to disk while beta.txt had a draft. Commit just one further change, then reopen without Pi.
 git diff --cached --name-only | grep -Fxq staged.txt
 printf 'after reload\n' > alpha.lua

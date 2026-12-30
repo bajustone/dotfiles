@@ -190,10 +190,10 @@ local function id(section)
 end
 local asked, previous = id('turns'), id('reviews')
 vim.system = function(args, opts, done)
-  if args[4] ~= 'changes' then return original_system(args, opts, done) end
+  if args[3] ~= 'changes' then return original_system(args, opts, done) end
   vim.system = original_system
   return original_system(args, opts, vim.schedule_wrap(function(result)
-    assert(original_system({ 'python3', '-B', vim.env.SF_TURNS, 'checkpoint', asked, previous }):wait().code == 0)
+    assert(original_system({ vim.env.SF_RUN, 'turns', 'checkpoint', asked, previous }):wait().code == 0)
     done(result)
   end))
 end
@@ -203,7 +203,7 @@ keys('r')
 wait(function() return not screen():find('Baseline changed', 1, true) end)
 keys('S')
 wait(function() return screen():find('Since your message at', 1, true) end)
-assert(vim.system({ 'python3', '-B', vim.env.SF_TURNS, 'mark' }):wait().code == 0)
+assert(vim.system({ vim.env.SF_RUN, 'turns', 'mark' }):wait().code == 0)
 api.nvim_exec_autocmds('FocusGained', {})
 wait(function() return screen():find('Baseline changed since this list was made', 1, true) end)
 keys('r')

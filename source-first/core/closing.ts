@@ -1,75 +1,183 @@
 // Close one session only after naming what would be lost.
-import subprocess from 'node:child_process';
-import { readdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { tmpdir } from 'node:os';
-import * as fleet from './fleet.ts';
-import * as picker from './picker.ts';
+import subprocess from "node:child_process";
+import { readdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
+import * as fleet from "./fleet.ts";
+import * as picker from "./picker.ts";
 
-export const SHELLS = ['zsh', 'bash', 'sh', 'fish', 'login'];
-export const UNSAVED = 'json_encode(map(filter(getbufinfo({"bufmodified":1}),{_,b->index(["","acwrite"],getbufvar(b.bufnr,"&buftype"))>=0}),{_,b->b.name}))';
+export const SHELLS = ["zsh", "bash", "sh", "fish", "login"];
+export const UNSAVED =
+  'json_encode(map(filter(getbufinfo({"bufmodified":1}),{_,b->index(["","acwrite"],getbufvar(b.bufnr,"&buftype"))>=0}),{_,b->b.name}))';
 export function descendants(pids: string[]): string[] {
-  const result = subprocess.spawnSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error('source-first: cannot inspect running processes');
+  const result = subprocess.spawnSync("ps", ["-axo", "pid=,ppid="], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) throw new Error("source-first: cannot inspect running processes");
   const table = new Map<string, string[]>();
-  for (const line of result.stdout.trim().split('\n')) {
+  for (const line of result.stdout.trim().split("\n")) {
     const [pid, parent] = line.trim().split(/\s+/);
     if (!pid || !parent) continue;
     if (!table.has(parent)) table.set(parent, []);
     table.get(parent)!.push(pid);
   }
-  const found = [...pids], seen = new Set(found);
+  const found = [...pids],
+    seen = new Set(found);
   // A process-table race or malformed ps output must not form an endless cycle.
-  for (let i = 0; i < found.length; i++) for (const child of table.get(found[i]) ?? []) if (!seen.has(child)) { seen.add(child); found.push(child); }
+  for (let i = 0; i < found.length; i++)
+    for (const child of table.get(found[i]) ?? [])
+      if (!seen.has(child)) {
+        seen.add(child);
+        found.push(child);
+      }
   return found;
 }
-function children(path: string): string[] { try { return readdirSync(path); } catch { return []; } }
-export function unsaved(tools: Record<string, string>, pids: string[], env: NodeJS.ProcessEnv): [string[], number] {
-  const names: string[] = []; let silent = 0;
-  const bases = env.XDG_RUNTIME_DIR ? [env.XDG_RUNTIME_DIR] : children(tmpdir()).filter(name => name.startsWith('nvim.')).flatMap(name => children(join(tmpdir(), name)).map(child => join(tmpdir(), name, child)));
-  const sockets = bases.flatMap(base => children(base).map(name => [name, join(base, name)] as const));
-  for (const pid of descendants(pids)) for (const [name, socket] of sockets) {
-    if (!name.endsWith(`.${pid}.0`)) continue;
-    const answer = subprocess.spawnSync(tools.nvim, ['--server', socket, '--remote-expr', UNSAVED], { env, timeout: 2000, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-    if (answer.error) { silent++; continue; }
-    try {
-      const decoded: unknown = JSON.parse(answer.stdout || answer.stderr);
-      if (!Array.isArray(decoded) || !decoded.every(name => typeof name === 'string')) throw new Error('invalid reply');
-      names.push(...decoded.map(name => basename(name) || 'unnamed buffer'));
-    } catch { silent++; }
+function children(path: string): string[] {
+  try {
+    return readdirSync(path);
+  } catch {
+    return [];
   }
+}
+export function unsaved(
+  tools: Record<string, string>,
+  pids: string[],
+  env: NodeJS.ProcessEnv,
+): [string[], number] {
+  const names: string[] = [];
+  let silent = 0;
+  const bases = env.XDG_RUNTIME_DIR
+    ? [env.XDG_RUNTIME_DIR]
+    : children(tmpdir())
+        .filter((name) => name.startsWith("nvim."))
+        .flatMap((name) => children(join(tmpdir(), name)).map((child) => join(tmpdir(), name, child)));
+  const sockets = bases.flatMap((base) => children(base).map((name) => [name, join(base, name)] as const));
+  for (const pid of descendants(pids))
+    for (const [name, socket] of sockets) {
+      if (!name.endsWith(`.${pid}.0`)) continue;
+      const answer = subprocess.spawnSync(tools.nvim, ["--server", socket, "--remote-expr", UNSAVED], {
+        env,
+        timeout: 2000,
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      if (answer.error) {
+        silent++;
+        continue;
+      }
+      try {
+        const decoded: unknown = JSON.parse(answer.stdout || answer.stderr);
+        if (!Array.isArray(decoded) || !decoded.every((name) => typeof name === "string"))
+          throw new Error("invalid reply");
+        names.push(...decoded.map((name) => basename(name) || "unnamed buffer"));
+      } catch {
+        silent++;
+      }
+    }
   return [names, silent];
 }
-export function losses(tmux: string[], tools: Record<string, string>, sid: string, root: string, store: string, env: NodeJS.ProcessEnv): [string, string][] {
-  const fmt = '#{pane_dead}\t#{pane_pid}\t#{@sf-role}\t#{pane_current_command}';
-  const result = subprocess.spawnSync(tmux[0], [...tmux.slice(1), '-N', 'list-panes', '-s', '-t', sid, '-F', fmt], { env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (result.error || result.status !== 0) throw new Error('source-first: session changed; reopen the picker');
-  const live = result.stdout.split('\n').filter(row => row.startsWith('0\t')).map(row => row.split('\t').slice(1));
+export function losses(
+  tmux: string[],
+  tools: Record<string, string>,
+  sid: string,
+  root: string,
+  store: string,
+  env: NodeJS.ProcessEnv,
+): [string, string][] {
+  const fmt = "#{pane_dead}\t#{pane_pid}\t#{@sf-role}\t#{pane_current_command}";
+  const result = subprocess.spawnSync(
+    tmux[0],
+    [...tmux.slice(1), "-N", "list-panes", "-s", "-t", sid, "-F", fmt],
+    { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  if (result.error || result.status !== 0) throw new Error("source-first: session changed; reopen the picker");
+  const live = result.stdout
+    .split("\n")
+    .filter((row) => row.startsWith("0\t"))
+    .map((row) => row.split("\t").slice(1));
   if (!live.length) return [];
-  const lines: [string, string][] = [], [names, silent] = unsaved(tools, live.map(([pid]) => pid), env);
-  if (names.length) lines.push(['#fab387', 'Not saved: ' + picker.safe(names.join(', '))]);
-  if (silent) lines.push(['#fab387', 'Neovim did not answer, so it may have unsaved files']);
-  for (const agent of fleet.agents(tmux, store, env)) if (agent.session === sid && ['working', 'waiting'].includes(agent.state)) {
-    const doing = agent.state === 'working' ? 'working' : 'waiting for you';
-    const active = !['-', '0'].includes(agent.children) ? ` · ${agent.children} active` : '';
-    lines.push(['#fab387', `Stops Pi, ${doing} in ${agent.task}${active}`]);
-  }
-  const others = [...new Set(live.filter(([, role, command]) => !['PI', 'SOURCE'].includes(role) && !SHELLS.includes(command)).map(([, , command]) => command))].sort();
-  if (others.length) lines.push(['#cdd6f4', 'Also stops: ' + picker.safe(others.join(', '))]);
-  return [...lines, ['#bac2de', 'Unsent Pi drafts are lost. Conversations, branches and saved files stay.']];
+  const lines: [string, string][] = [],
+    [names, silent] = unsaved(
+      tools,
+      live.map(([pid]) => pid),
+      env,
+    );
+  if (names.length) lines.push(["#fab387", "Not saved: " + picker.safe(names.join(", "))]);
+  if (silent) lines.push(["#fab387", "Neovim did not answer, so it may have unsaved files"]);
+  for (const agent of fleet.agents(tmux, store, env))
+    if (agent.session === sid && ["working", "waiting"].includes(agent.state)) {
+      const doing = agent.state === "working" ? "working" : "waiting for you";
+      const active = !["-", "0"].includes(agent.children) ? ` · ${agent.children} active` : "";
+      lines.push(["#fab387", `Stops Pi, ${doing} in ${agent.task}${active}`]);
+    }
+  const others = [
+    ...new Set(
+      live
+        .filter(([, role, command]) => !["PI", "SOURCE"].includes(role) && !SHELLS.includes(command))
+        .map(([, , command]) => command),
+    ),
+  ].sort();
+  if (others.length) lines.push(["#cdd6f4", "Also stops: " + picker.safe(others.join(", "))]);
+  return [...lines, ["#bac2de", "Unsent Pi drafts are lost. Conversations, branches and saved files stay."]];
 }
-export function close(tmux: string[], tools: Record<string, string>, sid: string, root: string, store: string, env: NodeJS.ProcessEnv, name: string, here: boolean, last: boolean): boolean {
+export function close(
+  tmux: string[],
+  tools: Record<string, string>,
+  sid: string,
+  root: string,
+  store: string,
+  env: NodeJS.ProcessEnv,
+  name: string,
+  here: boolean,
+  last: boolean,
+): boolean {
   let asked: [string, string][] | undefined;
   while (true) {
     const lines = losses(tmux, tools, sid, root, store, env);
     if (!lines.length || JSON.stringify(lines) === JSON.stringify(asked)) break;
     asked = lines;
-    const where: [string, string][] = here ? [['#bac2de', 'You are in this session. ' + (last ? 'It is the last one, so this window leaves Source First.' : 'This window moves to another open one.')]] : [];
-    if (!picker.confirm('close session', picker.safe(basename(root)), picker.pathLabel(root), [...lines, ...where], env)) return false;
+    const where: [string, string][] = here
+      ? [
+          [
+            "#bac2de",
+            "You are in this session. " +
+              (last
+                ? "It is the last one, so this window leaves Source First."
+                : "This window moves to another open one."),
+          ],
+        ]
+      : [];
+    if (
+      !picker.confirm(
+        "close session",
+        picker.safe(basename(root)),
+        picker.pathLabel(root),
+        [...lines, ...where],
+        env,
+      )
+    )
+      return false;
   }
-  if (!/^[a-zA-Z0-9_-]+$(?![\s\S])/.test(name)) throw new Error('source-first: unsupported session name');
-  if (!/^\$[0-9]+$(?![\s\S])/.test(sid)) throw new Error('source-first: session changed; reopen the picker');
-  const result = subprocess.spawnSync(tmux[0], [...tmux.slice(1), '-N', 'if-shell', '-F', '-t', sid + ':', '#{==:#{session_name},' + name + '}', `set-option -t '${sid}:' detach-on-destroy off ; kill-session -t '${sid}'`, 'display-message -p stale'], { env, encoding: 'utf8' });
-  if (result.error || result.status !== 0 || result.stdout) throw new Error('source-first: session changed; reopen the picker');
+  if (!/^[a-zA-Z0-9_-]+$(?![\s\S])/.test(name)) throw new Error("source-first: unsupported session name");
+  if (!/^\$[0-9]+$(?![\s\S])/.test(sid)) throw new Error("source-first: session changed; reopen the picker");
+  const result = subprocess.spawnSync(
+    tmux[0],
+    [
+      ...tmux.slice(1),
+      "-N",
+      "if-shell",
+      "-F",
+      "-t",
+      sid + ":",
+      "#{==:#{session_name}," + name + "}",
+      `set-option -t '${sid}:' detach-on-destroy off ; kill-session -t '${sid}'`,
+      "display-message -p stale",
+    ],
+    { env, encoding: "utf8" },
+  );
+  if (result.error || result.status !== 0 || result.stdout)
+    throw new Error("source-first: session changed; reopen the picker");
   return true;
 }

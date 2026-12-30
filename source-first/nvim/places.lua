@@ -86,7 +86,7 @@ end
 
 vim.keymap.set('n', '<leader>po', function()
   local request = vim.json.encode({ kind = 'places', pid = fn.getpid(), parent = uv.os_getppid() })
-  vim.system({ 'python3', '-B', here .. '/../context.py' }, { stdin = request, text = true, timeout = 5500 },
+  vim.system({ here .. '/../run', 'context' }, { stdin = request, text = true, timeout = 5500 },
     vim.schedule_wrap(function(result)
       local ok, places = pcall(vim.json.decode, result.stdout or '', { luanil = { object = true } })
       if result.code ~= 0 or not ok then

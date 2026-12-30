@@ -41,7 +41,7 @@ export class Turns {
       if (this.closed) return resolve(undefined);
       this.child?.kill();
       try {
-        const child: ChildProcess = execFile("python3", ["-B", __dirname + "/turns.py", ...args],
+        const child: ChildProcess = execFile(__dirname + "/run", ["turns", ...args],
           { cwd: this.ctx.cwd, encoding: "utf8", timeout },
           (error, out) => resolve(error || this.closed || this.child !== child ? undefined : out));
         this.child = child;

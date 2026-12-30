@@ -13,16 +13,13 @@ import shutil
 import signal
 import struct
 import subprocess
-import sys
+from source_runtime import MISE_DATA
 import tempfile
 import termios
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / 'source-first'))
-import projects
 
 PREFIX, ENTER, ESC = '\x13', '\r', '\x1b'
 LEFT, DOWN, UP, RIGHT = '\x08', '\x0a', '\x0b', '\x0c'
@@ -82,7 +79,7 @@ def exercise(tmp):
         (stubs / name).write_text('#!/bin/sh\n' + body + '\n')
         (stubs / name).chmod(0o755)
     (tmp / 'home').mkdir()
-    env = dict(PATH=f'{stubs}:{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'),
+    env = dict(MISE_DATA_DIR=MISE_DATA, PATH=f'{stubs}:{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'),
                LANG='en_US.UTF-8', TERM='xterm-256color', COLORTERM='truecolor', SHELL='/bin/sh',
                PS1='shell> ', SF_TMP=str(tmp), XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
@@ -328,8 +325,8 @@ def exercise(tmp):
         # A Pi swapped in from another project is neither focused nor joined.
         other = tmp / 'other'
         other.mkdir()
-        run(LAUNCHER, '--detach', other)
-        foreign = mx('display-message', '-pt', '=' + projects.identity(other) + ':main.2', '#{pane_id}')
+        other_name = run(LAUNCHER, '--detach', other)
+        foreign = mx('display-message', '-pt', '=' + other_name + ':main.2', '#{pane_id}')
         lead = next(row[0] for row in panes() if row[1] == 'PI')
         source = next(row[0] for row in panes() if row[1] == 'SOURCE')
         mx('swap-pane', '-d', '-s', lead, '-t', foreign)
@@ -340,7 +337,7 @@ def exercise(tmp):
             until(lambda: b'belongs to another task' in client.seen, 'foreign pane accepted')
             assert focus() == source and len(panes()) == 2
         mx('swap-pane', '-d', '-s', lead, '-t', foreign)
-        mx('kill-session', '-t', '=' + projects.identity(other))
+        mx('kill-session', '-t', '=' + other_name)
         print('PASS: restart keeps the pair; a pane swapped in from another project is refused')
 
         # A typed pi. An open Pi keeps the task, so this one only gets the prompt and theme.
@@ -475,7 +472,7 @@ def linked(tmp):
     (tmp / 'agent/models.json').write_text(json.dumps(dict(providers=dict(loopback=provider))))
     (tmp / 'agent/settings.json').write_text(json.dumps(dict(defaultProvider='loopback', defaultModel='no-send')))
     (tmp / 'checkout/demo.txt').write_text('first line\nsecond line\n')
-    env = dict(PATH=f'{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'), LANG='en_US.UTF-8',
+    env = dict(MISE_DATA_DIR=MISE_DATA, PATH=f'{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'), LANG='en_US.UTF-8',
                TERM='xterm-256color', COLORTERM='truecolor', SHELL=shutil.which('zsh'),
                XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'), XDG_CACHE_HOME=str(tmp / 'cache'),
                XDG_CONFIG_HOME=str(tmp / 'config'), PI_CODING_AGENT_DIR=str(tmp / 'agent'), PI_OFFLINE='1',

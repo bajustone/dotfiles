@@ -130,7 +130,7 @@ print('ok: executable bit lost on a Git-clean tracked script invalidates a pass'
 press('q')
 
 vim.system = function(args, ...)
-  if args[3] and args[3]:match('/evidence%.py$') then scans = scans + 1 end
+  if args[2] == 'evidence' and args[1]:match('/run$') then scans = scans + 1 end
   return system(args, ...)
 end
 run('python3 proof.py', { '1 passed', 'fixture  passed' })

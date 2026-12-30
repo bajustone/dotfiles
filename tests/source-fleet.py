@@ -18,8 +18,7 @@ import time
 repo = Path(__file__).resolve().parents[1]
 launcher = repo / 'scripts/.local/bin/source-first'
 sys.dont_write_bytecode = True
-from source_runtime import MISE_DATA
-BUN = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
+from source_runtime import BUN, MISE_DATA
 PAIR = 'ab' * 16
 
 

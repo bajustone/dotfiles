@@ -1,5 +1,5 @@
 -- Only an explicit key captures buffer text. No registers, writes or terminal paste.
-local helper = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h') .. '/context.py'
+local helper = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h') .. '/run'
 local pending = false
 
 local function busy()
@@ -15,7 +15,7 @@ local function send(request, done)
     return vim.notify('Pi: choose up to 32 KiB of text', vim.log.levels.WARN)
   end
   pending = true
-  vim.system({ 'python3', '-B', helper }, {
+  vim.system({ helper, 'context' }, {
     stdin = vim.json.encode(request), text = true, timeout = done and 5500 or 3500,
   }, vim.schedule_wrap(function(result)
     pending = false

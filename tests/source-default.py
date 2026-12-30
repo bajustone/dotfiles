@@ -14,11 +14,9 @@ import sys
 import tempfile
 import termios
 import time
+from source_runtime import MISE_DATA, BUN
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tests'))
-from source_runtime import MISE_DATA
-
 LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
 START = ROOT / 'source-first/default/start'
 
@@ -123,6 +121,16 @@ def exercise(tmp):
         assert default('off').count('normal') == 3
         assert not (home / '.config/nvim-source-first').is_symlink() and not (home / '.zsh/90-source-first.zsh').is_symlink()
         assert config.read_text().rstrip('\n') == (original or '').rstrip('\n'), repr(config.read_text())
+    # A Stow-managed Ghostty config must remain a link after activation and rollback.
+    original = home / 'ghostty-source'
+    original.write_text('font-size = 15\n')
+    config.unlink()
+    config.symlink_to(original)
+    default('on')
+    assert config.is_symlink() and 'config-file' in original.read_text()
+    default('off')
+    assert config.is_symlink() and original.read_text() == 'font-size = 15\n'
+    config.unlink()
     # Something of yours in the way stops it before any change.
     config.write_text('font-size = 15\n')
     (home / '.config/nvim-source-first').mkdir()
@@ -249,9 +257,9 @@ def exercise(tmp):
         if shutil.which('pi'):
             text = subprocess.run(['pi', '--help'], env=dict(env, PATH=os.environ['PATH'], PI_OFFLINE='1'),
                                   text=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
-            bun = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
-            known = subprocess.check_output([str(bun), '--eval', f'import {{ COMMANDS }} from "{ROOT / "source-first/core/pi-profile.ts"}"; console.log(...COMMANDS)'],
-                                            env=dict(env, MISE_DATA_DIR=str(Path(os.environ.get('MISE_DATA_DIR', Path.home() / '.local/share/mise')))), text=True).split()
+            known = subprocess.check_output([BUN, '--no-env-file', '--no-install', '--eval',
+                                             'import {COMMANDS} from "./core/pi-profile.ts"; console.log(...COMMANDS)'],
+                                            cwd=ROOT / 'source-first', env=env, text=True).split()
             commands = set(re.findall(r'^  pi ([a-z]+)\b', text, re.M))
             assert 'install' in commands and commands <= set(known), commands
         print('PASS: a typed pi has the Source First look, keeps your arguments, and is plain Pi for everything else')

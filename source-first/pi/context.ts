@@ -1,5 +1,6 @@
 /** One same-user socket per lead for staging source and reading agent status. */
 import type { Agents } from "./agents.ts";
+import type { ContextRequest as Request, ContextReply } from "./protocol.ts";
 import type { Place } from "./places.ts";
 import type { Engine } from "./engine.ts";
 import { execFileSync } from "node:child_process";
@@ -10,15 +11,7 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import { sides as justify, type View } from "./modal.ts";
 
 type Item = { label: string; body: string; sample?: string };
-type Request = {
-  token: string; source: string; target: string; pid: number;
-  project: string; task: string; window: string; cwd: string;
-  kind: "code" | "patch" | "location" | "path" | "inspect" | "hold" | "release" | "places" | "engine" | "model" | "effort";
-  path: string; modified: boolean;
-  first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
-  provider?: string; id?: string; level?: string;
-  version?: number; ticket?: string;
-};
+
 // What a patch compares. The line numbers in its label belong to the right-hand side.
 const sides: Record<string, string> = {
   all: "HEAD → disk", staged: "HEAD → index", work: "index → disk", draft: "disk → unsaved draft",
@@ -125,7 +118,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
   const sockets = new Set<Socket>();
   let active = true;
 
-  async function receive(r: Request) {
+  async function receive(r: Request): Promise<ContextReply> {
     if (!active || r.token !== token || r.target !== pane || r.cwd !== cwd ||
         !/^%\d+$/.test(r.source) || ctx.sessionManager.getSessionId() !== id) throw Error();
     // Recheck both live pane identities at delivery, independent of layout or focus.
@@ -146,7 +139,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     if (r.kind === "model" || r.kind === "effort") {
       const result = await engine.apply(r.kind, r);
       redraw();
-      return { ...result, session: id.slice(-8) };
+      return result.ok ? { ok: true, message: result.message, session: id.slice(-8) } : { ok: false, message: result.message };
     }
     const message = tray.append(itemFor(r));
     if (!message) return { ok: false, message: "Context full (8 items or 64 KiB); F6 to remove" };

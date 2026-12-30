@@ -1,12 +1,12 @@
 -- Read the paired lead while this drawer is visible. The only actions here are
 -- explicitly confirmed changes to that lead's tool gate, never child controls.
 local api, fn = vim.api, vim.fn
-local helper = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h') .. '/context.py'
+local helper = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h') .. '/run'
 local colors = { active = 'SfAgent', complete = 'SfNew', failed = 'SfGone', rejected = 'SfGone' }
 
 local function request(kind, ticket, done)
   local input = { version = 1, kind = kind, ticket = ticket, pid = fn.getpid(), parent = vim.uv.os_getppid() }
-  vim.system({ 'python3', '-B', helper }, {
+  vim.system({ helper, 'context' }, {
     stdin = vim.json.encode(input), text = true, timeout = 5500,
   }, vim.schedule_wrap(function(result)
     if result.code == 0 then return done(result.stdout) end

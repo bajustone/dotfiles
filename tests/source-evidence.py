@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from source_runtime import MISE_DATA
+from source_runtime import BUN, MISE_DATA
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'source-first/run'
@@ -389,7 +389,6 @@ class EvidenceTests(unittest.TestCase):
 
     def test_final_object_swap_fails_without_reading_or_blocking(self):
         module = SCRIPT.parent / 'core/evidence-posix.ts'
-        bun = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
         outside = self.base / 'outside'
         outside.write_bytes(b'never read this')
         for replacement in ('symlink', 'fifo'):
@@ -419,7 +418,7 @@ class EvidenceTests(unittest.TestCase):
                         console.log('blocked');
                     } finally { closeSync(root); }
                 '''
-                result = subprocess.run([str(bun), '--no-install', '--no-env-file',
+                result = subprocess.run([BUN, '--no-install', '--no-env-file',
                                          '-e', code, str(module)], cwd=self.repo,
                                         env=self.env, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, timeout=5)

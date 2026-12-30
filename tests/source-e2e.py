@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from source_runtime import MISE_DATA
 import pty
 import re
 import select
@@ -105,7 +106,7 @@ def environment(tmp, launcher, port):
         (tmp / name).mkdir()
     return dict(
         PATH=f'{launcher.parent}:{os.environ["PATH"]}', LANG=os.environ.get('LANG', 'en_US.UTF-8'),
-        HOME=str(tmp / 'home'), TMPDIR=str(tmp / 'run'), SHELL='/bin/sh',
+        HOME=str(tmp / 'home'), MISE_DATA_DIR=MISE_DATA, TMPDIR=str(tmp / 'run'), SHELL='/bin/sh',
         TERM='xterm-256color', COLORTERM='truecolor',
         XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
         XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
@@ -247,7 +248,7 @@ def exercise(tmp, tree, runtime):
             until('key guide opens', lambda: b'Source First keys' in terminal.output)
             terminal.press(ESC)
             until('key guide closes', lambda: subprocess.run(
-                ['pgrep', '-f', str(launcher) + ' --keys$'], stdout=subprocess.DEVNULL).returncode != 0)
+                ['pgrep', '-f', re.escape(str(tree / 'source-first/bootstrap.ts')) + ' .* cli --keys$'], stdout=subprocess.DEVNULL).returncode != 0)
             assert focus() == 'main:' + role and panes() == before
 
         terminal.press(ESC)
@@ -486,7 +487,7 @@ def alive(pid):
 
 def snapshot(tree):
     """Copy the profile: launches refuse an adapter that is edited after setup."""
-    shutil.copytree(ROOT / 'source-first', tree / 'source-first', ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(ROOT / 'source-first', tree / 'source-first', ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
     (tree / LAUNCHER).parent.mkdir(parents=True)
     shutil.copy2(ROOT / LAUNCHER, tree / LAUNCHER)
 

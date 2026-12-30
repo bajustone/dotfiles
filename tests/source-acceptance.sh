@@ -4,9 +4,9 @@
 # Exit codes: 0 accepted, 1 suite failure, 2 usage or preflight failure.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-suites='jt-tmux.sh source-evidence.py source-turns.py source-first.sh source-default.py source-editor.sh source-review.sh
+suites='jt-tmux.sh source-runtime.sh source-evidence.py source-turns.py source-first.sh source-default.py source-editor.sh source-review.sh
   source-pi.py source-look.py source-reader.py source-context.py source-loop.py source-e2e.py source-open.py source-picker.py source-fleet.py source-agents.py'
-helpers='source-first.lua source-editor.lua source-review.lua source-changes.lua source-follow.lua source-results.lua'
+helpers='source_runtime.py source-first.lua source-editor.lua source-review.lua source-changes.lua source-follow.lua source-results.lua'
 
 check_only=
 case "$#:${1:-}" in
@@ -29,7 +29,7 @@ mkdir "$tmp/state" "$tmp/cache" "$tmp/config" "$tmp/agent" "$tmp/tmux" "$tmp/tmp
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mason=${SOURCE_FIRST_MASON_BIN:-$data/nvim/mason/bin}
 clean() {
-  env -i PATH="$PATH" HOME="$HOME" SHELL="${SHELL:-/bin/sh}" TERM="${TERM:-xterm-256color}" \
+  env -i PATH="$PATH" HOME="$HOME" MISE_DATA_DIR="${MISE_DATA_DIR:-$HOME/.local/share/mise}" SHELL="${SHELL:-/bin/sh}" TERM="${TERM:-xterm-256color}" \
     LANG="${LANG:-en_US.UTF-8}" TMPDIR="$tmp/tmp" TMUX_TMPDIR="$tmp/tmux" \
     XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" XDG_CONFIG_HOME="$tmp/config" \
     XDG_DATA_HOME="$data" SOURCE_FIRST_MASON_BIN="$mason" PI_CODING_AGENT_DIR="$tmp/agent" \
@@ -71,14 +71,7 @@ print("runtime-" + hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:1
     "$root/source-first/nvim/editor-lock.json") || problem 'cannot read the editor lock'
   [[ -f "$data/nvim-source-first/$runtime/manifest.json" ]] ||
     problem 'pinned editor runtime absent; run source-first --setup-editor'
-  package=$(clean python3 -c 'import sys
-sys.path.insert(0, sys.argv[1])
-import pi_profile
-print("pi-vim@" + pi_profile.VERSION)' "$root/source-first") || problem 'cannot read the Pi editor version'
-  clean python3 -c 'import sys
-sys.path.insert(0, sys.argv[1])
-import pi_profile
-sys.exit(not pi_profile.installed())' "$root/source-first" ||
+  package=$(clean "$root/source-first/run" cli --check-pi) ||
     problem 'guarded Pi editor missing or outdated; run source-first --setup-pi'
   # The suites install this package into disposable directories.
   (cd "$tmp/tmp" && clean npm pack --silent --ignore-scripts "$package" >/dev/null 2>&1) ||

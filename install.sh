@@ -92,6 +92,12 @@ cd "$DOTFILES"
 echo "--- Installing dev tools via mise ---"
 stow -v mise
 mise install
+# Also keep the IDE pins, even if the global latest/lts versions move on.
+while IFS=' "' read -r tool eq version _; do
+    case "$tool" in
+        bun|node) mise install "$tool@$version" ;;
+    esac
+done < source-first/mise.toml
 
 # --- Phase 4b: zoxide (mise github backend broken on Linux, install via official script) ---
 if ! command -v zoxide &>/dev/null; then

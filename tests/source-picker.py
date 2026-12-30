@@ -16,11 +16,10 @@ import tempfile
 import termios
 import time
 sys.dont_write_bytecode = True
-from source_runtime import MISE_DATA
+from source_runtime import BUN, MISE_DATA
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
-BUN = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
 
 
 def unit():
