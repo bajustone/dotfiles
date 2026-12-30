@@ -291,7 +291,16 @@ function M.seen(all)
     end
   end
   local mark = all.scope == 'review' and review or all.scope == 'asked' and turn and turn .. 'mark'
-  return { files = known, count = #M.rows, scope = all.scope, mark = mark, baseline = mark and stamp(mark) }
+  local seen = { files = known, count = #M.rows, scope = all.scope, mark = mark, baseline = mark and stamp(mark) }
+  if mark then
+    -- The helper can finish just before another editor replaces this mark.
+    -- Pair its ID with the stamp, not a newer baseline with the old diff.
+    local file = io.open(mark, 'r')
+    local ok, data = pcall(vim.json.decode, file and file:read(1024 * 1024) or '')
+    if file then file:close() end
+    if not ok or type(data) ~= 'table' or data.id ~= all[all.scope] then seen.baseline = nil end
+  end
+  return seen
 end
 
 function M.moved(seen)

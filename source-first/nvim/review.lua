@@ -144,6 +144,7 @@ local function list(d, at)
       return paint(d, { ' ' .. (changes.error or 'No Git checkout to compare here.') }, nil, { hints = 'r refresh · Tab next' })
     end
     d.all, d.seen = all, changes.seen(all)
+    if d.seen.mark and not d.seen.baseline then d.stale = 'Baseline changed' end
     local start
     for _, place in ipairs(at) do
       local line, before = place.line, place.file and place.file.after

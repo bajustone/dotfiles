@@ -106,6 +106,29 @@ local function wait_for(phase)
   end
 end
 local system, scans = vim.system, 0
+local function poll() api.nvim_exec_autocmds('FocusGained', { group = 'SourceFirstChanges' }) end
+-- Permissions are tested input, even when Git is configured to ignore them.
+local function git(...)
+  local result = system({ 'git', ... }):wait()
+  assert(result.code == 0, result.stderr)
+  return result.stdout
+end
+fn.writefile({ '#!/bin/sh', 'echo PASS: fixture' }, 'checked.sh')
+assert(vim.uv.fs_chmod('checked.sh', 493))
+git('config', 'core.fileMode', 'false')
+git('add', 'checked.sh')
+git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'tracked check')
+run('./checked.sh', { '1 passed' })
+press('q')
+assert(vim.uv.fs_chmod('checked.sh', 420))
+assert(git('--no-optional-locks', 'status', '--porcelain', '--', 'checked.sh') == '')
+poll()
+wait_for('STALE')
+press(' gt')
+wait_for('STALE')
+print('ok: executable bit lost on a Git-clean tracked script invalidates a pass')
+press('q')
+
 vim.system = function(args, ...)
   if args[3] and args[3]:match('/evidence%.py$') then scans = scans + 1 end
   return system(args, ...)
@@ -113,7 +136,6 @@ end
 run('python3 proof.py', { '1 passed', 'fixture  passed' })
 press('q')
 -- Exercise the same Git refresh used by the visible-workspace poll; no UI or tmux needed.
-local function poll() api.nvim_exec_autocmds('FocusGained', { group = 'SourceFirstChanges' }) end
 poll()
 vim.wait(1000)
 assert(scans == 2 and vim.g.sf_check_group == 'SfNew', scans)

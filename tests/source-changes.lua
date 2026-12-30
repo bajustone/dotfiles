@@ -183,6 +183,24 @@ assert(row('beta.txt:33') and fn.search('earlier', 'n') == 0)
 keys(' pa')
 assert(request.side == 'review' and request.first == 33 and request.text:find('-30\n+replacement', 1, true), vim.inspect(request))
 assert(not request.text:find('my draft', 1, true))
+-- Simulate a completed comparison delivered after another editor repinned.
+local original_system = vim.system
+local function id(section)
+  return vim.json.decode(fn.readfile(fn.glob(vim.env.XDG_STATE_HOME .. '/source-first/' .. section .. '/*/mark'))[1]).id
+end
+local asked, previous = id('turns'), id('reviews')
+vim.system = function(args, opts, done)
+  if args[4] ~= 'changes' then return original_system(args, opts, done) end
+  vim.system = original_system
+  return original_system(args, opts, vim.schedule_wrap(function(result)
+    assert(original_system({ 'python3', '-B', vim.env.SF_TURNS, 'checkpoint', asked, previous }):wait().code == 0)
+    done(result)
+  end))
+end
+keys('r')
+wait(function() return screen():find('Baseline changed since this list was made', 1, true) end)
+keys('r')
+wait(function() return not screen():find('Baseline changed', 1, true) end)
 keys('S')
 wait(function() return screen():find('Since your message at', 1, true) end)
 assert(vim.system({ 'python3', '-B', vim.env.SF_TURNS, 'mark' }):wait().code == 0)

@@ -120,7 +120,7 @@ return function(changes, columns, paint)
     local function add(path)
       local s, _, err = vim.uv.fs_lstat(path)
       if s then
-        stamps[path] = table.concat({ s.dev, s.ino, s.size, s.mtime.sec, s.mtime.nsec, s.ctime.sec, s.ctime.nsec }, ':')
+        stamps[path] = table.concat({ s.dev, s.ino, s.mode, s.size, s.mtime.sec, s.mtime.nsec, s.ctime.sec, s.ctime.nsec }, ':')
       elseif err == 'ENOENT' then stamps[path] = 'missing'
       else return false end
       return true
@@ -135,13 +135,24 @@ return function(changes, columns, paint)
 
   -- Resolve metadata in the actual worktree, including linked checkouts.
   local function prepare(run, done)
-    if run.paths then return changes.refresh(done) end
+    run.paths = nil
     changes.run({ 'git', 'rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'HEAD',
       '--git-path', 'logs/HEAD', '--git-path', 'packed-refs' }, { limit = 16384 }, function(code, out, clipped, signal)
       if last ~= run then return end
       local paths = vim.split(out, '\n', { plain = true, trimempty = true })
-      if code == 0 and signal == 0 and not clipped and #paths == 4 then run.paths = paths end
-      changes.refresh(done)
+      if code ~= 0 or signal ~= 0 or clipped or #paths ~= 4 then return done() end
+      -- Git may hide a chmod (e.g. core.fileMode=false), but permissions
+      -- are part of the evidence. Refresh the tracked set on each comparison.
+      changes.run({ 'git', 'ls-files', '--cached', '-z' }, { limit = 1024 * 1024 }, function(rc, raw, cut, sig)
+        if last ~= run then return end
+        if rc ~= 0 or sig ~= 0 or cut then return done() end
+        for path in raw:gmatch('[^%z]+') do
+          if #paths >= 4 + 2048 then return done() end
+          paths[#paths + 1] = changes.root .. '/' .. path
+        end
+        run.paths = paths
+        changes.refresh(done)
+      end)
     end)
   end
 
