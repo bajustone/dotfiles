@@ -21,6 +21,7 @@ type Request = {
 // What a patch compares. The line numbers in its label belong to the right-hand side.
 const sides: Record<string, string> = {
   all: "HEAD → disk", staged: "HEAD → index", work: "index → disk", draft: "disk → unsaved draft",
+  asked: "before your message → now",
 };
 
 function itemFor(r: Request): Item {

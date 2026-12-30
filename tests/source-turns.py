@@ -1,0 +1,331 @@
+"""The snapshot before each message: exact, bounded, quick, and never a trace in the user's repository."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HELPER = Path(__file__).resolve().parents[1] / 'source-first/turns.py'
+PAIR = 'a' * 32
+GIT = ('git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false')
+
+
+class Repo:
+    def __init__(self, tmp, name, *options, commit=True):
+        self.path = tmp / name
+        self.path.mkdir()
+        self.state = tmp / (name + '.state')
+        self.env = {k: os.environ[k] for k in ('PATH', 'HOME', 'LANG', 'TMPDIR') if k in os.environ}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', XDG_STATE_HOME=str(self.state),
+                        SOURCE_FIRST_PAIR=PAIR, PYTHONDONTWRITEBYTECODE='1')
+        self.home = self.state / 'source-first/turns' / PAIR
+        self.git('init', '-q', *options)
+        if commit:
+            self.write(('a.txt', 'one\ntwo\n'), ('b.txt', 'b\n'), ('gone.txt', 'gone\n'))
+            self.commit()
+
+    def git(self, *args, cwd=None):
+        return subprocess.run([*GIT, *args], cwd=cwd or self.path, env=self.env, check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE).stdout
+
+    def write(self, *files):
+        for name, text in files:
+            path = self.path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'x')
+
+    def helper(self, *args, cwd=None, ok=True, **env):
+        result = subprocess.run([sys.executable, '-B', HELPER, *args], cwd=cwd or self.path, env={**self.env, **env}, capture_output=True)
+        assert (result.returncode == 0) == ok, (args, result.stderr.decode())
+        return result.stdout
+
+    def trace(self):
+        """Everything Git keeps, by content and modification time, and what it says about the files. Any Git command
+        that meets an object it has already renews the time of that object, which only protects it from pruning."""
+        kept = {}
+        for path in sorted((self.path / '.git').rglob('*')):
+            info = path.lstat()
+            kept[str(path)] = ('objects' not in path.parts and info.st_mtime_ns, path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest())
+        return kept, self.git('--no-optional-locks', 'status', '--porcelain', '-z'), self.git('count-objects', '-v')
+
+    def quietly(self, *args, **more):
+        before = self.trace()
+        out = self.helper(*args, **more)
+        after = self.trace()
+        assert after == before, ('the repository was touched', set(before[0].items()) ^ set(after[0].items()), before[1:], after[1:])
+        return out
+
+    def mark(self, **more):
+        self.quietly('mark', **more)
+
+    def changes(self, *scope, **more):
+        out = self.quietly('changes', *scope, **more)
+        head, body = out.split(b'\n', 1)
+        head = json.loads(head)
+
+        def cut(at):
+            return at and body[at[0]:at[0] + at[1]].decode(errors='surrogateescape')
+        head['files'] = {cut(f['path']): dict(f, old=cut(f['old']), texts=f['texts'] and [cut(t) for t in f['texts']]) for f in head['files']}
+        return head
+
+    def brief(self, *scope, **more):
+        return {path: f['status'] + ' ' + f['kind'] for path, f in self.changes(*scope, **more)['files'].items()}
+
+    def count(self):
+        return self.quietly('count').decode().strip()
+
+
+def basics(tmp):
+    r = Repo(tmp, 'basics')
+    assert r.count() == '' and r.changes()['scope'] == 'all' and r.changes()['at'] is None
+    r.write(('a.txt', 'one\nold draft\n'), ('kept.txt', 'untracked before\n'), ('.gitignore', '*.log\n'), ('x.log', 'ignored'))
+    r.mark()
+    assert r.count() == '0' and r.brief() == {}
+    # Committed, changed, deleted, new and renamed since. Older work and ignored files stay out.
+    r.write(('b.txt', 'B\n'), ('c.txt', 'c\n'), ('y.log', 'ignored'))
+    r.git('mv', 'gone.txt', 'moved.txt')
+    r.commit()
+    (r.path / 'kept.txt').unlink()
+    head = r.changes()
+    assert head['scope'] == 'asked' and abs(head['at'] - time.time()) < 60 and head['left'] == dict(large=0, nested=0, many=False), head
+    assert r.brief() == {'b.txt': 'M text', 'c.txt': 'A text', 'moved.txt': 'R text', 'kept.txt': 'D text'}, r.brief()
+    assert head['files']['b.txt']['texts'] == ['b\n', 'B\n'] and head['files']['moved.txt']['old'] == 'gone.txt'
+    assert head['files']['c.txt']['texts'] == ['', 'c\n'] and head['files']['kept.txt']['texts'][1] == ''
+    assert r.count() == '4' and (r.home / 'changed').read_text() == '4'
+    assert r.brief('all') == {'kept.txt': 'D text'} and r.changes('all')['at'] == head['at']
+    # A new mark starts over; the previous one stays for whoever reads it, older ones go.
+    for _ in range(3):
+        r.mark()
+    assert r.brief() == {} and not (r.home / 'changed').exists()
+    kept = [entry for entry in r.home.iterdir() if entry.is_dir()]
+    assert len(kept) == 2 and all(entry.stat().st_mode & 0o777 == 0o700 for entry in (*kept, r.home, r.home.parent)), kept
+    # Reading leaves nothing behind.
+    assert [entry.name for entry in r.home.parent.iterdir()] == [PAIR]
+    print('PASS: committed and uncommitted changes since the mark, both scopes, nothing written to the repository')
+
+
+def names(tmp):
+    r = Repo(tmp, 'names')
+    odd = ('with space.txt', 'quo"te\'s.txt', 'new\nline.txt', 'tab\there.txt', '-dash', ':(top)x', 'a[1]*.txt', 'é界.txt', 'back\\slash', 'deep/er/f')
+    r.write(*((name, 'before\n') for name in odd[:5]))
+    r.commit()
+    (r.path / 'link').symlink_to('../outside')
+    (tmp / 'outside').write_text('secret\n')
+    (r.path / 'folder').symlink_to(tmp)
+    r.mark()
+    r.write(*((name, 'after\n') for name in odd))
+    (r.path / 'link').unlink()
+    (r.path / 'link').symlink_to('elsewhere')
+    (r.path / 'folder').unlink()
+    r.write(('folder/now', 'real\n'))
+    os.chmod(r.path / 'b.txt', 0o755)
+    head = r.changes()
+    assert set(head['files']) == {*odd, 'link', 'folder', 'folder/now', 'b.txt'}, sorted(head['files'])
+    assert head['files']['link']['texts'] == ['../outside', 'elsewhere'], head['files']['link']
+    assert head['files']['b.txt']['kind'] == 'same' and head['files']['b.txt']['modes'] == ['100644', '100755']
+    # From a directory below, with the same answer.
+    assert r.brief(cwd=r.path / 'deep/er') == r.brief()
+    r.mark(cwd=r.path / 'deep')
+    assert r.brief() == {}
+    print('PASS: odd names, symbolic links never followed, modes, sub-directories')
+
+
+def shapes(tmp):
+    new = Repo(tmp, 'unborn', commit=False)
+    new.mark()
+    new.write(('first.txt', '1\n'))
+    assert new.brief() == new.brief('all') == {'first.txt': 'A text'}
+    new.git('add', '-N', 'first.txt')
+    assert new.brief() == new.brief('all') == {'first.txt': 'A text'}
+
+    sha = Repo(tmp, 'sha256', '--object-format=sha256')
+    sha.mark()
+    sha.write(('a.txt', 'one\n2\n'))
+    sha.commit()
+    assert sha.brief() == {'a.txt': 'M text'} and sha.brief('all') == {}
+
+    r = Repo(tmp, 'shapes')
+    r.git('checkout', '-q', '--detach')
+    nested = r.path / 'nested'
+    nested.mkdir()
+    r.git('init', '-q', cwd=nested)
+    (nested / 'inside').write_text('x')
+    r.write(('bin', b'a\0b'), ('big', b'x\n' * 1100000), ('tracked-big', 'small\n'), ('grows', 'small\n'), ('later.txt', 'l\n'))
+    r.git('add', 'tracked-big')
+    r.mark()
+    r.write(('a.txt', 'detached\n'), ('bin', b'a\0c'), ('big', b'y\n' * 1100000), ('tracked-big', b'x\n' * 1100000), ('grows', b'x\n' * 1100000),
+            ('.gitignore', 'later.txt\n'))
+    head = r.changes()
+    # Too large to record, or ignored from now on, is not the same as deleted.
+    assert r.brief() == {'a.txt': 'M text', 'bin': 'M binary', 'tracked-big': 'M large', '.gitignore': 'A text'}, r.brief()
+    assert head['left'] == dict(large=2, nested=1, many=False), head['left']
+    # What was too large before is not new once it is small, or committed.
+    r.write(('big', 'small\n'))
+    assert 'big' not in r.brief() and r.brief('all')['big'] == 'A text'
+    # A file that had to be left out does not look new because someone committed it.
+    os.mkfifo(r.path / 'pipe')
+    (r.path / 'secret').write_text('x')
+    os.chmod(r.path / 'secret', 0)
+    os.chmod(r.path / 'b.txt', 0)
+    try:
+        assert not {'pipe', 'secret', 'b.txt'} & set(r.brief())
+    finally:
+        os.chmod(r.path / 'b.txt', 0o644)
+        os.chmod(r.path / 'secret', 0o644)
+    os.unlink(r.path / 'pipe')
+    shutil.rmtree(nested)
+
+    module = Repo(tmp, 'module')
+    r.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', str(module.path), 'module')
+    r.commit()
+    r.mark()
+    module.write(('a.txt', 'more\n'))
+    r.git('commit', '-q', '--allow-empty', '-m', 'y', cwd=r.path / 'module')
+    assert r.brief() == {'module': 'M submodule'}, r.brief()
+
+    c = Repo(tmp, 'conflict')
+    c.git('checkout', '-qb', 'other')
+    c.write(('a.txt', 'one\ntheirs\n'))
+    c.commit()
+    c.git('checkout', '-q', '-')
+    c.write(('a.txt', 'one\nours\n'))
+    c.commit()
+    c.mark()
+    subprocess.run([*GIT, 'merge', '-q', 'other'], cwd=c.path, env=c.env, capture_output=True)
+    head = c.changes()
+    assert head['files']['a.txt']['conflict'] and '<<<<<<<' in head['files']['a.txt']['texts'][1]
+    print('PASS: no commit yet, SHA-256, detached HEAD, nested repositories, submodules, conflicts, binary, large and unreadable files')
+
+
+def bounds(tmp):
+    r = Repo(tmp, 'bounds')
+    r.write(*((f'many/{i}', f'{i}\n') for i in range(5001)))
+    r.mark()
+    r.write(('a.txt', 'x\n'), ('many/new', 'n\n'))
+    (r.path / 'many/7').unlink()
+    head = r.changes()
+    assert list(head['files']) == ['a.txt'] and head['left']['many'], head['left']
+    # Crossing the limit later does not turn the files into deleted ones.
+    (r.path / 'many/8').unlink()
+    (r.path / 'many/9').unlink()
+    r.mark()
+    r.write(*((f'more/{i}', f'{i}\n') for i in range(20)))
+    assert r.brief() == {} and r.changes()['left']['many']
+    print('PASS: more than 5000 untracked files are left out, and it says so')
+
+
+def hostile(tmp):
+    """Filters, hooks and monitors are programs. None may run, and none may store anything."""
+    r = Repo(tmp, 'hostile')
+    ran = tmp / 'ran'
+    r.write(('.gitattributes', '*.dat filter=store\n'), ('x.dat', 'pointer\n'))
+    r.commit()
+    for key, value in (('filter.store.clean', f'touch {ran}; cat'), ('filter.store.required', 'true'), ('core.fsmonitor', f'touch {ran}; false'),
+                       ('core.splitIndex', 'true'), ('core.untrackedCache', 'true')):
+        r.git('config', key, value)
+    r.git('update-index', '--split-index')
+    for hook in ('post-index-change', 'pre-commit'):
+        r.write((f'.git/hooks/{hook}', f'#!/bin/sh\ntouch {ran}\n'))
+        os.chmod(r.path / '.git/hooks' / hook, 0o755)
+    ran.unlink(missing_ok=True)
+    shared = next((r.path / '.git').glob('sharedindex.*'))
+    info = shared.stat()
+    r.write(('x.dat', 'raw\n'), ('a.txt', 'changed\n'))
+    for args in (('mark',), ('count',), ('changes',), ('changes', 'all')):
+        r.helper(*args)
+        assert not ran.exists(), args
+        assert len(list((r.path / '.git').glob('sharedindex.*'))) == 1 and shared.read_bytes() and shared.stat().st_size == info.st_size
+    assert not (r.path / '.git/index.lock').exists()
+    # Someone else holding the lock does not matter.
+    r.write(('.git/index.lock', ''))
+    r.helper('mark')
+    (r.path / '.git/index.lock').unlink()
+    # An edit in the same instant as the index, with the same size, still counts.
+    s = Repo(tmp, 'racy')
+    for i in range(20):
+        s.write(('a.txt', f'{i:04}\n'))
+        s.git('add', 'a.txt')
+        s.write(('a.txt', f'{i:03}x\n'))
+        assert s.changes('all')['files']['a.txt']['texts'][1] == f'{i:03}x\n', i
+    print('PASS: no filter, hook or monitor runs; locks and split indexes are left alone; same-instant edits are seen')
+
+
+def failures(tmp):
+    r = Repo(tmp, 'failures')
+    r.mark()
+    assert (r.home / 'mark').exists()
+    # Late or impossible: no snapshot, and never the earlier one.
+    r.quietly('mark', str(time.time() - 1), ok=False)
+    assert not (r.home / 'mark').exists() and r.count() == '' and r.changes()['scope'] == 'all'
+    r.mark()
+    r.write(('.git/index', b'broken'))
+    r.helper('mark', ok=False)
+    assert not (r.home / 'mark').exists()
+    assert not [e for e in r.home.iterdir() if e.is_dir() and not (e / 'index').exists()]
+    # A slow Git is given up on in time.
+    slow = tmp / 'slow'
+    slow.mkdir()
+    (slow / 'git').write_text('#!/bin/sh\nexec sleep 20\n')
+    (slow / 'git').chmod(0o755)
+    started = time.monotonic()
+    r.helper('mark', ok=False, PATH=f'{slow}:{r.env["PATH"]}')
+    assert time.monotonic() - started < 2.5
+    plain = tmp / 'plain'
+    plain.mkdir()
+    for args in (('mark',), ('changes',)):
+        r.helper(*args, cwd=plain, ok=False)
+    for name in ('', 'A' * 32, '../' + 'a' * 29):
+        r.helper('mark', ok=False, SOURCE_FIRST_PAIR=name)
+    # Another checkout with the same pair, which cannot happen, is not compared.
+    s = Repo(tmp, 'pairs')
+    s.mark()
+    assert json.loads(r.helper('changes', cwd=s.path, XDG_STATE_HOME=s.env['XDG_STATE_HOME']).split(b'\n')[0])['scope'] == 'asked'
+    assert r.helper('count', cwd=tmp / 'pairs.state', ok=False, XDG_STATE_HOME=s.env['XDG_STATE_HOME']) == b''
+    # Old pairs go; a closed reader leaves nothing.
+    old, fresh = s.home.parent / ('b' * 32), s.home.parent / ('c' * 32)
+    for home in (old, fresh):
+        home.mkdir()
+    os.utime(old, (time.time() - 15 * 86400,) * 2)
+    s.count()
+    assert not old.exists() and fresh.exists() and s.home.exists()
+    reader = subprocess.Popen([sys.executable, '-B', HELPER, 'changes'], cwd=s.path, env=s.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    time.sleep(.08)
+    reader.send_signal(signal.SIGTERM)
+    reader.communicate()
+    assert not list(s.home.parent.glob('view-*'))
+    print('PASS: late, broken and impossible marks leave none; old pairs are dropped')
+
+
+def speed(tmp):
+    r = Repo(tmp, 'speed', commit=False)
+    r.write(*((f'd{i // 100}/f{i}', f'line {i}\n' * 20) for i in range(20000)))
+    r.commit()
+    r.write(('d1/f101', 'edited\n'), ('new', 'n\n'))
+    took = {}
+    for args in (('mark',), ('count',), ('changes',), ('changes', 'all')):
+        times = []
+        for _ in range(5):
+            started = time.monotonic()
+            r.helper(*args)
+            times.append((time.monotonic() - started) * 1000)
+        took[' '.join(args)] = sorted(times)[2]
+    assert took['mark'] < 1000, took
+    print('PASS: 20,000 tracked files, median of 5: ' + ', '.join(f'{name} {ms:.0f} ms' for name, ms in took.items()))
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='sf-turns.', dir='/tmp') as temp:
+        for check in (basics, names, shapes, bounds, hostile, failures, speed):
+            base = Path(temp).resolve() / check.__name__
+            base.mkdir()
+            check(base)

@@ -18,12 +18,16 @@ SOURCE = Path(__file__).with_name('pi')
 COMMANDS = ('install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp')
 PRINTS = ('-p', '--print', '--mode', '--export', '--list-models', '-h', '--help', '-v', '--version')
 SESSIONS = ('-r', '--resume', '--session', '--session-dir', '--session-id', '--fork', '--no-session')
-FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts', 'turns.ts', 'reader.ts')
+FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts', 'turns.ts', 'reader.ts', 'turns.py')
+
+
+def source(name):
+    return (SOURCE if name.endswith('.ts') else SOURCE.parent) / name
 
 
 def extension():
     # Include the adapter revision so a changed profile cannot silently load old code.
-    rev = hashlib.sha256(b'\0'.join((SOURCE / f).read_bytes() for f in FILES)).hexdigest()[:12]
+    rev = hashlib.sha256(b'\0'.join(source(f).read_bytes() for f in FILES)).hexdigest()[:12]
     return PACKAGE / f'profile-{rev}' / 'profile.ts'
 
 
@@ -97,7 +101,7 @@ def install():
             adapter = stage / 'adapter'
             adapter.mkdir()
             for name in FILES:
-                (adapter / name).write_bytes((SOURCE / name).read_bytes())
+                (adapter / name).write_bytes(source(name).read_bytes())
             adapter.rename(target)
         if not installed():
             raise SystemExit(f'source-first: incomplete adapter; inspect {target}')
