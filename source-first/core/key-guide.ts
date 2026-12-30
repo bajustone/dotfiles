@@ -14,6 +14,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
       ["Ctrl-S - / o", "Open below / in a new window"],
       ["Ctrl-S f / m", "Fleet / zoom"],
       ["Ctrl-S s / t", "Open sessions / task"],
+      ["Ctrl-S y", "Read activity timeline"],
       ["Ctrl-S p / n", "Previous / next window"],
     ],
   ],
@@ -31,6 +32,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
     "Supervision",
     [
       ["Space pt", "Follow agents of this task in Neovim"],
+      ["Space ph", "Read activity timeline"],
       ["T / H", "In Agents: hold / release new lead tools"],
       ["F7 / F8", "Pi: inspect / stop lead, not background"],
       ["Space gu / ww", "Compare draft / save if disk unchanged"],

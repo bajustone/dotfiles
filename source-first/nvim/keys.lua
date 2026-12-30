@@ -21,6 +21,10 @@ map('<leader>?', function()
   if vim.env.TMUX then vim.system({ 'tmux', 'sf-keys' })
   else vim.notify('The key guide opens in tmux. Press Space and wait for the keys of this editor.') end
 end, 'Key guide')
+map('<leader>ph', function()
+  if vim.env.TMUX then vim.system({ 'tmux', 'sf-history' })
+  else vim.notify('The activity timeline opens in a Source First tmux workspace.') end
+end, 'Activity timeline')
 vim.keymap.set('t', '<Esc><Esc>', '<C-\\><C-n>', { desc = 'Leave terminal mode' })
 
 map('<leader>tn', '<cmd>tabnext<cr>', 'Next tab')

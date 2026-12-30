@@ -237,6 +237,12 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   const chords: Record<string, { says: string; go: () => void }> = {
     c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
     gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
+    ph: { says: "history", go: () => {
+      if (!process.env.TMUX) return ctx.ui.notify("The activity timeline is available in a Source First workspace.", "info");
+      execFile("tmux", ["sf-history"], { timeout: 1000 }, error => {
+        if (error) ctx.ui.notify("Could not open the activity timeline. Try Ctrl-S y.", "warning");
+      });
+    } },
     m: { says: "model", go: () => {
       const select = editor.actionHandlers.get("app.model.select");
       if (select) select();
