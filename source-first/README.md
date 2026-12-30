@@ -41,11 +41,11 @@ On another machine, run it once after `--setup-editor` and `--setup-pi`.
 
 ### Type `pi`
 
-In any shell, `pi` starts with the Source First prompt and theme. Your arguments work as usual, and conversations stay where Pi normally keeps them. `pi-old` starts plain Pi.
+In any shell, `pi` starts with the Source First prompt and theme. Your arguments work as usual, and conversations stay where Pi normally keeps them. A prompt you type after `pi` is sent at once, without a preview. `pi-old` starts plain Pi.
 
 **In a task window whose Pi pane is closed, it becomes that task's Pi**, in the pane you typed it in. `Space pa` reaches it, and the title row and tab show its state. The shell is replaced: when Pi exits, `Ctrl-S r` continues the conversation and `Ctrl-S x` closes the pane. This needs a shell opened from the menu in the task's own directory, without background jobs. Otherwise, or if the task already has a Pi, you get a separate one that is not linked to Neovim.
 
-`Ctrl-S |` then `p` continues the *task's* saved conversation instead. Use that to pick up where a closed Pi pane left off.
+A task's Pi uses the task's own saved conversations, so `pi --continue` picks up where a closed Pi pane left off. To bring in another conversation, choose it: `pi --resume` or `pi --session FILE`. While the window is open, reopening its Pi returns to the conversation it last had.
 
 Plain Pi still runs for commands such as `pi install`, `--print`, `--mode`, `--help` and `--no-extensions`, in pipes and scripts, and if the prompt is missing or outdated; `source-first --setup-pi` fixes that. A `--theme` of yours replaces the Source First one, and an `--extension` loads beside the prompt.
 
@@ -132,7 +132,7 @@ Install once with `source-first --setup-pi`, then check `source-first --doctor`.
 | `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
 | `Ctrl-S Ctrl-L`, `Ctrl-P`, `Shift-Tab` | Model picker, cycle model, cycle reasoning effort. Keep Ctrl held for the second key; `Ctrl-S l` resizes instead. |
 | `Ctrl-O`, `Ctrl-T`, `Ctrl-G` | Native tool output expansion, thinking visibility, external prompt editor. |
-| `F7` | Inspect this lead and its children, without changing the draft or recipient. |
+| `F7` | Inspect this lead and its children, without changing the draft or recipient. `F8` does nothing here, so it cannot be mistaken for stopping a child. |
 | `F9` | [Open code Pi mentioned](#open-what-pi-mentions) in Neovim. |
 | `F6` | Staged source: inspect or remove. |
 | `Ctrl-Alt-T` or `/toolbox [filter]` | Recorded tool calls, newest first, then the tools the model has. Type to filter, Enter for details, Esc to close. This does not change tools or permissions. |

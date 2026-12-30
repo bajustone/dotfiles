@@ -148,13 +148,17 @@ def editor(tools, pair):
             tools['nvim'], '-u', PROFILE / 'nvim/init.lua', '.']
 
 
+def saved(name, task):
+    sessions = STATE / 'pi' / (name if task == 'main' else f'{name}.{task}')
+    sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return sessions
+
+
 def conversation(tools, name, task, pair):
     # The explicit bypass is for this launch, never inherited by future popups.
     pi_args = pi_profile.arguments(os.environ)
-    sessions = STATE / 'pi' / (name if task == 'main' else f'{name}.{task}')
-    sessions.mkdir(mode=0o700, parents=True, exist_ok=True)
     return ['/usr/bin/env', 'SOURCE_FIRST_PAIR=' + pair, tools['pi'],
-            '--session-dir', sessions, '--name', name + '/' + task,
+            '--session-dir', saved(name, task), '--name', name + '/' + task,
             '--theme', THEME, '--use-theme', THEME.stem, *pi_args]
 
 
@@ -206,7 +210,7 @@ def task_window(tmux, target, env):
     """A task window's panes and checkout, once everything recorded still matches."""
     fmt = '\t'.join('#{' + field + '}' for field in (
         'session_id', 'session_name', '@sf-root', '@sf-project', '@sf-task', '@sf-pair',
-        'pane_id', '@sf-role', '@sf-context', 'pane_start_path'))
+        'pane_id', '@sf-role', '@sf-context', 'pane_start_path', '@sf-session'))
     rows = [row.split('\t') for row in
             subprocess.check_output([*tmux, 'list-panes', '-t', target, '-F', fmt], text=True, env=env).splitlines()]
     _, name, root, project, task, *_ = rows[0]
@@ -247,8 +251,11 @@ def reopen(tmux, tools, program, side, origin, env):
         subprocess.run([*tmux, 'select-pane', '-t', found[0]], check=True, env=env)
         return
     pair, unpaired = pairing(rows)
-    # Continue the task's own conversation; --session-dir keeps others out of reach.
-    command = [*conversation(tools, name, task, pair), '--continue'] if program == 'pi' else editor(tools, pair)
+    # Return to the conversation this window had. Without one, take the task's latest;
+    # --session-dir keeps those of other tasks out of reach.
+    last = Path(rows[0][10])
+    resume = ['--session', last] if last.is_absolute() and last.is_file() else ['--continue']
+    command = [*conversation(tools, name, task, pair), *resume] if program == 'pi' else editor(tools, pair)
     size = {'pi': '36%', 'nvim': '64%'}[program] if side == 'right' else '50%'
     # One command queue, so no other request can see the new pane without its role.
     subprocess.run([
@@ -261,7 +268,7 @@ def reopen(tmux, tools, program, side, origin, env):
         sys.exit(UNPAIRED)
 
 
-def claim(shell):
+def claim(shell, args):
     """Make the shell's pane its task's Pi if there is none, and return its pair and name."""
     pane, git, tmux = os.environ.get('TMUX_PANE', ''), shutil.which('git'), shutil.which('tmux')
     if not (os.environ.get('TMUX') and pane and git and tmux and shutil.which('pi')) or \
@@ -287,7 +294,10 @@ def claim(shell):
                         ';', 'set-option', '-w', '-t', pane, '@sf-pair', pair], check=True, env=env)
     if unpaired:
         print(UNPAIRED, file=sys.stderr)
-    return ['SOURCE_FIRST_PAIR=' + pair, f'SOURCE_FIRST_LEAD={name}/{task}']
+    # The task's own conversations, as from the menu, unless you choose another yourself.
+    chosen = any(option in pi_profile.SESSIONS for option in args)
+    return ['SOURCE_FIRST_PAIR=' + pair, f'SOURCE_FIRST_LEAD={name}/{task}'] + (
+        [] if chosen else ['--session-dir', saved(name, task)])
 
 
 def typed_pi(shell, args):
@@ -298,7 +308,7 @@ def typed_pi(shell, args):
     if not added:
         return
     try:
-        joined = claim(shell)
+        joined = claim(shell, args)
     except (SystemExit, OSError, subprocess.CalledProcessError) as error:
         print(f'{error}\nsource-first: so this Pi is not linked to the task', file=sys.stderr)
         joined = None

@@ -160,13 +160,14 @@ export class Popup {
       this.first = Math.max(0, Math.min(Math.max(this.first, at - most + 1), at, view.rows.length - most));
       const shown = view.rows.slice(this.first, this.first + most);
       const start = out.length;
+      const arrow = wide >= 32 ? 2 : 0;
       shown.forEach((row, i) => {
         const index = this.first + i;
         const chosen = index === at;
-        const line = (text: string) => put((chosen ? fg("accent", "▎") : " ") + pad.slice(1) + text, chosen ? "selection" : "mantle", index);
+        const line = (text: string, mark = "  ") => put((chosen ? fg("accent", "▎") : " ") + pad.slice(1) + (arrow ? mark : "") + text, chosen ? "selection" : "mantle", index);
         const status = row.status ? fg(row.color ?? "muted", clean(row.status)) : "";
-        line(sides(fg("text", clean(row.title)), status, wide));
-        if (unit > 1) line(fg("muted", truncateToWidth(clean(row.detail ?? ""), wide, "…")));
+        line(sides(fg("text", clean(row.title)), status, wide - arrow), chosen ? fg("accent", "› ") : "  ");
+        if (unit > 1) line(fg("muted", truncateToWidth(clean(row.detail ?? ""), wide - arrow, "…")));
         if (unit === 3 && i < shown.length - 1) put();
       });
       if (!shown.length) for (const line of wrapTextWithAnsi(fg("muted", view.empty ?? "Nothing here."), wide)) put(pad + line);

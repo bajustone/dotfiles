@@ -32,7 +32,9 @@ if command -v source-first >/dev/null && [[ -e ~/.config/nvim-source-first/init.
   if [[ $TMUX == */source-first/tmux.sock,* && $(tmux display-message -p -t "$TMUX_PANE" '#{@sf-role} #{pane_pid}') == "PI $$" ]]; then
     function _source_first_again {
       add-zle-hook-widget -d line-init _source_first_again
+      local file=$(tmux display-message -p -t "$TMUX_PANE" '#{@sf-session}')
       BUFFER='pi --continue'
+      [[ -f $file ]] && BUFFER="pi --session ${(q)file}"
       zle .accept-line
     }
     autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _source_first_again

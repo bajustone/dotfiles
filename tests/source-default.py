@@ -221,7 +221,7 @@ def exercise(tmp):
         typed(f'pi --extension {adapter} --session s', f'pi[]{theme}[--extension][{adapter}][--session][s] end')
         typed('pi -ne', 'pi[][-ne] end')
         for line in ('install npm:x', 'remove x', 'uninstall x', 'update', 'list', 'config -l', 'auth login x', 'mcp list',
-                     '--agent-dir d list', '-p hi', '--model x --print hi', '--mode json hi', '--export a b', '--list-models',
+                     '--agent-dir d list', '--agent-dir d --agent-dir e list', '-p hi', '--model x --print hi', '--mode json hi', '--export a b', '--list-models',
                      '--help', '-h', '--version', '-v'):
             typed(f'pi {line}', 'pi[][' + line.replace(' ', '][') + '] end')
         typed('pi hi | /bin/cat', 'pi[][hi] end')

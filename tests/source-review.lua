@@ -215,6 +215,10 @@ vim.cmd.wincmd('k')
 vim.cmd('silent quit')
 assert(fn.tabpagenr('$') == 1 and splits() == 1, 'drawer was left behind')
 assert(fn.getqflist()[1].text == 'quickfix marker')
+local names = dofile(fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':h:h') .. '/source-first/nvim/drawer.lua').columns({
+  { ('界'):rep(80) .. 'END.ts', '', 'modified' }, { ('long/'):rep(40) .. 'last.ts', 'not staged', 'modified' }, { 'a.ts', 'staged', '' } })
+assert(names[1]:match('^ …界.*END%.ts$') and fn.strdisplaywidth(names[1]) <= vim.o.columns - 8, names[1])
+assert(names[2]:match('^ ….*last%.ts    not staged$') and names[3]:match('^ a%.ts +staged$'), names[2])
 print('ok: docked drawer keeps the view, one window for all tabs, closes with its source')
 
 -- The hint row floats over the last line: it takes no space, never moves the view,
@@ -233,6 +237,14 @@ end
 local function shows(...)
   local line = hint() or 'no row'
   for _, part in ipairs({ ... }) do assert(line:find(part, 1, true), part .. ': ' .. line) end
+end
+for line = 20, 60 do
+  api.nvim_win_set_cursor(0, { line, 0 })
+  hint()
+end
+for _, b in ipairs(api.nvim_list_bufs()) do
+  local marks = #api.nvim_buf_get_extmarks(b, api.nvim_get_namespaces().SourceFirstHints, 0, -1, {})
+  assert(marks <= 5, 'hint colours pile up: ' .. marks)
 end
 vim.cmd('normal! 50Gzz')
 local view = fn.winsaveview()

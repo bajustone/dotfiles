@@ -265,7 +265,8 @@ local function hints(buf, mode, active)
       left[2] = { 'Space pb +path', 'SfNote' }
     end
     local known = #vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/references' }) > 0
-    table.insert(left, { known and 'grr references' or 'Space sw find word', 'SfNote' })
+    if known then table.insert(left, { 'grr references', 'SfNote' })
+    elseif vim.fn.maparg('<leader>sw', 'n') ~= '' then table.insert(left, { 'Space sw find word', 'SfNote' }) end
   end
   if mode ~= 'n' then right = nil
   elseif b.sf_conflict == 1 then right = { 'Compare with disk Space gu', 'SfAsk' }
@@ -321,6 +322,7 @@ local function draw()
     vim.bo[row.buf].undolevels = -1
   end
   api.nvim_buf_set_lines(row.buf, 0, -1, false, { text })
+  api.nvim_buf_clear_namespace(row.buf, ns, 0, -1)
   for _, s in ipairs(spans) do api.nvim_buf_set_extmark(row.buf, ns, 0, s[1], { end_col = s[2], hl_group = s[3] }) end
   local place = { relative = 'win', win = host, row = height - 1, col = 0, width = width, height = 1 }
   if row.win and api.nvim_win_is_valid(row.win) and api.nvim_win_get_tabpage(row.win) == api.nvim_get_current_tabpage() then

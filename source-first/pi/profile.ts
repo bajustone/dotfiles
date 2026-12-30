@@ -268,10 +268,11 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   };
 
   editor.handleInput = data => {
-    // Inspection is not a control surface: never interpret F8 as stopping a child.
+    // In the agents list F8 could be meant for a child, so it does nothing there and
+    // the bottom row says so. Everywhere else in our own drawing it stops the lead.
     if (!preview && !tray.open && !places.open && !tools.open && agents.input(data)) return;
-    if (!preview && !tray.open && !tools.open && places.input(data)) return;
     if (kb.matches(data, "app.interrupt")) {
+      places.open = false;
       preview = undefined;
       tray.open = false;
       tools.hide();
@@ -297,6 +298,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       tui.requestRender();
       return;
     }
+    if (!preview && !tray.open && !tools.open && places.input(data)) return;
     if (tools.input(data)) return;
     if (tray.input(data)) {
       tui.requestRender();
@@ -315,9 +317,9 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 }
 
 /** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
-function bottom(ctx: ExtensionContext, footer: Footer, statuses: string[], width: number) {
+function bottom(ctx: ExtensionContext, footer: Footer, stop: string, statuses: string[], width: number) {
   const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
-  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (ctx.isIdle() ? "" : fg("syntaxType", "  working") + fg("muted", " · F8 stop"));
+  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (ctx.isIdle() ? "" : fg("syntaxType", "  working") + fg("muted", " · " + stop));
   const provider = cleanRow(ctx.model?.provider ?? "no model") + " · ";
   const right = [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "";
   const out = [fill("surface", sides(left, fg("muted", right), width), width)];
@@ -396,7 +398,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
 
     if (available) ctx.ui.setFooter((_tui, _theme, data) => {
       footer.branch = () => data.getGitBranch();
-      return { invalidate() {}, render: width => bottom(ctx, footer, [...data.getExtensionStatuses().values()], width) };
+      return { invalidate() {}, render: width => bottom(ctx, footer, agents.open ? "F7 close, then F8 stop" : "F8 stop", [...data.getExtensionStatuses().values()], width) };
     });
 
     // CLI extensions start before the user's extensions. A later (including

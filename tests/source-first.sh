@@ -86,9 +86,9 @@ mx set-option -p -t "$agent_pane" @sf-context "$token" ';' set-option -p -t "$ag
   set-option -p -F -t "$agent_pane" @sf-pid '#{pane_pid}' ';' set-option -p -F -t "$agent_pane" @sf-window '#{window_id}' ';' \
   set-option -p -t "$agent_pane" @sf-state working ';' set-option -p -t "$agent_pane" @sf-model fixture-model
 [[ "$(heading "$agent_pane")" = *'#f9e2af]working'* ]] || die $LINENO
-mx set-option -p -t "$agent_pane" @sf-meta 0
+mx set-option -p -t "$agent_pane" @sf-meta 1  # left by an earlier process
 [[ "$(heading "$agent_pane")" = *fixture-model* && "$(heading "$agent_pane")" != *'m zoom'* ]] || die $LINENO
-mx set-option -p -t "$agent_pane" @sf-meta 1
+mx set-option -p -t "$agent_pane" @sf-meta "$(mx display-message -p -t "$agent_pane" '#{pane_pid}')"
 [[ "$(heading "$agent_pane")" != *fixture-model* && "$(heading "$agent_pane")" = *'Ctrl-S m zoom'* ]] || die $LINENO
 # A previous process's telemetry is never shown.
 mx set-option -p -t "$agent_pane" @sf-owner stale

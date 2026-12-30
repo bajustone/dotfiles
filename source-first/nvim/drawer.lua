@@ -102,12 +102,23 @@ local function annotate(d)
   api.nvim_buf_set_extmark(d.buf, under, api.nvim_buf_line_count(d.buf) - 1, 0, { virt_lines = lines })
 end
 
+-- The end of a path says more than its start.
+local function tail(name, room)
+  if fn.strdisplaywidth(name) <= room then return name end
+  local from = fn.strchars(name) - room + 1
+  while fn.strdisplaywidth(fn.strcharpart(name, from)) > room - 1 do from = from + 1 end
+  return '…' .. fn.strcharpart(name, math.max(0, from))
+end
+
 -- Names in one column and descriptions in the next. rows: { name, text, state, group }.
 function M.columns(rows)
   local lines, spans, states, wide = {}, {}, {}, 0
+  local most, half = vim.o.columns - 6, math.floor(vim.o.columns * 0.5)
   for _, row in ipairs(rows) do wide = math.max(wide, fn.strdisplaywidth(row[1])) end
-  wide = math.min(wide, math.floor(vim.o.columns * 0.5))
+  wide = math.min(wide, half)
   for i, row in ipairs(rows) do
+    local room = row[2] ~= '' and half or most - fn.strdisplaywidth(row[3] or '')
+    row = { tail(row[1], room), row[2], row[3], row[4] }
     lines[i] = ' ' .. row[1]
     table.insert(spans, { i, 1, #lines[i], 'SfPath' })
     if row[2] ~= '' then lines[i] = lines[i] .. (' '):rep(math.max(0, wide - fn.strdisplaywidth(row[1])) + 4) .. row[2] end

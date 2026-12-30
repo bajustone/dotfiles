@@ -380,7 +380,8 @@ def exercise(tmp):
         (tmp / 'pi.args').unlink()
         client.press(*'pi --model x', ENTER)
         until(lambda: 'PI-READY' in show(lead), 'pi did not start')
-        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *look, '--model', 'x']
+        own = ['--session-dir', str(tmp / 'state/source-first/pi' / name)]  # the task's conversations, like the menu
+        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *own, *look, '--model', 'x']
         assert option(lead, 'pane_pid') == pid and at(lead)[1] == 'PI', panes()
         assert run(LAUNCHER, '--fleet').splitlines()[1].startswith('unavailable'), 'the fleet does not know this Pi'
         menu('-', 'Open below')
@@ -392,7 +393,24 @@ def exercise(tmp):
         until(lambda: 'Ctrl-S r restarts' in show(lead), 'the pane vanished with its Pi')
         client.press(PREFIX, 'r')
         until(lambda: (tmp / 'pi.args').exists() and 'PI-READY' in show(lead), 'Pi did not come back')
-        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *look, '--continue']
+        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *own, *look, '--continue']
+        # A Pi that said which conversation it has gets that one back, here and from the menu.
+        chat = tmp / "my chat's.jsonl"
+        chat.write_text('{}\n')
+        mx('set-option', '-w', '-t', lead, '@sf-session', str(chat))
+        (tmp / 'pi.args').unlink()
+        os.kill(int(option(lead, 'pane_pid')), signal.SIGKILL)
+        until(lambda: 'Ctrl-S r restarts' in show(lead), 'the pane vanished with its Pi')
+        client.press(PREFIX, 'r')
+        until(lambda: (tmp / 'pi.args').exists() and 'PI-READY' in show(lead), 'Pi did not come back')
+        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *look, '--session', str(chat)]
+        mx('kill-pane', '-t', lead)
+        (tmp / 'pi.args').unlink()
+        lead = opened('|', 'Open right', 'p')
+        until(lambda: (tmp / 'pi.args').exists(), 'Pi did not reopen')
+        args = (tmp / 'pi.args').read_text().splitlines()
+        assert args[-2:] == ['--session', str(chat)] and '--continue' not in args, args
+        mx('set-option', '-wu', '-t', lead, '@sf-session')
         assert [row[1] for row in panes()].count('PI') == 1 and at(lead)[1] == 'PI'
         # Two shells at once still make one Pi.
         mx('kill-pane', '-t', lead)
@@ -494,6 +512,7 @@ def linked(tmp):
         keys(source, 'Space', 'p', 'a')
         wait(shell, 'CODE  demo.txt:1 ', '1 staged · F6', 'To pi:main')
         assert mx('display-message', '-pt', shell, '#{E:@sf-live} #{@sf-state} #{pane_active}') == '1 idle 1'
+        assert mx('display-message', '-pt', shell, '#{@sf-session}').startswith(str(tmp / 'state/source-first/pi/checkout-'))
         listing = subprocess.check_output([LAUNCHER, '--fleet'], env=env, text=True)
         assert 'idle' in listing.splitlines()[1], listing
         # Pi's own exit keeps the pane; restarting brings the Vim prompt and the link back.

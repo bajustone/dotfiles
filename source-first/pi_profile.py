@@ -17,6 +17,7 @@ SOURCE = Path(__file__).with_name('pi')
 # Pi 1.12's own commands, and the options that print something instead of opening the terminal UI.
 COMMANDS = ('install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp')
 PRINTS = ('-p', '--print', '--mode', '--export', '--list-models', '-h', '--help', '-v', '--version')
+SESSIONS = ('-r', '--resume', '--session', '--session-dir', '--session-id', '--fork', '--no-session')
 FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts')
 
 
@@ -52,7 +53,10 @@ def arguments(env):
 def typed(args, theme):
     """What to add when you type pi with these arguments; nothing means plain Pi."""
     options = args[:args.index('--')] if '--' in args else args
-    command = args[2:] if args[:1] == ['--agent-dir'] else args
+    command = list(options)
+    while '--agent-dir' in command[:-1]:  # Pi drops these before it looks for a command
+        at = command.index('--agent-dir')
+        del command[at:at + 2]
     # Without extensions you asked for Pi's own prompt; so does the bypass.
     if (command and command[0] in COMMANDS or os.environ.get('SOURCE_FIRST_NATIVE_PI') == '1'
             or any(option in options for option in (*PRINTS, '-ne', '--no-extensions'))):

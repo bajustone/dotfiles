@@ -26,6 +26,7 @@ export default function (pi) {
     execute: async () => say(name + " result line one\nline two"), ...more });
   tool("plain");
   tool("dirty", { execute: async () => say("safe\u202egnp.exe \x1b]0;stolen title\x07end") });
+  tool("picture", { renderResult: () => new Text("beside a picture\n\x1b_Ga=q,i=1;AAAA\x1b\\\x1b]0;stolen by a picture\x07\x1b[2J\x07", 0, 0) });
   tool("throws", {
     renderCall() { throw new Error("call renderer"); },
     renderResult() { throw new Error("result renderer"); },
@@ -65,7 +66,8 @@ TURNS = {
                ('bash', dict(command='printf "first\\nsecond\\n"')),
                ('bash', dict(command='echo starting; echo "receipt not found" >&2; echo tail; exit 3')),
                ('plain', dict(query='needle')), ('throws', dict(query='haystack')),
-               ('bursts', dict(query='x')), ('dirty', dict(query='y'))],
+               ('bursts', dict(query='x')), ('dirty', dict(query='y')),
+               ('picture', dict(query='z'))],
               '# Finished\n\nAll **done**.\n\n- a list\n\n```ts\nconst x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |'),
     'slow': ([('bash', dict(command='echo compiling; echo "step 7 of 9"; while [ ! -e go ]; do sleep .1; done; echo built')),
               ('worker', dict(query='trace callers'))], 'Slow work is over.'),
@@ -164,7 +166,7 @@ class Stage:
 
     def option(self, expected, timeout=5):
         end = time.monotonic() + timeout
-        while (actual := self.mx('display-message', '-pt', self.pane, '#{@sf-meta}')) != expected:
+        while (actual := self.mx('display-message', '-pt', self.pane, '#{==:#{@sf-meta},#{pane_pid}}#{@sf-meta}')[:1]) != (expected or '0'):
             assert time.monotonic() < end, (actual, expected, self.screen())
             time.sleep(.07)
 
@@ -226,7 +228,7 @@ def exercise(s):
     calls = rows[at:at + 10]
     wanted = [r'^ ✓ read src/pay\.ts:2-4 +\+$', r'^ ✓ edit src/pay\.ts +\+1 −2  \+$', r'^ ✓ write src/new\.ts +\+2 lines  \+$',
               r'^ ✓ bash printf "first\\nsecond\\n" +\+$', r'^ ✗ bash echo starting; .* exit 3  \+$', r'^   receipt not found · 2 more lines$',
-              r'^ ✓ plain needle +\+$', r'^ ✓ throws haystack +\+$', r'^ ✓ bursts x +\+$', r'^ ✓ dirty y +\+$']
+              r'^ ✓ plain needle +\+$', r'^ ✓ throws haystack +\+$', r'^ ✓ bursts x +\+$', r'^ ✓ dirty y +\+$', r'^ ✓ picture z +\+$']
     for row, pattern in zip(calls, wanted):  # adjacent calls touch
         assert re.search(pattern, row), (pattern, '\n'.join(calls))
     you = find(rows, r'▎ YOU   tools please$')
@@ -245,7 +247,7 @@ def exercise(s):
     shown = '\n'.join(rows)
     for pattern in (r'^ ✓ read src/pay\.ts:2-4 +–$', r'^ ▎ line 2$', r'^ ▎ -2 line 2$', r'^ ▎ \+2 two$', r'^ ▎ two$', r'^ ▎ second$',
                     r'^ ▎ starting$', r'^ ▎ tail$', r'^ ▎ Command exited with code 3$', r'^ ▎ query: needle$', r'^ ▎ plain result line one$',
-                    r'^ ▎ throws result line one$', r'^ ▎ bursts result line one$', r'^ ▎ safe gnp\.exe end$'):
+                    r'^ ▎ throws result line one$', r'^ ▎ bursts result line one$', r'^ ▎ safe gnp\.exe end$', r'^ ▎ beside a picture$'):
         assert re.search(pattern, shown, re.M), (pattern, shown)
     assert '\u202e' not in shown and 'stolen' not in s.mx('display-message', '-pt', s.pane, '#{pane_title}'), shown
     assert '48;2;21;21;32' in s.screen('-e'), 'no inset'
@@ -357,7 +359,7 @@ def exercise(s):
     # If our drawing breaks, Pi's own must appear, never a crash or an empty call.
     s.send('tools please')
     s.wait('✓ dirty', '│ 1 ')
-    s.size(80, 100)
+    s.size(80, 130)
     look = next((s.tmp / 'data/source-first').rglob('look.ts'))
     look.write_text(look.read_text().replace('private title() {', 'private title(): any { throw Error("broken");', 1))
     s.restart('--continue')

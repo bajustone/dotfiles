@@ -190,6 +190,9 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
       const [pid, role, win] = tmux("display-message", "-p", "-t", pane, "#{pane_pid}:#{@sf-role}:#{window_id}").split(":");
       if (pid !== String(process.pid) || role !== "PI" || !/^@\d+$/.test(win)) return failed();
       tmux("set-option", "-p", "-t", pane, "@sf-context", token);
+      // Reopening this task's Pi returns to this conversation, wherever its file is.
+      const file = ctx.sessionManager.getSessionFile();
+      if (file) tmux("set-option", "-w", "-t", pane, "@sf-session", file);
       // Only fixed state labels, a public count, the model's id, effort, context
       // use and pane identity cross into tmux. Nothing here prints terminal output, rings a bell or moves focus.
       let previous = "";

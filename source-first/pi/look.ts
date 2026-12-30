@@ -21,9 +21,15 @@ const string = (v: unknown) => typeof v === "string" ? v : "";
 const hidden = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const clean = (s: string) => stripTerminalSequences(s).replace(/\r\n/g, "\n").replace(hidden, " ").replace(/\t/g, "   ");
 const flat = (s: string) => clean(s.slice(0, 4000)).trim().replace(/ *\n\s*/g, " ↵ ");
-// Lines from Pi's and extensions' renderers keep colours and links, and nothing else that moves a terminal.
-const foreign = /\x1b(?!\[[0-9;:]*m|\]8;|\\)|[\x00-\x06\x08-\x1a\x1c-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const image = (line: string) => line.includes("\x1b_G") || line.includes("\x1b]1337;");
+// Lines from Pi's and extensions' renderers keep colours and whole links and images, and nothing else that
+// moves or commands a terminal. An image also needs the plain cursor steps around it.
+const picture = /\x1b_G[^\x07\x1b]*\x1b\\|\x1b\]1337;(?:File|MultipartFile|FilePart|FileEnd)\b[^\x07\x1b]*(?:\x07|\x1b\\)/;
+const image = (line: string) => picture.test(line);
+const allowed = String.raw`\x1b\[[0-9;:]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)`;
+const other = String.raw`[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]`;
+const plainRow = new RegExp(`(${allowed})|${other}`, "g");
+const imageRow = new RegExp(`(${allowed}|${picture.source}|\\x1b\\[\\d{0,3}[ABCD])|${other}`, "g");
+const safe = (line: string) => line.replace(image(line) ? imageRow : plainRow, (_, keep) => keep ?? "");
 const blank = (line: string) => !stripTerminalSequences(line).trim();
 const nothing: string[] = []; // one array, so an unchanged row stays unchanged for Pi's line cache
 function trim(lines: readonly string[]) {
@@ -51,9 +57,9 @@ const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s")
 
 /** One raised or sunken row: a coloured bar, the text, and the background up to the edge. */
 function strip(bar: string, text: string, width: number, pad: number, bg: string) {
-  if (image(text)) return text;
+  if (image(text)) return safe(text);
   const room = Math.max(1, width - pad * 2 - 3);
-  let line = text.replace(foreign, "");
+  let line = safe(text);
   if (visibleWidth(line) > room) line = truncateToWidth(line, room, "…");
   // A reset inside the text would also end the background.
   return " ".repeat(pad) + bg + bar + " " + line.replace(/\x1b\[(?:0|49)?m/g, reset => reset + bg)
@@ -93,7 +99,12 @@ class Row implements Component {
 
   constructor(private name: string, private base?: ToolRenderers) {}
 
-  invalidate() { this.version++; }
+  // Pi redraws everything, for a new theme or because an extension changed what it drew earlier.
+  invalidate() {
+    this.version++;
+    this.call?.invalidate?.();
+    this.body?.invalidate?.();
+  }
 
   updateCall(args: unknown, theme: Theme, context: Context) {
     if (this.context?.argsComplete !== context.argsComplete) this.named = undefined;
@@ -101,7 +112,7 @@ class Row implements Component {
     // Always run Pi's or the extension's renderer: it owns timers, previews and live state.
     try { this.call = this.base?.renderCall?.(args, theme, { ...context, lastComponent: this.call }); }
     catch { this.call = undefined; }
-    this.invalidate();
+    this.version++;
   }
 
   updateResult(result: Result, partial: boolean, theme: Theme, context: Context) {
@@ -110,7 +121,7 @@ class Row implements Component {
       this.body = this.base?.renderResult?.(result, { expanded: context.expanded, isPartial: partial }, theme,
         { ...context, lastComponent: this.body });
     } catch { this.body = undefined; }
-    this.invalidate();
+    this.version++;
   }
 
   private get live() { return !this.done && running.has(this.context.toolCallId); }
@@ -297,7 +308,7 @@ class Row implements Component {
       }
       return this.boxed.lines;
     },
-    invalidate: () => this.invalidate(),
+    invalidate: () => { this.version++; this.body?.invalidate?.(); },
     // An extension's own controls keep working inside the frame; other clicks fold the row, as everywhere.
     handleMouse: event => {
       const left = this.context.outputPad + 2;
@@ -321,7 +332,7 @@ function tools(pi: ExtensionAPI) {
       return {
         render: width => {
           try { if (component && !row.broken) return component.render(width); } catch { row.broken = true; }
-          try { const other = theirs(); if (other) return other.render(width); } catch { /* theirs fails too */ }
+          try { const other = theirs(); if (other) return other.render(width).map(safe); } catch { /* theirs fails too */ }
           return wrapTextWithAnsi(clean(plain()), Math.max(1, width));
         },
         invalidate: () => component?.invalidate(),
@@ -462,8 +473,8 @@ class Reply implements Component {
     const mark = this.first ? theme().bold(theme().fg("mdHeading", "π")) + " " : "  ";
     if (this.drawn?.source === source && this.drawn.mark === mark) return this.drawn.lines;
     const margin = " ".repeat(this.pad);
-    const lines = source.map((line, i) => image(line) ? line
-      : margin + (i ? "  " : mark) + (line.startsWith(margin) ? line.slice(this.pad) : line).replace(foreign, ""));
+    const lines = source.map((line, i) => image(line) ? safe(line)
+      : margin + (i ? "  " : mark) + safe(line.startsWith(margin) ? line.slice(this.pad) : line));
     this.drawn = { source, mark, lines };
     return lines;
   }
@@ -575,7 +586,7 @@ class ModelRow implements Component {
       if (this.shown !== on || this.told === on) return;
       this.told = on;
       const guard = "#{&&:#{==:#{@source-first-profile},1},#{==:#{pane_pid}," + process.pid + "}}";
-      const option = on ? "set-option -p -t " + pane + " @sf-meta 1" : "set-option -pu -t " + pane + " @sf-meta";
+      const option = on ? "set-option -p -t " + pane + " @sf-meta " + process.pid : "set-option -pu -t " + pane + " @sf-meta";
       try { execFileSync("tmux", ["if-shell", "-F", "-t", pane, guard, option], { timeout: 750, stdio: "ignore" }); }
       catch { /* a disconnected server must never interfere with Pi */ }
     };

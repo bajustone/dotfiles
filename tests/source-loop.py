@@ -122,7 +122,7 @@ def exercise(tmp, port):
         wait(pi, 'half a thought')
 
         keys(pi, 'F9')
-        wait(pi, '▎ src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
+        wait(pi, '▎ › src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
              'src/api/charges.ts:9999', 'Code mentioned  /  4 places')
         wait(pi, 'it creates a charge.')
         keys(pi, 'Enter')
