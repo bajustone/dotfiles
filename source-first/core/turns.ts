@@ -453,11 +453,11 @@ class Turns {
     }
     for (const name of older.slice(0, -1)) remove(join(home, name));
   }
-  async checkpoint(source: string, previous: string): Promise<void> {
+  async checkpoint(source: string, previous: string) {
     const checkout = await this.checkout(),
       review = this.reviewHome(checkout.root);
     mkdir(review);
-    await withLockAsync(
+    return withLockAsync(
       join(review, "lock"),
       async () => {
         const current = marked(review, checkout.root);
@@ -500,6 +500,7 @@ class Turns {
           throw error;
         }
         if (current) remove(join(review, previous));
+        return { root: checkout.root, id, at: Date.now() };
       },
       false,
     );
@@ -616,10 +617,19 @@ export async function main(args: string[]): Promise<void> {
     } else if (args.length === 1 && args[0] === "count") await turns.count();
     else if (args.length === 3 && args[0] === "checkpoint") {
       const restore = limitFiles(MAX_REVIEW);
+      let saved;
       try {
-        await turns.checkpoint(args[1], args[2]);
+        saved = await turns.checkpoint(args[1], args[2]);
       } finally {
         restore();
+      }
+      // Only published checkpoints enter history. The transaction is over:
+      // even an unusable history store cannot undo it or report a false failure.
+      if (turns.home) {
+        try {
+          const { record } = await import("./history.ts");
+          record(saved.root, [{ at: saved.at, kind: "review", state: args[1] === "disk" ? "saved" : "pinned", ref: saved.id }]);
+        } catch { /* Optional metadata, not part of the Git checkpoint. */ }
       }
     } else if (args[0] === "changes") await turns.changes(args[1]);
     else throw new Error();

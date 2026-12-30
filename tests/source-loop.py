@@ -348,6 +348,20 @@ def exercise(tmp, port):
         assert (project / 'gate.txt').read_text() == 'written'
         print('PASS: explicit gate rejects new model writes until handback, never replays a blocked call')
 
+        # Installed Pi writes via its own packaged Bun entry point, not an
+        # import of the working tree or a scan of old session content.
+        def history():
+            return json.loads(run(LAUNCHER, '--history', '--here', '--json'))['rows']
+
+        until(lambda: any(r['kind'] == 'tool' and r['state'] == 'returned' for r in history()), 'no tool result in history')
+        rows = history()
+        leads = [r for r in rows if r['kind'] == 'lead']
+        assert any(r['state'] == 'working' for r in leads) and any(r['state'] == 'done' for r in leads), rows
+        assert any(r['kind'] == 'review' and r['state'] == 'pinned' for r in rows), rows
+        assert any(r.get('tool') == 'write' and r['session'] == leads[0]['session'] for r in rows), rows
+        assert all(text not in json.dumps(rows) for text in ['gate.txt', 'check_hold', 'test the gate', 'retry()', 'written'])
+        print('PASS: linked session, tools, lead transitions and checkpoint metadata, no command or message bodies')
+
         # Another editor, a changed pair and a closed one are refused with a reason.
         server = mx('display-message', '-pt', source, '#{@sf-server}')
         said = run('nvim', '--server', server, '--remote-expr', "v:lua.SourceFirstOpen('" + 'a' * 32 + "', 'e30=')")

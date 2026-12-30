@@ -156,6 +156,23 @@ return function(changes, columns, paint)
     end)
   end
 
+  -- Only the outcome at completion is historical. Never send a command,
+  -- filename, test name or line of output to the activity store.
+  local runners = { 'bun', 'npm', 'pnpm', 'yarn', 'deno', 'node',
+    'cargo', 'go', 'make', 'pytest', 'python', 'python3', 'mvn', 'gradle', 'dotnet' }
+  local function record(run)
+    if not vim.env.SOURCE_FIRST_PAIR then return end
+    local name = vim.fs.basename(run.args[1])
+    local sec, us = vim.uv.gettimeofday()
+    local event = {
+      at = sec * 1000 + math.floor(us / 1000), kind = 'check', state = run.outcome,
+      runner = vim.list_contains(runners, name) and name or 'other', count = run.counts.passed, failed = run.counts.failed,
+      freshness = run.phase:lower(), digest = run.before == run.after and run.after or nil,
+    }
+    changes.run({ helper, 'history', 'record' },
+      { timeout = 1500, limit = 0, stdin = vim.json.encode({ event }) }, function() end)
+  end
+
   local function compare(completing)
     local run = last
     run.comparing, run.pending, run.disturbed, run.seen = true, nil, false, nil
@@ -182,6 +199,7 @@ return function(changes, columns, paint)
           draw('matched', when .. ' · ' .. current:sub(1, 12))
         end
         if completing then
+          record(run)
           vim.notify('Check: ' .. run.state .. (run.summary ~= run.state and ', ' .. run.summary or '')
             .. (run.phase == 'matched' and '' or ' · ' .. run.phase) .. ' · Space gt for evidence')
         end
@@ -250,6 +268,8 @@ return function(changes, columns, paint)
         local failed, passed = last.counts.failed, last.counts.passed
         last.summary = failed > 0 and failed .. ' failed' or code == 0 and signal == 0 and passed > 0 and passed .. ' passed' or last.state
         last.group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfNew'
+        last.outcome = code == -1 and 'unavailable' or code == 124 and 'timeout'
+          or signal ~= 0 and 'interrupted' or last.group == 'SfGone' and 'failed' or 'passed'
         compare(true)
       end)
     end)

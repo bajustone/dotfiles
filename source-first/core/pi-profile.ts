@@ -34,12 +34,13 @@ export const SESSIONS = [
   "--no-session",
 ];
 
-// Node loads the adapter. The only Bun code it launches is the versioned
-// snapshot helper, which must still work after a dotfiles update or rollback.
+// Node loads the adapter. Its versioned snapshot and history helpers must
+// keep working after a dotfiles update or rollback.
 const adapter = [
   "profile",
   "context",
   "agents",
+  "activity",
   "places",
   "engine",
   "look",
@@ -57,6 +58,11 @@ const files = [
   "core/turns.ts",
   "core/turns-private.ts",
   "core/lock.ts",
+  "core/activity.ts",
+  "core/history.ts",
+  "core/history-store.ts",
+  "core/projects.ts",
+  "core/system.ts",
 ];
 function destination(file: string) {
   return file.replace(/^pi\//, "");

@@ -581,7 +581,8 @@ if __name__ == '__main__':
         # Real adapter packaging: no source checkout, package.json, node_modules,
         # Python runtime helper, or parent-directory imports are available here.
         adapter = Path(temp) / 'installed adapter'
-        for name in ('run', 'bootstrap.ts', 'bunfig.toml', 'mise.toml', 'core/turns.ts', 'core/lock.ts', 'core/turns-private.ts'):
+        for name in ('run', 'bootstrap.ts', 'bunfig.toml', 'mise.toml', 'core/turns.ts', 'core/lock.ts', 'core/turns-private.ts',
+                     'core/activity.ts', 'core/history.ts', 'core/history-store.ts', 'core/projects.ts', 'core/system.ts'):
             target = adapter / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(SOURCE / name, target)

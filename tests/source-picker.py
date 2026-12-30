@@ -289,6 +289,30 @@ def exercise(tmp):
         assert focus() == here and shape() == before
         print('PASS: keyboard guide opens, scrolls in a small popup, and leaves panes in place')
 
+        # The activity popup needs this pane's checkout for v, not tmux's
+        # process cwd or a path recovered from persisted history.
+        work = tmp / 'billing-api'
+        run('git', 'init', '-q', work)
+        run('git', '-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'init')
+        helper = ROOT / 'source-first/run'
+        digest = subprocess.check_output([helper, 'evidence'], cwd=work, env=env, text=True).strip()
+        check = dict(kind='check', state='passed', at=int(time.time() * 1000), freshness='matched', runner='bun', digest=digest)
+        subprocess.run([helper, 'history', 'record'], cwd=work, env=dict(env, SOURCE_FIRST_PAIR='a' * 32),
+                       check=True, input=json.dumps([check]), text=True)
+        client.seen = b''
+        client.press('\x13', 'y')
+        client.wait('Activity history')
+        client.wait('billing-api')
+        client.seen = b''
+        client.press('v')
+        client.wait('comparison: matched')
+        client.press('q')
+        until(lambda: subprocess.run(['pgrep', '-f', re.escape(str(ROOT / 'source-first/bootstrap.ts')) + ' .* cli --timeline$'],
+                                     stdout=subprocess.DEVNULL).returncode != 0)
+        assert focus() == here and shape() == before
+        assert 'draft stays here' in mx('capture-pane', '-pt', destination)
+        print('PASS: Ctrl-S y shows history, compares from the invoking checkout and preserves all panes and drafts')
+
         open_modal('s', 'Ghostty  /  tmux sessions')
         client.wait('1 task')
         client.wait('working')

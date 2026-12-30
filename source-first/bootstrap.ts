@@ -4,7 +4,7 @@ try {
   if (Bun.version !== pin) throw new Error(`source-first: expected Bun ${pin}, found ${Bun.version}`);
   process.chdir(cwd);
   process.env.PWD = cwd;
-  if (!["cli", "context", "turns", "evidence"].includes(command)) throw new Error("source-first: invalid helper");
+  if (!["cli", "context", "turns", "evidence", "history"].includes(command)) throw new Error("source-first: invalid helper");
   const helper = await import(`./core/${command}.ts`);
   await helper.main(args);
 } catch (error) {

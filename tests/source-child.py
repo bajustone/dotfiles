@@ -155,6 +155,11 @@ def exercise(tmp, port):
     def records():
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
+    def history():
+        raw = subprocess.check_output([LAUNCHER, '--history', '--json'], cwd=project, env=env, text=True)
+        assert not any(w in raw for w in ('BACKGROUND_TASK', 'FOREGROUND_TASK', str(tmp), 'Map login flow'))
+        return json.loads(raw)['rows']
+
     def until(check, what, timeout=20):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -222,7 +227,9 @@ def exercise(tmp, port):
         assert len({e['key'] for e in entries.values()}) == 2 and fleet['omitted'] == 0, fleet
         assert not any(w in json.dumps(fleet) for w in ('BACKGROUND_TASK', 'FOREGROUND_TASK', str(tmp))), fleet
         assert {m for m, _ in requests} == {'fixture-lead', 'fixture-back', 'fixture-fore'}, requests
-        print('PASS: live background and foreground children in data.fleet, no task text or paths')
+        until(lambda: len({r['ref'] for r in history() if r['kind'] == 'child' and r['state'] == 'active'
+                           and r['session'] == lead}) >= 2, 'two observed active child identities')
+        print('PASS: live background and foreground children in data.fleet, metadata only in history')
 
         # Match whole panel rows: pi-subagents' own widget also prints the label.
         keys('-l', 'unsent draft')
@@ -309,7 +316,9 @@ def exercise(tmp, port):
         wait('complete')
         keys('Escape')
         until(lambda: 'Agents  /' not in screen(), 'F7 closed by Escape')
-        print('PASS: children leave the fleet as they finish; remaining key is stable; F7 lists the finished run')
+        until(lambda: any(r['kind'] == 'child' and r['state'] == 'complete' and r['session'] == lead
+                          for r in history()), 'observed completion on the original session')
+        print('PASS: children leave the fleet as they finish; F7 and history include the observed outcome')
 
         time.sleep(1)
         confirm('/new')

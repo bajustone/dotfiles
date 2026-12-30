@@ -36,10 +36,10 @@ export default function(pi) {
   pi.on("before_agent_start", () => log({ submitted: "agent" }));
   pi.events.on(rpc + "request", r => {
     log({ version: r.version, method: r.method, id: typeof r.requestId, params: r.params });
-    const { session, entries } = JSON.parse(read());
+    const { session, entries, runs } = JSON.parse(read());
     const data = {
       ping: { version: 1, session: { sessionId: session || id }, capabilities: { fleetStatus: { version: 1 } } },
-      status: { fleet: { version: 1, totalActive: entries.length, omitted: 0, entries } },
+      status: { fleet: { version: 1, totalActive: entries.length, omitted: 0, entries }, asyncSnapshot: { version: 1, runs } },
     }[r.method];
     pi.events.emit(rpc + "reply:" + r.requestId, { version: 1, requestId: r.requestId, success: !!data, data });
   });
@@ -87,9 +87,14 @@ def exercise(tmp, port):
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
     sock = tmp / 'state/source-first/tmux.sock'
 
-    def control(*entries, session=None, event="subagent:jobs-changed"):
+    def history():
+        out = subprocess.check_output([launcher, '--history', '--json'], cwd=project, env=env, text=True)
+        return json.loads(out)['rows']
+
+    def control(*entries, session=None, event="subagent:jobs-changed", recent=()):
         # Replace atomically: the fixture polls this file.
-        (tmp / 'control.next').write_text(json.dumps(dict(session=session, entries=entries, event=event)))
+        runs = list(recent)
+        (tmp / 'control.next').write_text(json.dumps(dict(session=session, entries=entries, event=event, runs=runs)))
         (tmp / 'control.next').replace(tmp / 'control.json')
 
     def mx(*args):
@@ -148,7 +153,8 @@ def exercise(tmp, port):
         until(lambda: option('owner') == option('context'), 'Stale state owner after reload')
 
     client = None
-    control(SCOUT, WORKER)
+    # Already finished when the adapter opened. Do not log as a new completion.
+    control(SCOUT, WORKER, recent=[dict(id='old-run', state='complete', agent='secret-name')])
     try:
         for arg in (['--setup-pi'], ['--detach', project]):
             subprocess.run([launcher, *arg], env=env, check=True)
@@ -257,6 +263,28 @@ def exercise(tmp, port):
         print('PASS: live drawer follows identity across reorder, completion, unknown, recovery; q stops polling')
         print('PASS: confirmed lead-only hold and handback preserve children, focus and draft; no submissions')
 
+        rows = history()
+        assert [r['state'] for r in rows if r['kind'] == 'tools'] == ['released', 'held'], rows
+        assert any(r['kind'] == 'fleet' and r['state'] == 'unknown' and 'count' not in r for r in rows), rows
+        assert any(r['kind'] == 'fleet' and r.get('count') == 0 for r in rows), rows
+        children_seen = [r for r in rows if r['kind'] == 'child']
+        assert len({r['ref'] for r in children_seen}) == 3 and all(r['state'] == 'active' for r in children_seen)
+        recent = [dict(id='finished-run', state='failed', agent='private-name', progressText='raw tool output')]
+        control(SCOUT, WORKER, recent=recent)
+        until(lambda: any(r['kind'] == 'child' and r['state'] == 'failed' for r in history()), 'no terminal event')
+        control(WORKER, SCOUT, recent=recent)
+        keys('F7')
+        wait('private-name')
+        control(SCOUT, WORKER, recent=recent)
+        wait('▍  › scout-kid')
+        rows = history()
+        assert len([r for r in rows if r['kind'] == 'child' and r['state'] == 'failed']) == 1, rows
+        assert all(s not in json.dumps(rows) for s in ('scout-kid', 'fixture:', 'raw tool output', 'finished-run',
+                                                      'private-name', 'unsent draft', 'Patch the fixture'))
+        assert focused() == source and 'unsent draft kept' in screen(pane)
+        print('PASS: only observed outcomes, no refresh duplicates, no child names, goals, output or draft in history')
+        keys('Escape')
+        control(SCOUT, WORKER)
         keys('F7')
         wait('▍  › scout-kid')
         keys('j')

@@ -50,6 +50,8 @@ Open an independent Neovim and Pi workspace for a checkout.
   --pick-session     Switch to an existing project session
   --fleet            List existing tasks and Pi state without changing anything
   --pick-agent       Switch to an existing task
+  --timeline         Browse activity history, not live status
+  --history          List recent activity; --history --help for filters and privacy
   --keys             Show the keyboard guide
   --doctor           Check the toolchain without starting a workspace
   --default MODE     Set on, off or status for Ghostty, nvim, pi and jt
@@ -237,6 +239,8 @@ export async function main(args: string[]) {
     if (!pi.installed()) fail("Pi prompt missing or outdated");
     return console.log("pi-vim@" + pi.VERSION);
   }
+  if (args[0] === "--history" || args[0] === "--timeline")
+    return (await import("./history-cli.ts")).main(args);
   const opts = parse(args);
   if (opts.help) return console.log(help);
   if (opts["setup-pi"]) return pi.install();
