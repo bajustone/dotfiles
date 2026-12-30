@@ -1,0 +1,21 @@
+#!/bin/sh
+# Never evaluate project tool settings or install packages on the launch path.
+set -eu
+unset CDPATH BUN_OPTIONS BUN_BE_BUN
+cd -P .
+caller=$PWD
+cd -P "${0%/*}"
+while IFS=' "' read -r key eq version rest; do
+    if [ "$key" = bun ]; then pin=$version; break; fi
+done < mise.toml
+: "${pin:?source-first: missing Bun pin}"
+data=${MISE_DATA_DIR:-"${XDG_DATA_HOME:-"$HOME/.local/share"}/mise"}
+if [ ! -x "$data/installs/bun/$pin/bin/bun" ] && [ -z "${MISE_DATA_DIR:-}" ]; then
+    data=$HOME/.local/share/mise
+fi
+bun=$data/installs/bun/$pin/bin/bun
+if [ ! -x "$bun" ]; then
+    printf 'source-first: missing mise Bun %s; run mise install bun@%s\n' "$pin" "$pin" >&2
+    exit 1
+fi
+exec "$bun" --no-install --no-env-file --config="$PWD/bunfig.toml" "$PWD/bootstrap.ts" "$pin" "$caller" "$@"
