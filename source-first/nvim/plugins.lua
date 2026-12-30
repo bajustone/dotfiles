@@ -45,7 +45,8 @@ return {
       { '<leader>w', group = 'Write and splits' }, { 'gr', group = 'Language server' },
     },
   } },
-  { 'j-hui/fidget.nvim', opts = {} },
+  -- Above the row of hints, not over it.
+  { 'j-hui/fidget.nvim', opts = { notification = { window = { y_padding = 1 } } } },
   { 'folke/snacks.nvim', priority = 900, opts = { dashboard = {
     enabled = false, -- opened by explorer.start(), never on its own
     width = 48,
@@ -235,7 +236,8 @@ return {
   }, keys = { cmd('<leader>gb', 'GitBlameToggle', 'Toggle line blame') } },
 
   -- Documents and data
-  { 'MeanderingProgrammer/render-markdown.nvim', ft = 'markdown', opts = {} },
+  -- Its icons are in the text already; the gutter is for Git and diagnostics.
+  { 'MeanderingProgrammer/render-markdown.nvim', ft = 'markdown', opts = { sign = { enabled = false } } },
   { 'iamcco/markdown-preview.nvim', ft = 'markdown',
     cmd = { 'MarkdownPreviewToggle', 'MarkdownPreview', 'MarkdownPreviewStop' }, keys = {
       cmd('<leader>mp', 'MarkdownPreview', 'Preview', { ft = 'markdown' }),

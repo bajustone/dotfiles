@@ -7,9 +7,13 @@ export type Color = Parameters<Theme["fg"]>[0];
 // Surfaces of source-first-mocha.json. Pi's theme has no background token for most of them.
 const surfaces = {
   base: "30;30;46", mantle: "24;24;37", panel: "39;39;59", surface: "49;50;68", selection: "57;48;78",
+  head: "41;37;60", // a pane title where the keys go, as in Neovim
 };
 // The theme's quiet boundary color.
 export const DIVIDER: Color = "scrollbarTrack";
+// Lines on the outer edge of a box's own cells, so its surface reaches them. Ghostty draws
+// these itself, whatever the font.
+export const EDGES = { top: ["🭽", "▔", "🭾"], side: ["▏", "▕"], bottom: ["🭼", "▁", "🭿"] } as const;
 
 // External text may not move the cursor, color the frame or reorder what is shown.
 const CONTROLS = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g;
@@ -119,17 +123,17 @@ export class Popup {
     const pad = inner >= 50 ? "  " : " ";
     const wide = Math.max(1, inner - 2 * pad.length);
     const tall = room >= 24;
-    const edge = (left: string, line: string, right: string) => fill("mantle", fg("accent", left), 1) + line + fill("mantle", fg("accent", right), 1);
     const out: string[] = [];
     this.hits = [];
-    const put = (line = "", surface: keyof typeof surfaces = "mantle", index?: number) => {
+    const put = (line = "", surface: keyof typeof surfaces = "mantle", index?: number, bar: string = EDGES.side[0]) => {
       this.hits[out.length] = index;
-      out.push(edge("│", fill(surface, line, inner), "│"));
+      out.push(fill(surface, fg("accent", bar), 1) + fill(surface, line, inner) + fill(surface, fg("accent", EDGES.side[1]), 1));
     };
-    const rule = () => put(fg(DIVIDER, "─".repeat(inner)));
+    const cap = ([left, line, right]: readonly string[], surface: keyof typeof surfaces) =>
+      out.push(fill(surface, fg("accent", left + line.repeat(inner) + right), width));
+    const rule = () => put(pad + fg(DIVIDER, "─".repeat(wide)));
 
-    out.push(edge("┌", fill("mantle", fg("accent", "─".repeat(inner)), inner), "┐"));
-    if (tall) put("", "panel");
+    cap(EDGES.top, "panel");
     const leave = view.leave ?? "Esc close";
     const about = view.brief && visibleWidth(view.title + view.about + leave) + 6 > wide ? view.brief : view.about;
     put(pad + sides(theme.bold(fg("accent", clean(view.title) + "  /  " + clean(about))), fg("muted", leave), wide), "panel");
@@ -141,7 +145,7 @@ export class Popup {
       rule();
     }
     // Borders, title, search line and footer; the rest is for the body.
-    let space = Math.max(1, room - (tall ? 7 : 5) - (view.query ? 2 : 0));
+    let space = Math.max(1, room - (tall ? 6 : 5) - (view.query ? 2 : 0));
     let airy = space >= 12;
     const together = (view.head ?? []).join("   ");
     const head = (visibleWidth(together) <= wide ? [together] : view.head!).filter(Boolean)
@@ -164,7 +168,7 @@ export class Popup {
       shown.forEach((row, i) => {
         const index = this.first + i;
         const chosen = index === at;
-        const line = (text: string, mark = "  ") => put((chosen ? fg("accent", "▎") : " ") + pad.slice(1) + (arrow ? mark : "") + text, chosen ? "selection" : "mantle", index);
+        const line = (text: string, mark = "  ") => put(pad + (arrow ? mark : "") + text, chosen ? "selection" : "mantle", index, chosen ? "▎" : undefined);
         const status = row.status ? fg(row.color ?? "muted", clean(row.status)) : "";
         line(sides(fg("text", clean(row.title)), status, wide - arrow), chosen ? fg("accent", "› ") : "  ");
         if (unit > 1) line(fg("muted", truncateToWidth(clean(row.detail ?? ""), wide - arrow, "…")));
@@ -203,7 +207,7 @@ export class Popup {
     const joined = () => keys.join(fg("muted", " · "));
     while (keys.length > 1 && visibleWidth(view.hint + joined()) >= wide) keys.shift();
     put(pad + sides(view.hint, joined(), wide));
-    out.push(edge("└", fill("mantle", fg("accent", "─".repeat(inner)), inner), "┘"));
+    cap(EDGES.bottom, "mantle");
     return out;
   }
 }

@@ -152,26 +152,21 @@ export default function(pi) {
         source, pane = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()
         wait('Preview ⇧↵')
         state('idle')
-        def heading():
-            return mx('display-message', '-pt', pane, '#{T:pane-border-format}')
-
-        def headed(text):
-            end = time.monotonic() + 4
-            while text not in heading():
-                assert time.monotonic() < end, heading()
-                time.sleep(.06)
-        # The pane's title names the lead. Its model has a row of its own while that fits.
-        headed('π pi:main')
+        # The first row names the lead, level with the file header beside it. Its model comes next.
         wait('fixture-a ▾   low ▾')
-        assert 'fixture-a' not in heading(), heading()
-        # The badge leads its own row, the empty box says what it is for, and the
-        # bottom row names the recipient instead of tokens and cost.
         rows = screen().split('\n')
+        assert rows[0].split() == 'π pi:main Ctrl-S m zoom'.split() and 'fixture-a ▾   low ▾' in rows[1], screen()
+        # The badge leads its own row, the empty box says what it is for, and the
+        # bottom bar names the recipient instead of tokens and cost.
         badge, _ = shown('INSERT')
         assert rows[badge].split() == 'INSERT Esc normal · Enter newline'.split(), screen()
-        assert '│ Ask Pi…   / commands   @ paths' in rows[badge + 2] and rows[badge + 1].lstrip()[0] == '┌', screen()
-        assert rows[badge + 5].lstrip()[0] == '└' and 'Preview ⇧↵' in rows[badge + 6], screen()
-        assert rows[-1].split() == 'To pi:main loopback · /session'.split(), screen()
+        assert rows[badge + 1].strip().replace('▔', '') == '🭽🭾' and rows[badge + 5].strip().replace('▁', '') == '🭼🭿', screen()
+        assert '▏Ask Pi…   / commands   @ paths' in rows[badge + 2] and 'Preview ⇧↵' in rows[badge + 6], screen()
+        assert len({rows[badge + n].index(edge) for n, edge in enumerate('🭽▏▏▏🭼', 1)} | {rows[badge].index('INSERT') - 1}) == 1, screen()
+        # Neovim's message row is below its status line. Pi leaves one too, so the two bars are level.
+        bar, _ = shown('To pi:main')
+        assert rows[bar].split() == 'To pi:main loopback · /session'.split() and bar == int(mx('display-message', '-pt', pane, '#{pane_height}')) - 2, screen()
+        assert ' NORMAL ' in mx('capture-pane', '-pt', source).split('\n')[bar], mx('capture-pane', '-pt', source)
         assert 'Tools · 0 calls' in rows[badge - 2] and 'Ctrl-O expand' in rows[badge - 2], screen()
         keys('C-o')
         wait('Ctrl-O collapse')
@@ -230,26 +225,26 @@ export default function(pi) {
         keys('C-c')
         draft('/')
         wait('Pi  /  commands')
-        wait('▎ › /settings')
+        wait('▎  › /settings')
         keys('Down')
-        wait('▎ › /model')
+        wait('▎  › /model')
         assert screen().count('↵ choose') == 1 and '→ model' not in screen(), screen()
         draft('relo')
-        wait('▎ › /reload')
+        wait('▎  › /reload')
         wait('› /relo')
         wait('Reload keybindings')
         # Enter completes the name. Only a confirmed preview runs it.
         keys('Enter')
         gone('Pi  /  commands')
-        wait('│ /reload ')
+        wait('▏/reload ')
         assert 'Reloaded' not in screen() and 'Ctrl-Y send' not in screen()
         keys('C-u')
         draft('see @samp')
         wait('Pi  /  paths')
-        wait('▎ › sample.txt')
+        wait('▎  › sample.txt')
         keys('Enter')
         gone('Pi  /  paths')
-        wait('│ see sample.txt ')
+        wait('▏see sample.txt ')
         keys('C-u')
         draft('/relo')
         wait('Reload keybindings')
@@ -344,6 +339,7 @@ export default function(pi) {
         keys('C-y')
         wait('LOOPBACK_WORKING')
         state('working')
+        assert screen().split('\n')[0].split()[:3] == ['π', 'pi:main', 'working'], screen()
         wait('To pi:main  working · F8 stop')
         keys('F7')
         wait('working · F7 close, then F8 stop')
@@ -366,6 +362,7 @@ export default function(pi) {
         keys('C-M-w')
         wait('Test question')
         state('waiting')
+        assert screen().split('\n')[0].split()[:4] == ['π', 'pi:main', 'needs', 'you'], screen()
         nvim('Space', 'p', 'b')
         wait('Close the Pi pop-up or preview', target=source)
         keys('Escape')
@@ -437,8 +434,10 @@ export default function(pi) {
         mx('resize-window', '-t', pane, '-x', '100', '-y', '16')
         mx('resize-pane', '-t', source, '-x', '59')
         wait('Esc normal · ⇧↵ preview')
-        assert mx('display-message', '-pt', pane, '#{pane_width}x#{pane_height}') == '40x15', mx('list-panes', '-t', pane, '-F', '#{pane_width}x#{pane_height}')
+        assert mx('display-message', '-pt', pane, '#{pane_width}x#{pane_height}') == '40x16', mx('list-panes', '-t', pane, '-F', '#{pane_width}x#{pane_height}')
         assert 'To pi:main' in screen() and '[paste #1' in screen(), screen()
+        # One row for the title and the model; the effort gives way first.
+        assert screen().split('\n')[0].split()[:5] == 'π pi:main done fixture-a ·'.split() and '▾' not in screen(), screen()
         keys('S-Enter')
         wait('Send → pi:main')
         wait('/60 j/k')
@@ -457,7 +456,7 @@ export default function(pi) {
         mx('resize-window', '-t', pane, '-x', '150', '-y', '50')
         wait('Tools · 1 call')
         assert len(requests) == 3, requests
-        print('PASS: long preview scrolls, 40x15 pane keeps recipient and keys')
+        print('PASS: long preview scrolls, 40x16 pane keeps recipient and keys')
 
         # A pre-existing prompt editor must not silently restore Enter-to-send.
         (agent / 'extensions/other.ts').write_text("""
@@ -488,7 +487,7 @@ export default function(pi) {
         main, pane = pane, mx('list-panes', '-a', '-f', '#{&&:#{==:#{@sf-role},PI},#{m:inline-*,#{session_name}}}', '-F', '#{pane_id}')
         wait('Ask Pi…')
         draft('/relo')
-        wait('▎ › /reload')
+        wait('▎  › /reload')
         keys('Enter')
         gone('Pi  /  commands')
         keys('S-Enter')
@@ -496,7 +495,7 @@ export default function(pi) {
         wait('Preview  /  inline / pi:main')
         keys('Escape')
         gone('Ctrl-Y send')
-        wait('│ /reload ')
+        wait('▏/reload ')
         assert len(requests) == 3 and mx('display-message', '-pt', pane, '#{alternate_on}') == '0'
         pane = main
         print('PASS: pop-ups in Pi\'s regular screen mode')

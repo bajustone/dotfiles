@@ -12,8 +12,8 @@ import unicodedata
 RESET = '\x1b[0m'
 COLORS = ('fg:#cdd6f4,bg:#181825,fg+:#cdd6f4,bg+:#39304e,'
           'hl:#89b4fa,hl+:#89b4fa,prompt:#cba6f7,pointer:#cba6f7,'
-          'gutter:#181825,header:#cba6f7,header-bg:#242438,footer:#bac2de,'
-          'border:#45475a,input-border:#45475a,footer-border:#45475a,'
+          'gutter:#181825,header:#cba6f7,header-bg:#27273b,header-border:#27273b,footer:#bac2de,'
+          'border:#cba6f7,input-border:#45475a,footer-border:#45475a,'
           'query:#cdd6f4,ghost:#bac2de')
 
 
@@ -53,6 +53,11 @@ def columns():
             return os.get_terminal_size(tty.fileno()).columns
     except OSError:
         return 96
+
+
+def room():
+    # What fits between the frame, its padding, fzf's pointer and an equal margin.
+    return max(12, columns() - 9)
 
 
 def sides(left, right, cells):
@@ -150,20 +155,20 @@ def search(options, rows, env, *, close=False, at=0):
 
 def modal(title, hint, action, ghost, env, escape='Esc close'):
     """The one popup design: title strip, search line, two-line rows and a footer."""
-    # Leave room for fzf's pointer and gutter inside the tmux popup border.
-    cells = max(12, columns() - 5)
+    cells = room()
     close = fit(escape, cells // 2)
     header = sides('Ghostty  /  ' + title, close, cells).removesuffix(close)
-    header = f'\n\x1b[1;38;2;203;166;247m{header}\x1b[0;38;2;186;194;222m{close}{RESET}\n'
+    header = f'\x1b[1;38;2;203;166;247m{header}\x1b[22;38;2;186;194;222m{close}'
     # Ignore global defaults, including executable bindings, auto-accept and a
     # user's own preview. Never interpolate labels into a shell command.
     clean = {key: value for key, value in env.items()
              if key not in ('FZF_DEFAULT_OPTS', 'FZF_DEFAULT_OPTS_FILE')}
     options = [
         '--reverse',
-        '--style=minimal', '--border=none', '--highlight-line', '--gap=1', '--gap-line=',
+        # The frame of Pi's own pop-ups: thin lines on the outer edge, and a raised title.
+        '--style=minimal', '--border=thinblock', '--highlight-line', '--gap=1', '--gap-line=',
         '--no-scrollbar', '--no-hscroll', '--no-multi', '--info=hidden',
-        '--header-first', '--header=' + header, '--header-border=none',
+        '--header-first', '--header=' + header, '--header-border=thinblock',
         '--prompt=› ', '--ghost=' + ghost, '--input-border=bottom',
         '--footer=' + sides(hint, action, cells), '--footer-border=top', '--pointer=▎',
         '--color=' + COLORS,
@@ -189,9 +194,9 @@ def ask(title, note, hint, ghost, env):
 
 def confirm(title, name, place, lines, env):
     """Ask in the same popup. Only y agrees; Enter does nothing, in case it was meant for the list."""
-    cells = max(12, columns() - 5)
+    cells = room()
     options, clean = modal(title, 'y close it', 'Esc keep it', '', env, 'Esc back')
-    note = [f'\x1b[1m{fit(name, cells)}{RESET}\n\x1b[38;2;186;194;222m{fit(place, cells)}{RESET}', ' ']
+    note = [' ', f'\x1b[1m{fit(name, cells)}{RESET}\n\x1b[38;2;186;194;222m{fit(place, cells)}{RESET}', ' ']
     note += [f'\x1b[38;2;{rgb(color)}m{fit(line, cells)}{RESET}' for color, line in lines]
     answer = subprocess.run(['fzf', '--no-input', '--read0', '--ansi', *options, '--gap=0', '--pointer= ',
                              '--color=bg+:#181825', '--bind=y:accept,enter:ignore,double-click:ignore'],
@@ -203,7 +208,7 @@ def choose(roots, agents, env, *, sessions=False, at=0):
     """Return the chosen checkout and whether to close its session instead of opening it."""
     if not shutil.which('fzf'):
         sys.exit('source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree')
-    cells = max(12, columns() - 5)
+    cells = room()
     hint = 'Ctrl-S s · restores source, draft and recipient' if sessions else 'Ctrl-E · open or resume a project'
     if cells < (84 if sessions else 76):
         hint = 'Ctrl-S s · resume project' if sessions else 'Ctrl-E · open project'

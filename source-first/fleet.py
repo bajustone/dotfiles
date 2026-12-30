@@ -137,7 +137,7 @@ def pick(found, env):
         sys.exit('source-first: no live tasks; open a project first')
     # Whoever is waiting for you comes first; otherwise keep the server's order.
     found = sorted(found, key=lambda agent: agent.state not in ('waiting', 'error'))
-    cells = max(12, picker.columns() - 5)
+    cells = picker.room()
     lines = []
     for agent in found:
         status, color = picker.activity([agent])

@@ -9,6 +9,7 @@ import {
   type Component, Container, isViewportTUI, Markdown, ScrollView, sliceByColumn, Spacer, stripTerminalSequences,
   type TUI, type TuiMouseEvent, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { type Color, fill, route, sides } from "./modal.ts";
 
 type Data = Record<string, unknown>;
 type Draw = NonNullable<ToolRenderers["renderCall"]>;
@@ -537,18 +538,32 @@ function messages() {
     original(cut.has(self) ? { ...event, y: event.y + 1, height: event.height + 1 } : event));
 }
 
-/** Model, effort and context use, on two rows of Pi's own layout above the transcript, so nothing is covered. */
-class ModelRow implements Component {
+// The same words and colours as the task's tab.
+const moods: Record<string, [Color, string]> = {
+  working: ["syntaxType", "working"], waiting: ["warning", "needs you"], error: ["error", "error"],
+  done: ["toolTitle", "done"], stopped: ["muted", "stopped"],
+};
+
+/** Who this pane is, then its model, effort and context use, on fixed rows of Pi's own layout above the
+    transcript, so nothing is covered. The first row lines up with the file header in the Neovim beside it. */
+class Head {
   model = "";
   effort = "";
   used?: number | null;
   pad = 1;
+  /** Whether the keys go to this pane. */
+  focused = true;
+  /** Pi's regular screen has no fixed rows. */
+  shown = false;
   private tui?: TUI;
   private root?: VStack;
-  private shown?: boolean;
-  private told?: boolean;
+  private roomy = true;
+  private told = false;
+
+  constructor(private ctx: ExtensionContext, private mood: () => string) {}
 
   update(pi: ExtensionAPI, ctx: ExtensionContext) {
+    this.ctx = ctx;
     this.model = ctx.model ? clean(ctx.model.id).trim() : "";
     this.effort = ctx.model?.reasoning ? pi.getThinkingLevel() : "";
     this.used = ctx.getContextUsage()?.percent;
@@ -557,65 +572,110 @@ class ModelRow implements Component {
 
   // An overlay would hide the first lines, stop text selection from scrolling and block switching the screen mode.
   mount(tui: TUI) {
-    this.tui = tui;
-    if (!isViewportTUI(tui)) return this.show(false);
-    const root = (tui as unknown as { layoutRoot?: unknown }).layoutRoot;
-    if (this.root && this.root === root) return;
+    if (this.tui !== tui) {
+      this.unlisten();
+      this.tui = tui;
+      this.listen(tui);
+    }
+    const root = isViewportTUI(tui) ? (tui as unknown as { layoutRoot?: unknown }).layoutRoot : undefined;
+    this.shown = !!root && root === this.root;
+    if (this.shown) return;
     const parts = root instanceof VStack && (root as unknown as { entries?: { component: Component }[] }).entries;
-    if (!parts || parts.length !== 2 || !(parts[0].component instanceof ScrollView)) return this.show(false);
+    if (!parts || parts.length !== 2 || !(parts[0].component instanceof ScrollView)) return;
     const rest = [...parts];
     this.root = root as VStack;
     this.root.clear();
-    this.root.addChild(this, { basis: 2, grow: 0, shrink: 0, visible: ({ height }) => { this.show(height >= 20); return height >= 20; } });
+    this.root.addChild(this.title, { basis: 1, grow: 0, shrink: 0, visible: ({ height }) => height >= 8 });
+    this.root.addChild(this.engine, { basis: 2, grow: 0, shrink: 0, visible: ({ height }) => this.roomy = height >= 20 });
     for (const { component, ...options } of rest) this.root.addChild(component, options);
+    this.shown = true;
     tui.requestRender();
   }
 
   close() {
-    this.root?.removeChild(this);
+    this.unlisten();
+    this.root?.removeChild(this.title);
+    this.root?.removeChild(this.engine);
     this.root = this.tui = undefined;
-    this.show(false, true);
+    this.shown = false;
   }
 
-  /** Tell the pane border, which repeats these facts only while this row is away. */
-  private show(on: boolean, now = false) {
-    const { TMUX, TMUX_PANE: pane } = process.env;
-    if ((this.shown === on && !now) || !TMUX || !pane || !/^%\d+$/.test(pane)) return;
-    this.shown = on;
-    const publish = () => {
-      if (this.shown !== on || this.told === on) return;
-      this.told = on;
-      const guard = "#{&&:#{==:#{@source-first-profile},1},#{==:#{pane_pid}," + process.pid + "}}";
-      const option = on ? "set-option -p -t " + pane + " @sf-meta " + process.pid : "set-option -pu -t " + pane + " @sf-meta";
-      try { execFileSync("tmux", ["if-shell", "-F", "-t", pane, guard, option], { timeout: 750, stdio: "ignore" }); }
-      catch { /* a disconnected server must never interfere with Pi */ }
+  /** Pi's screen swallows the terminal's focus reports, so read them on their way in. */
+  private listen(tui: TUI) {
+    const screen = tui as unknown as { handleViewportInput?: (data: string) => unknown };
+    const handle = screen.handleViewportInput;
+    if (typeof handle !== "function") return;
+    screen.handleViewportInput = data => {
+      if (data === "\x1b[I" || data === "\x1b[O") {
+        this.told = true;
+        this.focused = data === "\x1b[I";
+        tui.requestRender();
+      }
+      return handle.call(tui, data);
     };
-    if (now) publish(); else setImmediate(publish);
+    // Nothing is reported until the focus changes, and a pane can start without it.
+    const { TMUX, TMUX_PANE: pane } = process.env;
+    if (this.told || !TMUX || !pane) return;
+    try {
+      this.focused = execFileSync("tmux", ["display-message", "-p", "-t", pane, "#{pane_active}"],
+        { encoding: "utf8", timeout: 750, stdio: ["ignore", "pipe", "ignore"] }).trim() !== "0";
+    } catch { /* no answer: assume it has them */ }
+  }
+  private unlisten() {
+    if (this.tui) delete (this.tui as unknown as { handleViewportInput?: unknown }).handleViewportInput;
   }
 
-  invalidate() {}
-  render(width: number) {
-    const t = theme();
-    const inner = Math.max(1, width - this.pad * 2);
+  private usage(prefix = "") {
     const { used } = this;
-    const right = used === undefined ? "" : used === null ? "? ctx" : Math.round(used) + "% ctx";
-    const room = inner - (right ? right.length + 2 : 0);
-    const effort = this.effort && visibleWidth(this.model) + 2 + 3 + this.effort.length + 2 <= room ? this.effort + " ▾" : "";
-    const left = (this.model ? t.fg("border", truncateToWidth(this.model, Math.max(1, room - 2), "…") + " ▾") : t.fg("warning", "no model"))
-      + (effort && "   " + t.fg("syntaxType", effort));
+    if (used === undefined) return "";
     const colour = used && used > 95 ? "error" : used && used > 80 ? "warning" : "muted";
-    const gap = " ".repeat(Math.max(1, inner - visibleWidth(left) - right.length));
-    return [" ".repeat(this.pad) + truncateToWidth(left + gap + t.fg(colour, right), inner, ""), t.fg("scrollbarTrack", "─".repeat(width))];
+    return theme().fg("muted", prefix) + theme().fg(colour, (used === null ? "?" : Math.round(used) + "%") + (prefix ? "" : " ctx"));
   }
+
+  /** The same facts for one short row. */
+  brief(room: number) {
+    const t = theme();
+    const model = this.model ? t.fg("border", this.model) : t.fg("warning", "no model");
+    const effort = this.effort ? t.fg("muted", " · ") + t.fg("syntaxType", this.effort) : "";
+    return [model + effort + this.usage(" · "), model + this.usage(" · "), this.usage()].find(text => visibleWidth(text) <= room) ?? "";
+  }
+
+  private readonly title: Component = {
+    invalidate() {},
+    render: width => {
+      const t = theme();
+      const [colour, word] = moods[this.mood()] ?? [];
+      const left = (this.focused ? t.fg("accent", "▎") : " ") + t.fg("accent", t.bold("π " + route(this.ctx).lead)) + (colour ? "  " + t.fg(colour, word) : "");
+      const room = width - visibleWidth(left) - 3;
+      const keys = process.env.TMUX?.includes("/source-first/tmux.sock,") ? "Ctrl-S m zoom" : "";
+      const right = this.roomy ? keys.length <= room ? t.fg("muted", keys) : "" : this.brief(room);
+      return [fill(this.focused ? "head" : "mantle", sides(left, right + " ", width), width)];
+    },
+  };
+
+  private readonly engine: Component = {
+    invalidate() {},
+    render: width => {
+      const t = theme();
+      const inner = Math.max(1, width - this.pad * 2);
+      const right = this.usage();
+      const room = inner - (right ? visibleWidth(right) + 2 : 0);
+      const effort = this.effort && visibleWidth(this.model) + 2 + 3 + this.effort.length + 2 <= room ? this.effort + " ▾" : "";
+      const left = (this.model ? t.fg("border", truncateToWidth(this.model, Math.max(1, room - 2), "…") + " ▾") : t.fg("warning", "no model"))
+        + (effort && "   " + t.fg("syntaxType", effort));
+      const gap = " ".repeat(Math.max(1, inner - visibleWidth(left) - visibleWidth(right)));
+      return [" ".repeat(this.pad) + truncateToWidth(left + gap + right, inner, ""), t.fg("scrollbarTrack", "─".repeat(width))];
+    },
+  };
 }
 
 /** In place of Pi's logo and key list: a hint while there is no conversation, then nothing. */
 class Opening implements Component {
-  constructor(private tui: TUI, private row: ModelRow, private empty: () => boolean) {}
+  constructor(private tui: TUI, private head: Head, private empty: () => boolean) {}
   invalidate() {}
   /** Again on every frame: Pi swaps its screen when the user changes the screen mode. */
   settle() {
-    try { this.row.mount(this.tui); } catch { /* another layout: the pane border keeps the model */ }
+    try { this.head.mount(this.tui); } catch { /* another layout: the bottom row keeps the model */ }
   }
   render(width: number) {
     this.settle();
@@ -627,7 +687,7 @@ class Opening implements Component {
     if (spacer instanceof Spacer) spacer.setLines(0); // one blank row under the divider is enough
     if (!this.empty()) return spacer ? [] : [""];
     const t = theme();
-    const { pad } = this.row;
+    const { pad } = this.head;
     const key = (id: "app.tools.expand" | "app.thinking.toggle", what: string) => {
       const [first] = keyText(id).split("/");
       return first && first.replace(/\b[a-z]/g, c => c.toUpperCase()).replaceAll("+", "-") + " " + what;
@@ -639,39 +699,54 @@ class Opening implements Component {
   }
 }
 
-export function look(pi: ExtensionAPI) {
+/** Pi prints ### in front of smaller headings. Colour and weight say it already. Code keeps every character. */
+function headings(markdown: string) {
+  if (!/^ {0,3}#{3}/m.test(markdown)) return markdown;
+  let fence: { mark: string; indent: number } | undefined;
+  return markdown.split("\n").map(line => {
+    const [, indent, mark, rest] = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (!mark) return fence ? line : line.replace(/^( {0,3})#{3,6}(?=\s|$)/, "$1##");
+    if (!fence) fence = { mark, indent: indent.length };
+    else if (mark.startsWith(fence.mark) && indent.length <= fence.indent + 3 && !rest.trim()) fence = undefined;
+    return line;
+  }).join("\n");
+}
+
+/** Returns the pane's head, once a session has one. mood names what the lead is doing. */
+export function look(pi: ExtensionAPI, mood: () => string) {
   tools(pi);
   messages();
-  let row: ModelRow | undefined;
+  pi.registerMarkdownTransformer(headings, { messageTypes: ["assistant", "assistant-thinking", "custom", "summary"] });
+  let head: Head | undefined;
   let empty = true;
   const spoken = (ctx: ExtensionContext) => ctx.sessionManager.getBranch()
     .some(e => ["message", "custom_message", "compaction", "branch_summary"].includes(e.type));
 
   pi.on("session_start", (_event, ctx) => {
-    row?.close();
+    head?.close();
     if (ctx.mode !== "tui") return;
-    row = new ModelRow();
-    row.pad = pi.getSettings().outputPad ?? 1;
+    const current = head = new Head(ctx, mood);
+    current.pad = pi.getSettings().outputPad ?? 1;
     empty = !spoken(ctx);
     host.expanded = () => ctx.ui.getToolsExpanded();
     // Hidden thinking leaves no empty label between calls; the thinking key still shows it.
     ctx.ui.setHiddenThinkingLabel("");
-    const current = row;
     ctx.ui.setHeader(tui => {
       const opening = new Opening(tui, current, () => empty);
       opening.settle();
       return opening;
     });
-    row.update(pi, ctx);
+    current.update(pi, ctx);
   });
   pi.on("session_shutdown", () => {
-    row?.close();
-    row = undefined;
+    head?.close();
+    head = undefined;
   });
   pi.on("message_start", () => { empty = false; });
   pi.on("user_bash", () => { empty = false; });
   pi.on("session_tree", (_event, ctx) => { empty = !spoken(ctx); });
   for (const event of ["model_select", "thinking_level_select", "turn_end", "agent_settled", "session_compact", "session_tree"]) {
-    pi.on(event as "turn_end", (_event, ctx) => { row?.update(pi, ctx); });
+    pi.on(event as "turn_end", (_event, ctx) => { head?.update(pi, ctx); });
   }
+  return () => head;
 }

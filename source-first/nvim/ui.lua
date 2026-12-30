@@ -60,9 +60,14 @@ function _G.SourceFirstHighlights()
   hl('DiffDelete', c.red, c.removed)
   hl('DiffChange', c.text, c.pending)
   hl('DiffText', c.yellow, c.selection, true)
-  hl('GitSignsAdd GitSignsUntracked', c.green)
+  hl('GitSignsAdd', c.green)
+  hl('GitSignsUntracked', c.divider) -- marks every line, so it stays in the background
   hl('GitSignsChange', c.yellow)
   hl('GitSignsDelete GitSignsTopdelete', c.red)
+  -- Messages beside the code, without the theme's own background and italics.
+  hl('DiagnosticVirtualTextError', c.red)
+  hl('DiagnosticVirtualTextWarn', c.yellow)
+  hl('DiagnosticVirtualTextInfo DiagnosticVirtualTextHint DiagnosticVirtualTextOk', c.muted)
   hl('SfDrawer', c.text, c.mantle)
   hl('SfDrawerLine', nil, c.selection)
   hl('SfTab', c.muted, c.mantle)
@@ -169,7 +174,9 @@ function _G.SourceFirstEdge() return focused and current() and '%#SfEdge#▎%*' 
 function _G.SourceFirstKind()
   if panels[vim.bo.filetype] then return panels[vim.bo.filetype] end
   if vim.bo.buftype ~= '' then return vim.bo.filetype end
-  return current() and (vim.b.sf_landed or '') == '' and vim.api.nvim_win_get_width(0) > 60 and 'Ctrl-O back' or ''
+  local width = vim.api.nvim_win_get_width(0)
+  if not current() or (vim.b.sf_landed or '') ~= '' or width <= 60 then return '' end
+  return 'Ctrl-O back' .. (width > 90 and vim.env.TMUX_PANE and '   Ctrl-S m zoom' or '')
 end
 
 function _G.SourceFirstPath()

@@ -73,6 +73,7 @@ TURNS = {
               ('worker', dict(query='trace callers'))], 'Slow work is over.'),
     'Explain': ([], 'A long answer. ' * 12),
     'Look': ([], 'Seen it.'),
+    'Headings': ([], '### Small title\n\n````md\n```\n### kept in code\n```\n````\n\n1. Run:\n   ```sh\n   ### kept in a list\n   ```\n\n#### Smaller title\n\n    ### kept when indented\n\n#hash'),
 }
 
 
@@ -164,12 +165,6 @@ class Stage:
             assert time.monotonic() < end, f'Still there: {text}\n{self.screen()}'
             time.sleep(.07)
 
-    def option(self, expected, timeout=5):
-        end = time.monotonic() + timeout
-        while (actual := self.mx('display-message', '-pt', self.pane, '#{==:#{@sf-meta},#{pane_pid}}#{@sf-meta}')[:1]) != (expected or '0'):
-            assert time.monotonic() < end, (actual, expected, self.screen())
-            time.sleep(.07)
-
     def keys(self, *keys):
         for key in keys:
             self.mx('send-keys', '-t', self.pane, key)
@@ -205,20 +200,20 @@ def find(rows, pattern):
 
 
 def exercise(s):
-    # Opening: the model row, two hints, and none of Pi's logo or key list.
+    # Opening: who this is, the model row, two hints, and none of Pi's logo or key list.
     first = s.rows()
-    assert re.fullmatch(r' claude-sonnet-5-6 ▾   medium ▾ +0% ctx', first[0]) and len(first[0]) == 79, first[:3]
-    assert first[1] == '─' * 80, first[1]
+    assert re.fullmatch(r'[▎ ]π pi:main +Ctrl-S m zoom', first[0]) and len(first[0]) == 79, first[:3]
+    assert re.fullmatch(r' claude-sonnet-5-6 ▾   medium ▾ +0% ctx', first[1]) and len(first[1]) == 79, first[:3]
+    assert first[2] == '─' * 80, first[2]
     s.wait('Ask about the code.', 'Ctrl-O tool output')
     assert 'full startup help' not in s.screen() and 'interrupt' not in s.screen(), s.screen()
-    s.option('1')
     s.keys('BTab')
     s.wait('high ▾')
     s.keys('C-p')
     s.wait('other-model ▾')
     s.keys('C-p')
     s.wait('claude-sonnet-5-6 ▾')
-    print('PASS: fixed model row, opening hints, model and effort changes')
+    print('PASS: fixed title and model rows, opening hints, model and effort changes')
 
     s.send('tools please')
     s.wait('✓ dirty', '│ 1 ')
@@ -297,14 +292,12 @@ def exercise(s):
     assert rows[at + 1].startswith('   ') and rows[at + 1][3] != ' ', rows[at:at + 3]
     assert all(len(row) <= 46 for row in rows)
     s.size(36, 60)
-    assert re.fullmatch(r' claude-sonnet-5-6 ▾ +23% ctx', s.rows()[0]), s.rows()[0]
+    assert re.fullmatch(r' claude-sonnet-5-6 ▾ +23% ctx', s.rows()[1]), s.rows()[:2]
     s.size(24, 60)
-    assert re.fullmatch(r' claude-\S*… ▾ +23% ctx', s.rows()[0]), s.rows()[0]
-    s.size(80, 16)
-    s.option('')
-    assert '▾' not in s.screen(), s.screen()
+    assert re.fullmatch(r'[▎ ]π pi:main  done', s.rows()[0]) and re.fullmatch(r' claude-\S*… ▾ +23% ctx', s.rows()[1]), s.rows()[:2]
+    s.size(80, 16)  # one row for all of it
+    assert re.fullmatch(r'[▎ ]π pi:main  done +claude-sonnet-5-6 · medium · 23%', s.rows()[0]) and '▾' not in s.screen(), s.screen()
     s.size(80, 100)
-    s.option('1')
     s.wait('claude-sonnet-5-6 ▾')
     print('PASS: narrow and short panes')
 
@@ -327,25 +320,23 @@ def exercise(s):
     before = [row for row in s.rows() if re.match(r' [✓✗π▎]', row)]
     s.send('/reload')
     s.wait('Reloaded keybindings', 'claude-sonnet-5-6 ▾')
-    s.option('1')
-    assert s.screen().count('▾') == 2 and s.rows()[2] == '', s.screen()
+    assert s.screen().count('▾') == 2 and s.screen().count('π pi:main') == 1 and s.rows()[3] == '', s.screen()
     assert [row for row in s.rows() if re.match(r' [✓✗π▎]', row)] == before, s.screen()
     s.restart('--continue')
     s.wait('✓ dirty', 'Seen it.', '85% ctx')
-    s.option('1')
     after = [row for row in s.rows() if re.match(r' [✓✗π▎]', row)]
     assert after == before, '\n'.join(after)
     assert 'Ask about the code.' not in s.screen() and '●' not in s.screen()
     # Pi finds prompts by marks in the drawn lines, so its jump keys prove they survived.
-    s.size(80, 40)
+    s.size(80, 41)
     s.keys('C-Up')
-    assert s.rows()[2:4] == ['', ' π Finished'], s.screen()
+    assert s.rows()[3:5] == ['', ' π Finished'], s.screen()
     s.keys('C-Up')
-    assert s.rows()[2:4] == [' ▎', ' ▎ YOU   tools please'], s.screen()
+    assert s.rows()[3:5] == [' ▎', ' ▎ YOU   tools please'], s.screen()
     s.restart('--continue', '--tui-mode', 'regular')
-    s.wait('Seen it.')
-    s.option('')
-    assert '▾' not in s.screen(), s.screen()
+    # No fixed rows there, so the bottom bar names the model.
+    s.wait('Seen it.', 'claude-sonnet-5-6 · medium · 85%')
+    assert '▾' not in s.screen() and 'π pi:main' not in s.screen(), s.screen()
     print('PASS: reload, resume, prompt marks, regular screen mode')
 
     s.restart('--continue')
@@ -354,8 +345,13 @@ def exercise(s):
     s.wait('Compacted from', '? ctx', 'YOU   Look at this.')
     s.send('/new')
     s.wait('Ask about the code.', '0% ctx')
-    s.option('1')
     assert s.screen().count('▾') == 2 and 'YOU' not in s.screen(), s.screen()
+    s.send('Headings please')
+    s.wait('π Small title', '   Smaller title', '### kept in code', '### kept in a list', '### kept when indented', '#hash')
+    assert '# Small' not in s.screen(), s.screen()
+    print('PASS: headings without their marks, code untouched')
+    s.send('/new')
+    s.wait('Ask about the code.')
     # If our drawing breaks, Pi's own must appear, never a crash or an empty call.
     s.send('tools please')
     s.wait('✓ dirty', '│ 1 ')
@@ -367,7 +363,7 @@ def exercise(s):
     assert '✓ bash' not in s.screen(), s.screen()
     s.mx('set-option', '-p', '-t', s.pane, 'remain-on-exit', 'on')
     s.keys('C-d')
-    s.option('')
+    s.wait('Exited (0)')
     print('PASS: compaction, new session, Pi drawing as fallback, exit')
 
 

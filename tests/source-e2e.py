@@ -230,6 +230,13 @@ def exercise(tmp, tree, runtime):
         terminal.press(*'explain the main change')
         wait('main:PI', 'explain the main change')
         title('checkout · main · Pi')
+        # One title row in each pane, level with the other and tinted where the keys go.
+        def titled(*expected):
+            until(f'titles {expected}', lambda: tuple(screen(f'main:{role}').split('\n')[0][:9].strip() for role in ('SOURCE', 'PI')) == expected)
+        titled('demo.txt', '▎π pi:mai')
+        move(LEFT, 'main:SOURCE')
+        titled('▎demo.txt', 'π pi:mai')
+        move(RIGHT, 'main:PI')
         print('PASS: attached launch, file opened, Ctrl-L to Pi, draft typed')
 
         # At an edge, and while zoomed there, the key must not wrap or unzoom.

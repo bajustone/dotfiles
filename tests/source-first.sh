@@ -72,28 +72,29 @@ wait_for "$agent_pane" 'ctrl+o'
 mx capture-pane -pet "$source_pane" | grep -F '48;2;203;166;247m' >/dev/null
 mx capture-pane -pet "$agent_pane" | grep -F '38;2;155;161;186m' >/dev/null
 bar() { mx display-message -p -t "${2:-=$first:main}" "#{T:status-$1}"; }
-heading() { mx display-message -p -t "$1" '#{T:pane-border-format}'; }
+tab() { mx display-message -p -t "=$first:main" '#{T:window-status-current-format}'; }
+edge() { mx display-message -p -t "$1" '#{E:pane-active-border-style}'; }
 [[ "$(bar right)" = *'Ctrl-E projects   Ctrl-S | open'* ]] || die $LINENO
 [[ "$(bar right)" != *SOURCE* && "$(bar right)" != *'Ctrl-HJKL'* ]] || die $LINENO
 # One project of this name is open, so its checkout fingerprint stays out of the bar.
 [[ "$(bar left)" = *'▾ '* && "$(bar left)" != *"${first: -4}"* ]] || die $LINENO
-[[ "$(heading "$source_pane")" = *'#cba6f7]Source'* && "$(heading "$agent_pane")" = *'π pi:main'* ]] || die $LINENO
+# Pi and Neovim title their own panes, so tmux adds no row. Only a pane without a title marks its border.
+[[ "$(mx show-options -gwv pane-border-status)" = off ]] || die $LINENO
+[[ "$(mx display-message -p -t "$source_pane" '#{pane_top} #{e|-:#{window_height},#{pane_height}}')" = '0 0' ]] || die $LINENO
+[[ "$(edge "$source_pane")$(edge "$agent_pane")" = 'fg=#45475afg=#45475a' ]] || die $LINENO
+plain_pane=$(mx split-window -dvP -F '#{pane_id}' -t "$source_pane" cat)
+[[ "$(edge "$plain_pane")" = 'fg=#cba6f7' ]] || die $LINENO
+mx kill-pane -t "$plain_pane"
 mx select-pane -t "$agent_pane"
-[[ "$(heading "$source_pane")" = *'#a6adc8]Source'* && "$(heading "$agent_pane")" = *'fill=#29253c'* ]] || die $LINENO
-# Pi's own row replaces the engine in the border only while it is shown.
 token="fixture:$(mx display-message -p -t "$agent_pane" '#{pane_pid}')"
 mx set-option -p -t "$agent_pane" @sf-context "$token" ';' set-option -p -t "$agent_pane" @sf-owner "$token" ';' \
   set-option -p -F -t "$agent_pane" @sf-pid '#{pane_pid}' ';' set-option -p -F -t "$agent_pane" @sf-window '#{window_id}' ';' \
-  set-option -p -t "$agent_pane" @sf-state working ';' set-option -p -t "$agent_pane" @sf-model fixture-model
-[[ "$(heading "$agent_pane")" = *'#f9e2af]working'* ]] || die $LINENO
-mx set-option -p -t "$agent_pane" @sf-meta 1  # left by an earlier process
-[[ "$(heading "$agent_pane")" = *fixture-model* && "$(heading "$agent_pane")" != *'m zoom'* ]] || die $LINENO
-mx set-option -p -t "$agent_pane" @sf-meta "$(mx display-message -p -t "$agent_pane" '#{pane_pid}')"
-[[ "$(heading "$agent_pane")" != *fixture-model* && "$(heading "$agent_pane")" = *'Ctrl-S m zoom'* ]] || die $LINENO
+  set-option -p -t "$agent_pane" @sf-state working
+[[ "$(tab)" = *'#f9e2af]working'* ]] || die $LINENO
 # A previous process's telemetry is never shown.
 mx set-option -p -t "$agent_pane" @sf-owner stale
-[[ "$(heading "$agent_pane")" != *working* ]] || die $LINENO
-for option in context owner pid window state model meta; do mx set-option -pu -t "$agent_pane" "@sf-$option"; done
+[[ "$(tab)" != *working* ]] || die $LINENO
+for option in context owner pid window state; do mx set-option -pu -t "$agent_pane" "@sf-$option"; done
 mx resize-window -t "$agent_pane" -x 100 -y 36
 [[ "$(bar right)" = *'Ctrl-S | open'* && "$(bar right)" != *'Ctrl-E projects'* ]] || die $LINENO
 mx resize-pane -Z -t "$agent_pane"

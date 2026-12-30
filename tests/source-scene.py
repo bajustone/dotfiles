@@ -5,7 +5,8 @@ A loopback model reads and edits one file, then answers. Everything is disposabl
 Each picture is OUTDIR/NAME.png, with the same screen as text in NAME.txt.
 --keys adds your own steps after the standard ones: tmux key names sent to Pi,
 separated by spaces, for example --keys agents=F7 --keys tools='Escape C-M-t'.
-Prefix a step with nvim: to send its keys to Neovim, for example --keys nvim:refs='g r r'.
+Prefix a step with nvim: to send its keys to Neovim, for example --keys nvim:refs='g r r', or
+with tmux: to press them as you would, for example --keys tmux:sessions='C-s s'.
 """
 
 import argparse
@@ -110,6 +111,25 @@ def color(number):
     return '#' + ''.join(f'{(0, 95, 135, 175, 215, 255)[n]:02x}' for n in (number // 36, number // 6 % 6, number % 6))
 
 
+# Ghostty draws these itself, to the pixel. Edges: left, top, right and bottom, in CSS pixels.
+EDGES = {'▏': (1, 0, 0, 0), '▎': (2, 0, 0, 0), '▕': (0, 0, 1, 0), '▔': (0, 2, 0, 0), '▁': (0, 0, 0, 2),
+         '🭽': (1, 2, 0, 0), '🭾': (0, 2, 1, 0), '🭼': (1, 0, 0, 2), '🭿': (0, 0, 1, 2)}
+LINES = {'│': '1px 100%', '─': '100% 1px'}
+
+
+def cell(char):
+    if ord(char) < 127:
+        return html.escape(char)
+    css = ''
+    if char in EDGES:
+        left, top, right, bottom = EDGES[char]
+        css = ','.join(f'inset {x}px {y}px 0 0 currentColor' for x, y in ((left, 0), (0, top), (-right, 0), (0, -bottom)) if x or y)
+        css = 'box-shadow:' + css
+    elif char in LINES:
+        css = f'background:linear-gradient(currentColor,currentColor) center/{LINES[char]} no-repeat'
+    return f'<i style="{css}">&nbsp;</i>' if css else f'<i>{html.escape(char)}</i>'
+
+
 def page(screen):
     """Turn a captured screen into HTML on a fixed cell grid."""
     rows, style = [], {}
@@ -151,12 +171,12 @@ def page(screen):
                 fg, bg = bg, fg
             css = f'color:{fg};background:{bg}' + ';font-weight:700' * (1 in style) + ';opacity:.6' * (2 in style) + \
                 ';font-style:italic' * (3 in style) + f';text-decoration:underline {style.get("ul", "")}' * (4 in style)
-            text = ''.join(html.escape(c) if ord(c) < 127 else f'<i>{html.escape(c)}</i>' for c in part)
-            out.append(f'<span style="{css}">{text}</span>')
+            out.append(f'<span style="{css}">{"".join(map(cell, part))}</span>')
         rows.append('<div>' + ''.join(out) + '</div>')
-    return ('<meta charset=utf-8><style>body{margin:0;padding:6px 8px;background:#1e1e2e;font:13px Menlo}'
-            'div{height:17px;line-height:17px;white-space:pre}span{display:inline-block;height:17px;vertical-align:top}'
-            'i{display:inline-block;width:1ch;font-style:inherit;overflow:visible}</style>' + ''.join(rows))
+    # Menlo at this size is exactly 8 pixels wide, as in Ghostty at 13 pt.
+    return ('<meta charset=utf-8><style>body{margin:0;padding:6px 8px;background:#1e1e2e;font:13.288px Menlo}'
+            'div{height:16px;line-height:16px;white-space:pre}span{display:inline-block;height:16px;vertical-align:top}'
+            'i{display:inline-block;width:8px;height:16px;font-style:inherit;overflow:visible;vertical-align:top}</style>' + ''.join(rows))
 
 
 def main():
@@ -220,7 +240,7 @@ def main():
                     picture.unlink(missing_ok=True)
                     browser = subprocess.Popen([CHROME, '--headless', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=2',
                                                 f'--user-data-dir={tmp}/chrome', f'--screenshot={picture}',
-                                                f'--window-size={int(cols * 7.83) + 20},{lines * 17 + 12}', web.as_uri()],
+                                                f'--window-size={cols * 8 + 16},{lines * 16 + 12}', web.as_uri()],
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     end = time.monotonic() + 20
                     while browser.poll() is None and not picture.exists() and time.monotonic() < end:
@@ -261,12 +281,12 @@ def main():
             time.sleep(.4)
             for step in args.keys:
                 name, keys = step.split('=', 1)
-                target = nvim if name.startswith('nvim:') else pi
+                to = name.partition(':')[0]
                 for key in keys.split():
-                    run(*inner, 'send-keys', '-t', target, key)
+                    run(*(outer if to == 'tmux' else inner), 'send-keys', *({'nvim': ('-t', nvim), 'tmux': ()}.get(to, ('-t', pi))), key)
                     time.sleep(.15)
                 time.sleep(1.2)
-                shoot(name.removeprefix('nvim:'))
+                shoot(name.removeprefix('nvim:').removeprefix('tmux:'))
         finally:
             for server in (outer, inner):
                 subprocess.run([*map(str, server), 'kill-server'], env=env, capture_output=True)

@@ -89,7 +89,8 @@ def exercise(tmp, port):
         return mx('list-panes', '-t', source, '-f', '#{pane_active}', '-F', '#{pane_id}')
 
     def current():
-        return mx('display-message', '-pt', pi, '#{@sf-model} #{@sf-effort}')
+        # Pi's own row: "fixture-a ▾   low ▾"
+        return ' '.join(mx('capture-pane', '-pt', pi).split('\n')[1].replace('▾', '').split()[:2])
 
     def engine(expected):
         until(lambda: current() == expected, f'Pi is not on {expected}')
@@ -122,7 +123,7 @@ def exercise(tmp, port):
         wait(pi, 'half a thought')
 
         keys(pi, 'F9')
-        wait(pi, '▎ › src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
+        wait(pi, '▎  › src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
              'src/api/charges.ts:9999', 'Code mentioned  /  4 places')
         wait(pi, 'it creates a charge.')
         keys(pi, 'Enter')

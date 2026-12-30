@@ -178,6 +178,21 @@ wait_for('source window', function() return vim.fn.expand('%:t') == 'tsconfig.js
 assert(vim.wo.winhl == '' and vim.wo[tree.tree.winid()].winhl:find('NvimTree', 1, true), vim.wo.winhl)
 print('ok: file tree follows the buffer; pickers open beside it')
 
+-- LTeX questions every name in a document, so its words show only on the current line.
+-- A stand-in server is enough: the rule goes by the client's name.
+local function stand_in(name)
+  local id = vim.lsp.start({ name = name, root_dir = fn.getcwd(), cmd = function()
+    return {
+      request = function(method, _, callback) callback(nil, method == 'initialize' and { capabilities = {} } or nil); return true, 1 end,
+      notify = function() return true end, is_closing = function() return false end, terminate = function() end,
+    }
+  end }, { reuse_client = function() return false end })
+  wait_for(name .. ' attached', function() return vim.lsp.get_client_by_id(id).initialized end)
+  return (vim.diagnostic.config(nil, vim.lsp.diagnostic.get_namespace(id)).virtual_text or {}).current_line
+end
+assert(stand_in('ltex') == true and stand_in('other') == nil)
+print('ok: spelling notes wait for the cursor, other diagnostics do not')
+
 -- Every plugin must load from the pinned copy without an error.
 local failures, notify = {}, vim.notify
 vim.notify = function(message, level, ...)

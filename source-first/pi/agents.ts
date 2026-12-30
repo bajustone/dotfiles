@@ -90,7 +90,7 @@ export class Agents {
   private timer?: ReturnType<typeof setTimeout>;
   private cancel?: () => void;
   private off: Array<() => void> = [];
-  private report?: (state: State, children: number | undefined, engine: Record<"model" | "effort" | "usage", string>) => void;
+  private report?: (state: State, children: number | undefined) => void;
   private readonly id: string;
 
   constructor(private pi: ExtensionAPI, private ctx: ExtensionContext, private redraw: () => void) {
@@ -119,19 +119,12 @@ export class Agents {
     this.update();
   }
 
-  private get status(): State { return this.waiting && this.state === "working" ? "waiting" : this.state; }
+  get status(): State { return this.waiting && this.state === "working" ? "waiting" : this.state; }
 
   update() {
     if (this.stopped) return;
-    const { model } = this.ctx;
-    const used = this.ctx.getContextUsage()?.percent;
-    // Only short, plain values may enter tmux options and formats.
-    this.report?.(this.status, this.summary?.total, {
-      model: model && /^[\w.:/@+-]{1,64}$/.test(model.id) ? model.id : "",
-      effort: model?.reasoning ? this.pi.getThinkingLevel() : "",
-      usage: typeof used === "number" && used >= 0 ? Math.round(used) + "%" : "",
-    });
-    this.redraw(); // The prompt shows the count even while the list is closed.
+    this.report?.(this.status, this.summary?.total);
+    this.redraw(); // The title and the prompt show them even while the list is closed.
   }
 
   // The extension bus is in-process. Only request the current lead's public,
@@ -300,11 +293,6 @@ export function observe(pi: ExtensionAPI, current: () => Agents | undefined) {
     a.update();
     a.refresh();
   });
-  const changed = () => current()?.update();
-  pi.on("model_select", changed);
-  pi.on("thinking_level_select", changed);
-  pi.on("turn_end", changed);
-  pi.on("session_compact", changed);
   pi.on("ui_prompt_start", () => {
     const a = current();
     if (a) { a.waiting = true; a.update(); }

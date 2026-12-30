@@ -193,17 +193,16 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
       // Reopening this task's Pi returns to this conversation, wherever its file is.
       const file = ctx.sessionManager.getSessionFile();
       if (file) tmux("set-option", "-w", "-t", pane, "@sf-session", file);
-      // Only fixed state labels, a public count, the model's id, effort, context
-      // use and pane identity cross into tmux. Nothing here prints terminal output, rings a bell or moves focus.
+      // Only fixed state labels, a public count and pane identity cross into tmux.
+      // Nothing here prints terminal output, rings a bell or moves focus.
       let previous = "";
-      agents.connect((state, total, engine) => {
+      agents.connect((state, total) => {
         const count = total === undefined ? "?" : String(total);
-        const key = [state, count, engine.model, engine.effort, engine.usage].join("|");
+        const key = state + "|" + count;
         if (!active || key === previous) return;
         const values = {
           "@sf-state": state, "@sf-children": count, "@sf-pid": String(process.pid),
           "@sf-owner": token, "@sf-window": win,
-          "@sf-model": engine.model, "@sf-effort": engine.effort, "@sf-usage": engine.usage,
         };
         const guard = "#{&&:#{==:#{pane_pid}," + process.pid + "},#{==:#{@sf-context}," + token + "}}";
         const command = Object.entries(values).map(([name, value]) =>

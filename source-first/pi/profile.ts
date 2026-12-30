@@ -6,7 +6,7 @@ import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, Places } from "./places.ts";
 import { Engine, Tools } from "./engine.ts";
-import { clean as cleanRow, type Color, DIVIDER, fill, Popup, route, sides, type View } from "./modal.ts";
+import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
 
 // What the prompt needs from Pi 1.12 and pi-vim 0.16 beyond their public types.
@@ -23,12 +23,13 @@ type Host = {
   buildVisualLineMap?(width: number): unknown[];
 };
 type Footer = { rows: number; branch: () => string | null };
+type Head = ReturnType<ReturnType<typeof look>>;
 
 // The editor keeps the focus and every key while a pop-up is open; the pop-up only
 // draws. Pi's own custom dialogs restore saved text on close, which would overwrite
 // concurrent edits and reset undo.
 function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places, tools: Tools,
-                      footer: Footer,
+                      footer: Footer, head: () => Head,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
   // Pi 1.11–1.12 have no public pre-submit hook. Gate the single TUI method that
@@ -218,7 +219,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const open = !!inspected();
     const list = host.autocompleteList;
     if (list) list.render = () => [];
-    const inner = Math.max(1, width - 3);
+    const inner = Math.max(1, width - 2);
     const [above, ...text] = render(inner);
     const below = text.pop() ?? "";
 
@@ -237,11 +238,13 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     out.push(sides(badge, open ? "" : fg("muted", help), width));
     out.push(...tray.rows(ctx, width, roomy ? 3 : 1));
 
-    const quiet = open || !editor.focused;
-    const rule = (left: string, line: string, right: string) => {
-      const hidden = stripTerminalSequences(line).match(/[↑↓] \d+ more/)?.[0];
-      const start = left + (hidden ? "─ " + hidden + " " : "");
-      return fg(quiet ? DIVIDER : color, truncateToWidth(start + "─".repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right);
+    // The box takes the mode's color only while typing lands in it.
+    const blind = open || !editor.focused;
+    const tone = blind || head()?.focused === false ? DIVIDER : color;
+    const rule = ([left, line, right]: readonly string[], drawn: string) => {
+      const hidden = stripTerminalSequences(drawn).match(/[↑↓] \d+ more/)?.[0];
+      const start = left + (hidden ? line + " " + hidden + " " : "");
+      return fill("panel", fg(tone, truncateToWidth(start + line.repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right), width);
     };
     if (!editor.getText()) {
       const ghost = "Ask Pi…   / commands   @ paths";
@@ -249,11 +252,11 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       text[0] = fg("muted", text[0].replace(" ", ghost[0]).trimEnd() + truncateToWidth(ghost.slice(1), inner - 1, "…", true));
     }
     // An open pop-up reads the keys, so no cursor may suggest that typing lands here.
-    const lines = quiet ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
+    const lines = blind ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
     while (lines.length < (rows >= 24 ? 3 : roomy ? 2 : 1)) lines.push("");
-    const side = fg(quiet ? DIVIDER : color, "│");
+    const [left, right] = EDGES.side.map(line => fill("panel", fg(tone, line), 1));
     boxTop = out.length;
-    out.push(rule("┌", above ?? "", "┐"), ...lines.map(line => side + fill("panel", " " + line, width - 2) + side), rule("└", below, "┘"));
+    out.push(rule(EDGES.top, above ?? ""), ...lines.map(line => left + fill("panel", line, inner) + right), rule(EDGES.bottom, below));
     if (roomy) out.push(sides(fg("border", "@ path") + fg("muted", "   / commands" + (width >= 40 ? "   F9 code" : "")), fg("accent", "Preview ⇧↵"), width));
     height = out.length;
     popup.sync();
@@ -263,7 +266,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   // Pi's editor works in its own rows and columns, inside the box.
   editor.handleMouse = event => {
     if (event.type === "click" && inspected()) return { handled: true };
-    const left = event.width >= 44 ? 3 : 2;
+    const left = event.width >= 44 ? 2 : 1;
     return click?.({ ...event, x: Math.max(0, event.x - left), y: event.y - boxTop, width: event.width - left });
   };
 
@@ -317,25 +320,27 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 }
 
 /** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
-function bottom(ctx: ExtensionContext, footer: Footer, stop: string, statuses: string[], width: number) {
+function bottom(ctx: ExtensionContext, footer: Footer, head: Head, tall: boolean, stop: string, statuses: string[], width: number) {
   const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
   const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (ctx.isIdle() ? "" : fg("syntaxType", "  working") + fg("muted", " · " + stop));
   const provider = cleanRow(ctx.model?.provider ?? "no model") + " · ";
-  const right = [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "";
-  const out = [fill("surface", sides(left, fg("muted", right), width), width)];
-  // Other extensions report here. Keep their words, not their colors.
+  const right = head && !head.shown ? head.brief(width - visibleWidth(left) - 2) + " "
+    : fg("muted", [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "");
+  const out = [fill("surface", sides(left, right, width), width)];
+  // Other extensions report below it. Keep their words, not their colors. Neovim has its messages on the
+  // same row, so while there is room it stays, and the two bars line up.
   const said = statuses.map(cleanRow).filter(Boolean).join(" · ");
-  if (said) out.push(fg("muted", truncateToWidth(" " + said, width, "…")));
+  if (said || tall) out.push(fg("muted", truncateToWidth(" " + said, width, "…")));
   footer.rows = out.length;
   return out;
 }
 
 export default function sourceFirst(pi: ExtensionAPI) {
-  look(pi);
   const tray = new Tray();
   let stop: ReturnType<typeof listen>;
   let panel: Agents | undefined;
   let tools: Tools | undefined;
+  const head = look(pi, () => panel?.status ?? "idle");
   observe(pi, () => panel);
   pi.on("session_shutdown", async () => {
     panel?.close();
@@ -377,7 +382,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.setClipboardReadFn(() => editor.getRegister());
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
-      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, footer, tui, kb);
+      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, footer, head, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
       redraw = () => tui.requestRender();
@@ -396,9 +401,9 @@ export default function sourceFirst(pi: ExtensionAPI) {
       return editor;
     });
 
-    if (available) ctx.ui.setFooter((_tui, _theme, data) => {
+    if (available) ctx.ui.setFooter((tui, _theme, data) => {
       footer.branch = () => data.getGitBranch();
-      return { invalidate() {}, render: width => bottom(ctx, footer, agents.open ? "F7 close, then F8 stop" : "F8 stop", [...data.getExtensionStatuses().values()], width) };
+      return { invalidate() {}, render: width => bottom(ctx, footer, head(), tui.terminal.rows >= 24, agents.open ? "F7 close, then F8 stop" : "F8 stop", [...data.getExtensionStatuses().values()], width) };
     });
 
     // CLI extensions start before the user's extensions. A later (including

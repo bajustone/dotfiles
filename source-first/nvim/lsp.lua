@@ -33,6 +33,11 @@ vim.api.nvim_create_autocmd('LspAttach', {
   callback = function(event)
     local client = vim.lsp.get_client_by_id(event.data.client_id)
     if not client then return end
+    -- It questions every name in a document. The sign marks the line; the words wait until you are on it.
+    if client.name == 'ltex' then
+      vim.diagnostic.config({ virtual_text = { source = 'if_many', spacing = 2, current_line = true } },
+        vim.lsp.diagnostic.get_namespace(client.id))
+    end
     if client:supports_method('textDocument/documentHighlight', event.buf) then
       local marks = vim.api.nvim_create_augroup('SourceFirstReferences' .. event.buf, { clear = true })
       vim.api.nvim_create_autocmd({ 'CursorHold', 'CursorHoldI' }, {
