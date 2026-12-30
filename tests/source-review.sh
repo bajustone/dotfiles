@@ -42,4 +42,8 @@ grep -Fxq 'external' stamp.txt
 mkdir ../follow && cd ../follow && git init -q
 SF_NVIM="$root/source-first/nvim" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-follow.lua"
 echo
+mkdir ../results && cd ../results && git init -q
+SF_NVIM="$root/source-first/nvim" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-results.lua"
+echo
+cd "$OLDPWD"
 echo 'ok: review never changed the index or overwrote external work'

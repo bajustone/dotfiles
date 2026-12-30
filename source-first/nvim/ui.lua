@@ -56,6 +56,8 @@ function _G.SourceFirstHighlights()
   hl('SfTabOn', c.mauve, c.mantle, true)
   hl('SfNote', c.muted)
   hl('SfPath', c.blue)
+  hl('SfPassed', c.green)
+  hl('SfFailed', c.red, nil, true)
   hl('SfReviewHead', c.blue, c.mantle, true)
   hl('SfReviewAdd', c.green, c.added)
   hl('SfReviewDel', c.red, c.removed)
@@ -160,7 +162,7 @@ vim.o.winbar = ' %<%{v:lua.SourceFirstPath()} %{%v:lua.SourceFirstSymbol()%}%#Sf
   .. '%{get(b:,"sf_conflict",0) ? " DISK CHANGED " : ""}'
   .. '%#SfLandedBar#%{get(b:,"sf_landed","")}%#SfDirty#'
   .. '%{&readonly && &buftype == "" && &filetype != "netrw" ? "[RO]" : ""}%*%=%{v:lua.SourceFirstKind()} '
-vim.o.statusline = '%{%v:lua.SourceFirstMode()%}  %<%{get(g:,"sf_branch","")}  %{get(g:,"sf_changes","")}%{get(g:,"sf_check","")}%=%{get(b:,"sf_hints",get(b:,"sf_lsp",""))}  %l:%c  '
+vim.o.statusline = '%{%v:lua.SourceFirstMode()%}  %<%{get(g:,"sf_branch","")}  %{get(g:,"sf_changes","")} %{get(b:,"sf_hints","") == "" ? get(g:,"sf_check","") : ""}%=  %{get(b:,"sf_hints",get(b:,"sf_lsp",""))}  %l:%c  '
 
 -- Read the branch off the redraw path. The editor can also browse non-Git folders.
 local request, checkout = 0, vim.uv.cwd()

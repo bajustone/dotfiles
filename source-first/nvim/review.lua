@@ -235,9 +235,12 @@ local function review(mode)
   show_changes(path, mode)
 end
 
-checks = dofile(here .. '/checks.lua')(changes, function(d, state, lines, hl)
+checks = dofile(here .. '/checks.lua')(changes, function(d, state, lines, hl, spans, line)
   drawer.counts.checks = state
-  paint(d, lines, hl, { hints = ':SourceCheck program args · r compare snapshot · Tab next', tall = #lines > 6 })
+  if line == 'keep' and alive(d) then line = api.nvim_win_get_cursor(d.win)[1] end
+  paint(d, lines, hl, {
+    hints = 'Enter open · R run again · c command · r compare · Tab next', tall = #lines > 6, spans = spans, line = line,
+  })
 end)
 dofile(here .. '/references.lua')(drawer, changes.root)
 -- Coming back to a tab shows the file you were on, not a stale patch.
@@ -249,7 +252,12 @@ drawer.views.agents = function()
 end
 drawer.views.checks = function()
   local d = drawer.open('checks', 'checks')
+  d.alive = function() return alive(d) end
+  d.leave = function() drawer.leave(d) end
   drawer.bind(d, 'r', function() checks.show(d) end, 'Compare snapshot')
+  drawer.bind(d, 'R', checks.again, 'Run this command again')
+  drawer.bind(d, 'c', checks.compose, 'Type a command to run')
+  drawer.bind(d, '<CR>', function() checks.open(d) end, 'Open test or location')
   checks.show(d)
 end
 vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Inspect paired lead and children' })

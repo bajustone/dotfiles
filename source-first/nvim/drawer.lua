@@ -168,6 +168,13 @@ function M.target(d)
   return SourceFirstWindow()
 end
 
+-- Close, and stand in the window where a file should open.
+function M.leave(d)
+  local win = M.target(d)
+  M.close(d)
+  api.nvim_set_current_win(win)
+end
+
 local group = api.nvim_create_augroup('SourceFirstDrawer', { clear = true })
 api.nvim_create_autocmd('VimResized', { group = group, callback = function() if M.alive(current) then fit(current) end end })
 -- :q in the last source window should not leave only the drawer behind.

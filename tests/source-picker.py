@@ -35,7 +35,7 @@ def unit():
     assert picker.safe('a\x1b[31m\n\t\u202eb') == 'a\\x1b[31m\\n\\t\\u202eb'
     assert picker.width(picker.fit('项目名字abcdefgh', 9)) <= 9
     assert picker.width(picker.sides('项目' * 20, 'working', 50)) == 50
-    result = SimpleNamespace(returncode=0, stdout='0\0', check_returncode=lambda: None)
+    result = SimpleNamespace(returncode=0, stdout='\0' + '0\0', check_returncode=lambda: None)
     with patch('picker.shutil.which', return_value='/bin/fzf'), \
          patch('picker.subprocess.run', return_value=result) as run:
         env = dict(PATH='/bin', FZF_DEFAULT_OPTS='--select-1', FZF_DEFAULT_OPTS_FILE='/bad')
@@ -51,12 +51,20 @@ def unit():
             footer = next(arg for arg in run.call_args.args[0] if arg.startswith('--footer='))
             assert 'Ctrl-E' in footer and 'Ctrl-S p' not in footer
         for value in ('99\0', '0\0junk', '0\n', '/tmp/billing-api\0'):
-            result.stdout = value
+            result.stdout = '\0' + value
             try:
                 picker.choose({root: 'open'}, agents, env)
                 raise AssertionError('accepted an unknown selection')
             except SystemExit as error:
                 assert 'unknown project selection' in str(error)
+        # Enter overtook the search: the highlighted 0 does not match, 1 does.
+        roots = {root: 'open', Path('/tmp/web-app'): 'open'}
+        found = SimpleNamespace(returncode=0, stdout='1\0', check_returncode=lambda: None)
+        result.stdout = 'web\0' + '0\0'
+        run.side_effect = [result, found]
+        assert picker.choose(roots, agents, env) == Path('/tmp/web-app')
+        assert '--filter=web' in run.call_args[0][0] and '--with-nth=2..' in run.call_args[0][0]
+        run.side_effect = None
         for code in (1, 130):
             result.returncode = code
             try:
@@ -224,10 +232,7 @@ def exercise(tmp):
         print('PASS: styled session popup, live statuses, Esc cancellation and no auto-accept')
 
         open_modal('s', 'Ghostty  /  tmux sessions')
-        client.press(*'web-app')
-        client.pump(.2)
-        assert focus().startswith(names[0] + ':')
-        client.press('\r')
+        client.press(*'web-app', '\r')  # no pause for the search to catch up
         until(lambda: focus() == names[1] + ':' + destination)
         assert 'draft stays here' in mx('capture-pane', '-pt', destination)
         assert shape() == before
@@ -252,7 +257,7 @@ def exercise(tmp):
         fake.write_text('#!/usr/bin/env python3\nimport os, subprocess, sys\n'
                         'row = sys.stdin.read().split("\\0")[0]\n'
                         f'subprocess.run(["tmux", "-S", {str(sock)!r}, "kill-session", "-t", "={names[0]}"], check=True)\n'
-                        'sys.stdout.write(row.split("\\t")[0] + "\\0")\n')
+                        'sys.stdout.write("\\0" + row.split("\\t")[0] + "\\0")\n')
         fake.chmod(0o755)
         result = subprocess.run([LAUNCHER, '--detach', '--pick-session'], env=env, cwd=tmp,
                                 text=True, capture_output=True)

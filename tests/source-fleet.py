@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -107,7 +108,7 @@ def exercise(tmp):
     def fzf(script):
         """Put a scripted fzf first on PATH for one invocation."""
         folder = Path(tempfile.mkdtemp(prefix='fzf.', dir=tmp))
-        (folder / 'fzf').write_text('#!/bin/sh\n' + script + '\n')
+        (folder / 'fzf').write_text('#!/bin/sh\necho\n' + script + '\n')  # an empty query comes first
         (folder / 'fzf').chmod(0o755)
         return {'PATH': f'{folder}:{env["PATH"]}'}
 
@@ -169,6 +170,13 @@ def exercise(tmp):
             assert run(launcher, '--detach', '--pick-agent', **fzf(f'exit {code}')) == ''
         fails('unknown task selection', '--detach', '--pick-agent', **fzf('echo "0\tidle"'))
         fails('originating client or pane changed', '--pick-agent', '--origin', '/dev/none|$0|@0|%0', **choose)
+        # Enter can overtake the search. The typed name decides, not the old highlight.
+        hasty = 'case "$*" in *--filter=*) exec ' + shutil.which('fzf') + ' "$@";; esac; echo retry; grep -m1 main'
+        folder = fzf('')['PATH'].split(':')[0]
+        (Path(folder) / 'fzf').write_text('#!/bin/sh\n' + hasty + '\n')
+        assert run(launcher, '--detach', '--pick-agent', PATH=f'{folder}:{env["PATH"]}') == name + ':retry'
+        (Path(folder) / 'fzf').write_text('#!/bin/sh\n' + hasty.replace('echo retry', 'echo nothing-like-it') + '\n')
+        assert run(launcher, '--detach', '--pick-agent', PATH=f'{folder}:{env["PATH"]}') == ''
         # Telemetry may move while the picker is open. Identity may not.
         tm = f'tmux -S {sock}'
         assert run(launcher, '--detach', '--pick-agent',

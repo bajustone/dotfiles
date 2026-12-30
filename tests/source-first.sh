@@ -147,7 +147,7 @@ cancelled=$(PATH="$tmp/bin:$PATH" THIRD="$tmp/third" "$sf" --detach --pick)
 printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
   'rows = sys.stdin.read().split("\0")' \
   'row = next(row for row in rows if os.environ["THIRD"] in row)' \
-  'sys.stdout.write(row.split("\t", 1)[0] + "\0")' > "$tmp/bin/fzf"
+  'sys.stdout.write("\0" + row.split("\t", 1)[0] + "\0")' > "$tmp/bin/fzf"
 third=$(PATH="$tmp/bin:$PATH" THIRD="$tmp/third" "$sf" --detach --pick)
 [[ "$(mx display-message -p -t "=$third:main" '#{session_path}')" = "$tmp/third" ]]
 echo 'ok: picker cancellation, missing directories and deduplicated Git roots'

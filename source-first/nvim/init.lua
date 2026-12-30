@@ -15,7 +15,8 @@ local config = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 dofile(config .. '/ui.lua')
 SourceFirstSymbols = dofile(config .. '/symbol.lua')
 dofile(config .. '/keys.lua')
-SourceFirstWindow = dofile(config .. '/places.lua').source_window
+SourceFirstPlaces = dofile(config .. '/places.lua')
+SourceFirstWindow = SourceFirstPlaces.source_window
 SourceFirstFollow = dofile(config .. '/follow.lua')
 dofile(config .. '/source.lua')
 SourceFirstPi = dofile(config .. '/context.lua')

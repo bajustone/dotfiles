@@ -97,4 +97,4 @@ vim.keymap.set('n', '<leader>po', function()
       choose(places)
     end))
 end, { desc = 'Pi: open code it mentioned' })
-return { source_window = source_window }
+return { source_window = source_window, open = open }

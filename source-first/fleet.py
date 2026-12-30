@@ -9,6 +9,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+import picker
 import projects
 
 
@@ -136,16 +137,11 @@ def pick(found, env):
         sys.exit('source-first: no live tasks; open a project first')
     lines = [f'{i}\t{row}' for i, row in enumerate(rows(found))]
     clean = {k: v for k, v in env.items() if k not in ('FZF_DEFAULT_OPTS', 'FZF_DEFAULT_OPTS_FILE')}
-    choice = subprocess.run([
-        'fzf', '--no-sort', '--reverse', '--delimiter=\t', '--with-nth=2..',
-        '--bind=double-click:ignore',
+    row = picker.search([
+        '--reverse', '--bind=double-click:ignore',
         '--prompt=Task > ', '--header=Enter switch   Esc cancel',
         '--color=fg:#cdd6f4,fg+:#cdd6f4,bg+:#39304e,prompt:#cba6f7,pointer:#cba6f7,hl:#89b4fa,hl+:#89b4fa',
-    ], input='\n'.join(lines) + '\n', stdout=subprocess.PIPE, env=clean, encoding='utf-8')
-    if choice.returncode in (1, 130):
-        sys.exit(0)
-    choice.check_returncode()
-    row = choice.stdout.rstrip('\n')
+    ], ['--no-sort', '--delimiter=\t', '--with-nth=2..'], lines, clean)
     if row not in lines:
         sys.exit('source-first: unknown task selection')
     agent = found[lines.index(row)]

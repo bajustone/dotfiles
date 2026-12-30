@@ -130,7 +130,7 @@ keys(' gt')
 expect('test-evidence')
 wait('completion', function() return has('At completion') or has('Matched at') end)
 assert(bar():find('Checks exit 0', 1, true), bar())
-assert(has('unsaved buffers excluded'))
+assert(has('unsaved buffers excluded') and has('No individual tests recognised'))
 fn.writefile({ 'alt content' }, 'new %.txt')
 keys('r')
 expect('STALE')
@@ -144,6 +144,9 @@ reset()
 assert(api.nvim_get_current_buf() == buf and vim.bo.modified)
 print('ok: real check output and exit status, same-status untracked change invalidates evidence')
 
+local function splits() -- progress notices float above and are not splits
+  return #vim.tbl_filter(function(w) return api.nvim_win_get_config(w).relative == '' end, api.nvim_tabpage_list_wins(0))
+end
 -- The drawer is a split below the source: it must not move what is being read.
 local long = {}
 for i = 1, 120 do long[i] = 'line ' .. i end
@@ -177,15 +180,15 @@ keys('<Tab>')
 expect('No references yet')
 keys('<S-Tab><S-Tab><S-Tab>')
 expect('tracked.txt')
-assert(api.nvim_get_current_win() == drawer and #api.nvim_tabpage_list_wins(0) == 2)
+assert(api.nvim_get_current_win() == drawer and splits() == 2)
 assert(not pcall(vim.cmd.edit, 'tracked.txt'), 'the drawer gave up its window')
 keys('<Esc>')
-assert(#api.nvim_tabpage_list_wins(0) == 1 and api.nvim_get_current_win() == source)
+assert(splits() == 1 and api.nvim_get_current_win() == source)
 -- :q in the only source window takes the drawer with it.
 vim.cmd('silent tabedit long.txt')
 keys(' gd')
 vim.cmd.wincmd('k')
 vim.cmd('silent quit')
-assert(fn.tabpagenr('$') == 1 and #api.nvim_tabpage_list_wins(0) == 1, 'drawer was left behind')
+assert(fn.tabpagenr('$') == 1 and splits() == 1, 'drawer was left behind')
 assert(fn.getqflist()[1].text == 'quickfix marker')
 print('ok: docked drawer keeps the view, one window for all tabs, closes with its source')

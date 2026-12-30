@@ -107,6 +107,31 @@ def rgb(color):
     return ';'.join(str(int(color[index:index + 2], 16)) for index in (1, 3, 5))
 
 
+def search(options, matching, rows, env, end='\n'):
+    """Run fzf and return the row meant by the final query, or exit quietly.
+
+    Enter accepts whatever is highlighted, even before the last keys have been
+    searched for. Typing a name and Enter in one go could then open another row.
+    """
+    choice = subprocess.run(['fzf', '--print-query', *matching, *options], input=end.join(rows) + end,
+                            stdout=subprocess.PIPE, env=env, encoding='utf-8')
+    if choice.returncode in (1, 130):
+        sys.exit(0)
+    choice.check_returncode()
+    query, _, selected = choice.stdout.partition(end)
+    selected = selected.removesuffix(end)
+    if not query:
+        return selected
+    # The same matching rules without a screen, so there is nothing to race with.
+    result = subprocess.run(['fzf', *matching, '--filter=' + query], input=end.join(rows) + end,
+                            stdout=subprocess.PIPE, env=env, encoding='utf-8')
+    if result.returncode == 1:
+        sys.exit(0)
+    result.check_returncode()
+    matches = result.stdout.removesuffix(end).split(end)
+    return selected if selected in matches else matches[0]
+
+
 def choose(roots, agents, env, *, sessions=False):
     if not shutil.which('fzf'):
         sys.exit('source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree')
@@ -126,21 +151,17 @@ def choose(roots, agents, env, *, sessions=False):
     # user's own preview. Never interpolate labels into a shell command.
     clean = {key: value for key, value in env.items()
              if key not in ('FZF_DEFAULT_OPTS', 'FZF_DEFAULT_OPTS_FILE')}
-    choice = subprocess.run([
-        'fzf', '--read0', '--print0', '--ansi', '--no-sort', '--reverse',
-        '--delimiter=\t', '--with-nth=2..', '--accept-nth=1',
+    selected = search([
+        '--reverse',
         '--style=minimal', '--border=none', '--highlight-line', '--gap=1', '--gap-line=',
         '--no-scrollbar', '--no-hscroll', '--no-multi', '--info=hidden',
         '--header-first', '--header=' + header, '--header-border=none',
         '--prompt=› ', '--ghost=Switch project…', '--input-border=bottom',
         '--footer=' + footer, '--footer-border=top', '--pointer=▎',
         '--bind=double-click:ignore,ctrl-j:down,ctrl-k:up', '--color=' + COLORS,
-    ], input='\0'.join(lines) + '\0', stdout=subprocess.PIPE, env=clean, text=True)
-    if choice.returncode in (1, 130):
-        sys.exit(0)
-    choice.check_returncode()
+    ], ['--read0', '--print0', '--ansi', '--no-sort', '--delimiter=\t', '--with-nth=2..', '--accept-nth=1'],
+        lines, clean, '\0')
     # fzf returns only a generated numeric ID, never a path or a tmux command.
-    selected = choice.stdout.removesuffix('\0')
     ids = {str(index): path for index, path in enumerate(roots)}
     if selected not in ids:
         sys.exit('source-first: unknown project selection')
