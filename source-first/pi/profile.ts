@@ -6,6 +6,7 @@ import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, Places } from "./places.ts";
 import { Engine } from "./engine.ts";
+import { look } from "./look.ts";
 
 // Keep the preview inside the editor. Pi's non-overlay custom dialog restores
 // saved text on close, which would overwrite concurrent edits and reset undo.
@@ -159,6 +160,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 }
 
 export default function sourceFirst(pi: ExtensionAPI) {
+  look(pi);
   const activity = new Map<string, { calls: number; errors: number }>();
 
   const tray = new Tray();

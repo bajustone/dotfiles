@@ -13,7 +13,7 @@ INTEGRITY = 's8dH2R4OOmviGi5TvcqMk/N4obBPxbQZhucVmfMShxPu+uHJMu5nIs8f13wH5BIMz6m
 DATA = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share').resolve() / 'source-first'
 PACKAGE = DATA / f'pi-vim-{VERSION}'
 SOURCE = Path(__file__).with_name('pi')
-FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts')
+FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts')
 
 
 def extension():
