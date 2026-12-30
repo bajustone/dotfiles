@@ -4,7 +4,7 @@ node = "lts"
 python = "3.12"
 ruby = "3.3"
 bun = "latest"
-java = "openjdk-17"
+java = "temurin-21"
 
 # CLI tools (cross-platform via GitHub releases)
 "github:neovim/neovim" = "latest"

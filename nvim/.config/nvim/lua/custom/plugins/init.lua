@@ -5,6 +5,22 @@
 return {
   { 'christoomey/vim-tmux-navigator' },
   {
+    'lervag/vimtex',
+    lazy = false,
+    init = function()
+      vim.g.vimtex_view_method = 'skim'
+    end,
+    keys = {
+      { '<leader>tl', '<cmd>VimtexCompile<cr>', desc = '[T]ex Compile (toggle)' },
+      { '<leader>tv', '<cmd>VimtexView<cr>', desc = '[T]ex [V]iew PDF' },
+      { '<leader>tt', '<cmd>VimtexTocToggle<cr>', desc = '[T]ex [T]able of contents' },
+      { '<leader>te', '<cmd>VimtexErrors<cr>', desc = '[T]ex [E]rrors' },
+      { '<leader>tc', '<cmd>VimtexClean<cr>', desc = '[T]ex [C]lean aux files' },
+      { '<leader>ts', '<cmd>VimtexStop<cr>', desc = '[T]ex [S]top compilation' },
+      { '<leader>ti', '<cmd>VimtexInfo<cr>', desc = '[T]ex [I]nfo' },
+    },
+  },
+  {
     'nvim-tree/nvim-tree.lua',
     dependencies = { 'nvim-tree/nvim-web-devicons' },
     config = function()
@@ -29,7 +45,7 @@ return {
         -- View options
         view = {
           width = 40,
-          side = 'right',
+          side = 'left',
         },
         -- Renderer options
         renderer = {
@@ -255,6 +271,24 @@ return {
         auto_close_on_accept = true,
         vertical_split = true,
       },
+    },
+  },
+
+  -- Java
+  {
+    'mfussenegger/nvim-jdtls',
+    ft = 'java',
+    dependencies = {
+      'mfussenegger/nvim-dap',
+    },
+    keys = {
+      { '<leader>Jo', function() require('jdtls').organize_imports() end, desc = '[J]ava [O]rganize imports', ft = 'java' },
+      { '<leader>Jv', function() require('jdtls').extract_variable() end, desc = '[J]ava extract [V]ariable', ft = 'java' },
+      { '<leader>Jc', function() require('jdtls').extract_constant() end, desc = '[J]ava extract [C]onstant', ft = 'java' },
+      { '<leader>Jm', function() require('jdtls').extract_method() end, desc = '[J]ava extract [M]ethod', mode = 'v', ft = 'java' },
+      { '<leader>Jt', function() require('jdtls').test_nearest_method() end, desc = '[J]ava [T]est nearest method', ft = 'java' },
+      { '<leader>JT', function() require('jdtls').test_class() end, desc = '[J]ava [T]est class', ft = 'java' },
+      { '<leader>Ju', function() require('jdtls').update_project_config() end, desc = '[J]ava [U]pdate project config', ft = 'java' },
     },
   },
 }

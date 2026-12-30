@@ -2,3 +2,8 @@ zsh/.zsh/secrets.zsh
 .DS_Store
 *.swp
 *~
+tmux-client-*.log
+tmux-server-*.log
+tmux-out*
+__pycache__/
+*.py[cod]

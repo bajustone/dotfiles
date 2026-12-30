@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+
+_jt_session_name() {
+  local path="$1" base digest
+  base=${path##*/}
+  # tmux rewrites dots and colons in names; only keep characters it preserves.
+  base=$(printf '%s' "$base" | LC_ALL=C tr -c '[:alnum:]_-' '-')
+  base=${base#-}
+  base=${base%-}
+  [ -n "$base" ] || base=project
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$path" | sha256sum) || return
+  elif command -v shasum >/dev/null 2>&1; then
+    digest=$(printf '%s' "$path" | shasum -a 256) || return
+  else
+    printf 'jt: sha256sum or shasum is required\n' >&2
+    return 1
+  fi
+  digest=${digest%% *}
+  printf '%s-%s' "$base" "${digest:0:16}"
+}
+
+_jt_open_path() {
+  local path="$1" session_name target start_dir
+  session_name=$(_jt_session_name "$path") || return
+  target="=$session_name"
+  # The -c argument is a tmux format; double hashes to keep the path literal.
+  start_dir=${path//#/##}
+
+  if tmux has-session -t "$target" 2>/dev/null; then
+    if [ -n "${TMUX-}" ]; then
+      tmux switch-client -t "$target"
+    else
+      tmux attach-session -t "$target"
+    fi
+  elif [ -n "${TMUX-}" ]; then
+    tmux new-session -d -s "$session_name" -c "$start_dir" &&
+      tmux switch-client -t "$target"
+  else
+    tmux new-session -s "$session_name" -c "$start_dir"
+  fi
+}
+
+_jt_resolve_path() {
+  (CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)
+}

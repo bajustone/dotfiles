@@ -93,6 +93,13 @@ vim.g.maplocalleader = ' '
 -- Set to true if you have a Nerd Font installed and selected in the terminal
 vim.g.have_nerd_font = true
 
+-- Set the remote-plugin host before lazy.nvim can build Python plugins.
+-- Project Jupyter kernels keep their own environments.
+local python_host = vim.fn.stdpath 'data' .. '/python-host/bin/python'
+if vim.fn.executable(python_host) == 1 then
+  vim.g.python3_host_prog = python_host
+end
+
 -- [[ Setting options ]]
 -- See `:help vim.o`
 -- NOTE: You can change these options as you wish!
@@ -149,8 +156,7 @@ vim.o.splitbelow = true
 --  It is very similar to `vim.o` but offers an interface for conveniently interacting with tables.
 --   See `:help lua-options`
 --   and `:help lua-options-guide`
-vim.o.list = true
-vim.opt.listchars = { tab = '» ', trail = '·', nbsp = '␣' }
+vim.o.list = false
 
 -- Preview substitutions live, as you type!
 vim.o.inccommand = 'split'
@@ -376,6 +382,8 @@ require('lazy').setup({
         { '<leader>m', group = '[M]arkdown' },
         { '<leader>i', group = '[I]nlay' },
         { '<leader>F', group = '[F]lutter' },
+        { '<leader>R', group = '[R]ust' },
+        { '<leader>j', group = '[J]upyter' },
         { '<leader>a', group = '[A]I' },
         { '<leader>h', group = 'Git [H]unk', mode = { 'n', 'v' } },
       },
@@ -718,14 +726,30 @@ require('lazy').setup({
         clangd = {},
         -- gopls = {},
         pyright = {},
-        rust_analyzer = {},
+        rust_analyzer = {
+          -- Use rustup's matching analyzer, not the older Mason binary.
+          cmd = require('custom.rust').analyzer_cmd,
+          -- Neovim 0.11 can pull diagnostics but lacks the refresh handler.
+          capabilities = { workspace = { diagnostics = { refreshSupport = true } } },
+          handlers = { ['workspace/diagnostic/refresh'] = require('custom.rust').refresh_diagnostics },
+          settings = {
+            ['rust-analyzer'] = {
+              check = { command = 'clippy' },
+              cargo = { buildScripts = { enable = true } },
+              procMacro = { enable = true },
+            },
+          },
+        },
         -- ... etc. See `:help lspconfig-all` for a list of all the pre-configured LSPs
         --
         -- Some languages (like typescript) have entire language plugins that can be useful:
         --    https://github.com/pmizio/typescript-tools.nvim
         --
         -- But for many setups, the LSP (`ts_ls`) will work just fine
+        svelte = {},
         ts_ls = {},
+        ltex = {},
+        texlab = {},
 
         lua_ls = {
           -- cmd = { ... },
@@ -762,22 +786,23 @@ require('lazy').setup({
         'jq',
         'prettierd',
         'ruff',
+        'jdtls',
+        'java-debug-adapter',
+        'java-test',
+        'google-java-format',
       })
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 
+      -- Configure servers before Mason enables them (Neovim 0.11+ API).
+      for server_name, server in pairs(servers) do
+        server.capabilities = vim.tbl_deep_extend('force', {}, capabilities, server.capabilities or {})
+        vim.lsp.config(server_name, server)
+      end
+
       require('mason-lspconfig').setup {
-        ensure_installed = {}, -- explicitly set to an empty table (Kickstart populates installs via mason-tool-installer)
-        automatic_installation = false,
-        handlers = {
-          function(server_name)
-            local server = servers[server_name] or {}
-            -- This handles overriding only values explicitly passed
-            -- by the server configuration above. Useful when disabling
-            -- certain features of an LSP (for example, turning off formatting for ts_ls)
-            server.capabilities = vim.tbl_deep_extend('force', {}, capabilities, server.capabilities or {})
-            require('lspconfig')[server_name].setup(server)
-          end,
-        },
+        ensure_installed = {}, -- installs are managed by mason-tool-installer
+        -- Java is started by ftplugin/java.lua with its debug/test bundles.
+        automatic_enable = { exclude = { 'jdtls' } },
       }
     end,
   },
@@ -819,6 +844,30 @@ require('lazy').setup({
         typescript = { 'prettierd', 'prettier', stop_after_first = true },
         python = { 'ruff_format' },
         dart = { 'dart_format' },
+        java = { 'google-java-format' },
+        rust = { 'rustfmt' },
+      },
+    },
+  },
+
+  -- Minuet AI autocompletion (LM Studio)
+  {
+    'milanglacier/minuet-ai.nvim',
+    event = 'InsertEnter',
+    dependencies = { 'nvim-lua/plenary.nvim' },
+    opts = {
+      provider = 'openai_compatible',
+      provider_options = {
+        openai_compatible = {
+          model = 'qwen/qwen3.6-35b-a3b', -- adjust if your model name differs
+          stream = true,
+          end_point = 'http://127.0.0.1:1234/v1/chat/completions',
+          name = 'LM Studio',
+          -- Local servers need no key unless authentication is enabled.
+          api_key = function()
+            return vim.env.LM_STUDIO_API_KEY or 'lm-studio'
+          end,
+        },
       },
     },
   },
@@ -900,7 +949,7 @@ require('lazy').setup({
       },
 
       sources = {
-        default = { 'lsp', 'path', 'snippets', 'lazydev' },
+        default = { 'lsp', 'path', 'snippets', 'lazydev', 'minuet' },
         providers = {
           lazydev = { module = 'lazydev.integrations.blink', score_offset = 100 },
           minuet = { name = 'minuet', module = 'minuet.blink', async = true, score_offset = 50 },
@@ -928,20 +977,15 @@ require('lazy').setup({
     -- change the command in the config to whatever the name of that colorscheme is.
     --
     -- If you want to see what colorschemes are already installed, you can use `:Telescope colorscheme`.
-    'folke/tokyonight.nvim',
-    priority = 1000, -- Make sure to load this before all the other start plugins.
+    'catppuccin/nvim',
+    name = 'catppuccin',
+    priority = 1000,
     config = function()
-      ---@diagnostic disable-next-line: missing-fields
-      require('tokyonight').setup {
-        styles = {
-          comments = { italic = false }, -- Disable italics in comments
-        },
+      require('catppuccin').setup {
+        flavour = 'mocha',
       }
 
-      -- Load the colorscheme here.
-      -- Like many other themes, this one has different styles, and you could load
-      -- any other, such as 'tokyonight-storm', 'tokyonight-moon', or 'tokyonight-day'.
-      vim.cmd.colorscheme 'tokyonight-night'
+      vim.cmd.colorscheme 'catppuccin'
     end,
   },
 
@@ -987,11 +1031,33 @@ require('lazy').setup({
   },
   { -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
+    branch = 'master', -- Keep the configs API; main uses a different setup.
     build = ':TSUpdate',
-    main = 'nvim-treesitter', -- Sets main module to use for opts
+    main = 'nvim-treesitter.configs',
     -- [[ Configure Treesitter ]] See `:help nvim-treesitter`
     opts = {
-      ensure_installed = { 'bash', 'c', 'dart', 'diff', 'html', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'python', 'query', 'vim', 'vimdoc' },
+      ensure_installed = {
+        'bash',
+        'c',
+        'css',
+        'dart',
+        'diff',
+        'html',
+        'java',
+        'javascript',
+        'lua',
+        'luadoc',
+        'markdown',
+        'markdown_inline',
+        'python',
+        'query',
+        'rust',
+        'svelte',
+        'toml',
+        'typescript',
+        'vim',
+        'vimdoc',
+      },
       -- Autoinstall languages that are not installed
       auto_install = true,
       highlight = {

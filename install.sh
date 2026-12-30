@@ -8,18 +8,51 @@ OS="$(uname)"
 echo "=== Dotfiles Bootstrap ==="
 echo "Detected OS: $OS"
 
+# Refuse to touch an existing path unless it is the dotfiles checkout itself.
+# Worktrees use a .git file, so validate with git rather than testing .git as a dir.
+if [[ -L "$DOTFILES" ]]; then
+    echo "Refusing symlink at $DOTFILES" >&2
+    exit 1
+elif [[ -e "$DOTFILES" ]]; then
+    if [[ ! -d "$DOTFILES" ]] || ! checkout_root=$(git -C "$DOTFILES" rev-parse --show-toplevel 2>/dev/null) ||
+       [[ "$checkout_root" != "$(cd "$DOTFILES" && pwd -P)" ]]; then
+        echo "Refusing to replace existing non-checkout path: $DOTFILES" >&2
+        exit 1
+    fi
+fi
+
 # --- Phase 1: System packages ---
 echo "--- Installing system packages ---"
 if [[ "$OS" == "Darwin" ]]; then
-    if ! command -v brew &>/dev/null; then
+    find_brew() {
+        local candidate
+        if command -v brew; then
+            return
+        fi
+        for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+            if [[ -x "$candidate" ]]; then
+                printf '%s\n' "$candidate"
+                return
+            fi
+        done
+        return 1
+    }
+
+    if ! BREW_BIN=$(find_brew); then
         echo "Installing Homebrew..."
-        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-        eval "$(/opt/homebrew/bin/brew shellenv)"
+        BREW_INSTALLER=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)
+        /bin/bash -c "$BREW_INSTALLER"
+        if ! BREW_BIN=$(find_brew); then
+            echo "Homebrew installation completed but brew was not found" >&2
+            exit 1
+        fi
     fi
-    brew install stow git zsh tmux zsh-syntax-highlighting lazygit jq
+    BREW_ENV=$("$BREW_BIN" shellenv)
+    eval "$BREW_ENV"
+    "$BREW_BIN" install stow git zsh tmux zsh-syntax-highlighting lazygit jq
 elif [[ "$OS" == "Linux" ]]; then
     sudo apt update
-    sudo apt install -y stow git zsh tmux zsh-syntax-highlighting curl build-essential jq
+    sudo apt install -y stow git zsh tmux zsh-syntax-highlighting curl build-essential jq fontconfig
     # lazygit isn't in default Ubuntu repos — install from GitHub release
     if ! command -v lazygit &>/dev/null; then
         LAZYGIT_VERSION=$(curl -s "https://api.github.com/repos/jesseduffield/lazygit/releases/latest" | grep -Po '"tag_name": "v\K[^"]*')
@@ -47,11 +80,7 @@ fi
 
 # --- Phase 3: Clone dotfiles ---
 echo "--- Setting up dotfiles ---"
-if [[ ! -d "$DOTFILES/.git" ]]; then
-    if [[ -d "$DOTFILES" ]]; then
-        # Directory exists but isn't a git repo (first-time setup on this machine)
-        rm -rf "$DOTFILES"
-    fi
+if [[ ! -e "$DOTFILES" ]]; then
     git clone "$REPO" "$DOTFILES"
 else
     echo "Dotfiles already cloned, pulling latest..."
@@ -73,7 +102,7 @@ fi
 # --- Phase 5: Oh My Zsh ---
 echo "--- Installing Oh My Zsh ---"
 if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
-    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended --keep-zshrc
 fi
 
 # --- Phase 6: Powerlevel10k ---
@@ -85,14 +114,26 @@ fi
 
 # --- Phase 6b: Nerd Font (MesloLGS NF, recommended for Powerlevel10k) ---
 echo "--- Installing Nerd Font ---"
-FONT_DIR="$HOME/.local/share/fonts"
+if [[ "$OS" == "Darwin" ]]; then
+    FONT_DIR="$HOME/Library/Fonts"
+else
+    FONT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/fonts"
+fi
 mkdir -p "$FONT_DIR"
-if ! ls "$FONT_DIR"/MesloLGS* &>/dev/null; then
-    cd "$FONT_DIR"
-    curl -fLO "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Regular.ttf"
-    curl -fLO "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold.ttf"
-    curl -fLO "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Italic.ttf"
-    curl -fLO "https://github.com/romkatv/powerlevel10k-media/raw/master/MesloLGS%20NF%20Bold%20Italic.ttf"
+FONT_BASE="https://github.com/romkatv/powerlevel10k-media/raw/master"
+for FONT_NAME in "MesloLGS NF Regular.ttf" "MesloLGS NF Bold.ttf" "MesloLGS NF Italic.ttf" "MesloLGS NF Bold Italic.ttf"; do
+    if [[ ! -s "$FONT_DIR/$FONT_NAME" ]]; then
+        FONT_TMP=$(mktemp "$FONT_DIR/.meslo-download.XXXXXX")
+        if curl -fL "$FONT_BASE/${FONT_NAME// /%20}" -o "$FONT_TMP" && [[ -s "$FONT_TMP" ]]; then
+            mv "$FONT_TMP" "$FONT_DIR/$FONT_NAME"
+        else
+            rm -f "$FONT_TMP"
+            echo "Failed to download font: $FONT_NAME" >&2
+            exit 1
+        fi
+    fi
+done
+if [[ "$OS" == "Linux" ]] && command -v fc-cache &>/dev/null; then
     fc-cache -f "$FONT_DIR"
 fi
 
@@ -107,9 +148,17 @@ mkdir -p "$HOME/.zsh"
 # --- Phase 8: Backup and stow ---
 echo "--- Stowing dotfiles ---"
 backup_if_exists() {
+    local backup suffix
+    # Leave existing Stow links in place; restowing is safe on reruns.
     if [[ -e "$1" && ! -L "$1" ]]; then
-        echo "Backing up $1 to $1.bak"
-        mv "$1" "$1.bak"
+        backup="$1.bak"
+        suffix=1
+        while [[ -e "$backup" || -L "$backup" ]]; do
+            backup="$1.bak.$suffix"
+            ((suffix += 1))
+        done
+        echo "Backing up $1 to $backup"
+        mv "$1" "$backup"
     fi
 }
 

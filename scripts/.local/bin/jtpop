@@ -1,35 +1,11 @@
 #!/usr/bin/env bash
-#
-ZOXIDE_RESULT=$(zoxide query -l | fzf --reverse )
 
-# if empty exit
-if [ -z "$ZOXIDE_RESULT" ]; then
-	exit 0
+source "$(dirname "$0")/jt-common" || exit 1
+
+if ! zoxide_result=$(zoxide query -l | fzf --reverse); then
+  exit 0
 fi
+[ -n "$zoxide_result" ] || exit 0
 
-# Get directory name
-DIR=$(basename $ZOXIDE_RESULT)
-
-# Lookup tmux session name
-TMUX_SESSION=$(tmux list-sessions | grep $DIR | awk '{print $1}')
-TMUX_SESSION=${TMUX_SESSION//:/} echo "$TMUX_SESSION"
-#
-if [ -z "$TMUX" ]; then
-
-	if [ -z "$TMUX_SESSION" ]; then
-		cd $ZOXIDE_RESULT
-		tmux new-session -s $DIR
-	else
-		tmux attach -t $TMUX_SESSION
-	fi
-else
-	if [ -z "$TMUX_SESSION" ]; then
-		cd $ZOXIDE_RESULT
-		tmux new-session -d -s $DIR
-		tmux switch-client -t $DIR
-	else
-		tmux switch-client -t $TMUX_SESSION
-	fi
-fi
-	
-
+resolved_path=$(_jt_resolve_path "$zoxide_result") || exit 0
+_jt_open_path "$resolved_path"

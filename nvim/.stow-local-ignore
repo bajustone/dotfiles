@@ -1,0 +1,22 @@
+# Preserve GNU Stow's built-in ignore list.
+RCS
+.+,v
+CVS
+\.\#.+
+\.cvsignore
+\.svn
+_darcs
+\.hg
+\.git
+\.gitignore
+\.gitmodules
+.+~
+\#.*\#
+^/README.*
+^/LICENSE.*
+^/COPYING
+
+# Keep repository documentation and tests out of the installed config.
+^/JUPYTER\.md$
+^/RUST\.md$
+^/tests$
