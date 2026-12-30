@@ -306,10 +306,12 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (rows >= 24) out.push(fg(DIVIDER, "─".repeat(width)));
     // Whole items only, the most useful first.
     const items = hint.split(" · ");
+    // Keep the whole chord menu at 80 columns without cutting an item.
+    const compact = typed !== undefined && visibleWidth(badge + hint) >= width;
     let help = "";
     for (let n = items.length; n > 0 && !help; n--) {
       const some = (roomy || reading || typed !== undefined || color === "accent"
-        ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(" · ");
+        ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(compact ? "  " : " · ");
       if (visibleWidth(badge + some) < width) help = some;
     }
     out.push(sides(badge, open ? "" : fg("muted", help), width));

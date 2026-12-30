@@ -194,12 +194,14 @@ The [fleet, Agents tab and `F7`](#follow-concurrent-work) show live state, with 
 
 Open it with `Ctrl-S y` from any workspace pane, `Space ph` in Neovim or Pi Normal mode, or `source-first --timeline`. Times are UTC.
 
+For example, after switching back to a project, press `/`, type its name and `check`, then press Enter. Inspect a result with Enter or compare it with disk using `v`. To find the preceding work, filter by the task instead. The short suffix after the task distinguishes projects with similar names; details show the full project identifier.
+
 | In the timeline | Action |
 | --- | --- |
 | `j` / `k` or arrows | Move, or scroll the details |
-| `/` | Filter. Enter keeps the filter, Esc cancels the edit. |
+| `/` | Filter by project, task, kind, state, tool, runner or reference. All words must match. Enter keeps the filter, Esc cancels the edit. |
 | `Enter` | Inspect the selected row; press again to go back |
-| `v` | Compare a saved check with the checkout you opened the timeline from, as it is now. It never reruns the check. |
+| `v` | Compare a saved check with the checkout you opened the timeline from. Moving, refreshing or closing cancels the comparison. It never reruns the check. |
 | `r` | Refresh. The list does not update itself. |
 | `Esc` / `q` | Close. In details, `Esc` goes back first. |
 
@@ -218,7 +220,8 @@ source-first --history --help               # also --limit and --json
 **Read it as observations, not ground truth.**
 
 - Recording is on by default in paired Source First workspaces, for newly observed events only. Nothing is backfilled or replayed.
-- It is best effort. Older panes, missing extensions and storage problems leave gaps. A missing row proves nothing, and a child that stops appearing has not necessarily finished.
+- Look for lead state changes, child reports, tool holds and releases, results of `edit`, `write`, `bash` and `apply_patch`, published review checkpoints and local check outcomes. A tool returning is not proof of a file change.
+- Recording is best effort. Older panes, missing extensions, clipped reports and storage problems leave gaps. A missing row proves nothing. Pi reports active children and background outcomes with different identifiers, so their references cannot be joined. A child that stops appearing has not necessarily finished.
 - A check row is the outcome at completion. To claim a pass now, verify the current files. `v` and `--compare` report `matched`, `stale` or `unverified` (`v` can also say `other checkout`), with the same coverage limits as [local checks](#review-and-manual-edits).
 - A row does not say who wrote a change. Git holds the review checkpoints; history only refers to one by ID, and it may since have been replaced or removed.
 

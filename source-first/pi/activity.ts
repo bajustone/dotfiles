@@ -15,6 +15,7 @@ type Fleet = {
   omitted: number;
   partial: boolean;
   recentComplete: boolean;
+  running: readonly string[];
 };
 type Payload =
   | { kind: "lead"; state: Exclude<LeadState, "idle"> }
@@ -41,9 +42,10 @@ export class ActivityObserver {
   private writing?: ChildProcess;
   private lastFleet?: string;
   private recentBaseline = false;
-  private children = new Map<string, ChildState>();
+  private children = new Map<string, ChildState | "pending">();
 
-  constructor(private ctx: Pick<ExtensionContext, "cwd" | "sessionManager">, private lastLead: LeadState) {
+  constructor(private ctx: Pick<ExtensionContext, "cwd" | "sessionManager">, private lastLead: LeadState,
+    private readonly roster: string) {
     this.session = ctx.sessionManager.getSessionId();
     this.cwd = ctx.cwd;
   }
@@ -63,9 +65,17 @@ export class ActivityObserver {
       else this.record({ kind: "fleet", state, count: fleet.total, omitted: fleet.omitted });
     }
     if (!fleet) return;
+    // Even when a long conversation's recent list is always clipped, we
+    // can recognize a transition we actually saw on the same async run.
+    // Never match these IDs to a live fleet key, even by display name.
+    for (const key of fleet.running) {
+      const ref = this.ref(key);
+      if (this.children.has(ref) || this.children.size < identityLimit) this.children.set(ref, "pending");
+    }
     for (const [key, state] of new Map(fleet.rows.map(row => [row.key, row.state]))) {
       if (state !== "active" && !isTerminalState(state)) continue;
-      const ref = this.ref(key);
+      // The extension can reuse opaque fleet keys on reload.
+      const ref = this.ref(state === "active" ? this.roster + ":" + key : key);
       const previous = this.children.get(ref);
       if (state === previous || (previous === undefined && this.children.size >= identityLimit)) continue;
       this.children.set(ref, state);

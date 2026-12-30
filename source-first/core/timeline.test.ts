@@ -21,7 +21,7 @@ type Input = string | (() => string);
 async function popup(
   input: Input[],
   load: () => HistoryView,
-  compare: (row: HistoryRow) => Comparison = () => "unverified",
+  compare: Parameters<typeof showTimeline>[1] = () => "unverified",
   size: () => string = () => "24 100",
 ) {
   const streams = [process.stdin, process.stdout];
@@ -72,12 +72,38 @@ test("timeline freezes newest-first observations and keeps the selected identity
     () => { stored.rows.unshift(row(4)); return "r"; }, "\x1b", "", "q",
   ], load);
   expect(load).toHaveBeenCalledTimes(2);
-  expect(frames[0]).toContain("▎12-30 14:03  lead:done  source-first-123456789abc / main");
-  expect(frames[0]).toContain("12-30 14:02  lead:done  source-first-abcdef012345 / main");
+  expect(frames[0]).toMatch(/▎12-30 14:03:00  Lead done +source-first \/ main · 89abc/);
+  expect(frames[0]).toMatch(/12-30 14:02:00  Lead done +source-first \/ main · 12345/);
   expect(frames.some((frame) => frame.includes("Entry: c2e522f1"))).toBe(true);
   expect(frames.some((frame) => frame.includes("Entry: 0011ffbb"))).toBe(true);
-  expect(frames.at(-1)).toContain("▎12-30 14:02  lead:done  source-first-abcdef012345 / main");
+  expect(frames.at(-1)).toMatch(/▎12-30 14:02:00  Lead done +source-first \/ main · 12345/);
   expect(frames[0]).toContain("Not live · UTC");
+});
+
+test("refresh after clear closes a reused row's detail and idle ticks don't spawn stty", async () => {
+  const stored = view(row(1));
+  let sizes = 0;
+  const frames = await popup(["\r", "", "", () => { stored.rows = [row(1, { task: "new" })]; return "r"; }, "q"],
+    () => stored, undefined, () => { sizes++; return "24 100"; });
+  expect(sizes).toBe(1);
+  expect(frames.at(-1)).toContain("source-first / new");
+  expect(frames.at(-1)).not.toContain("Project:");
+});
+
+test("navigation, refresh and quit cancel slow comparisons; late replies stay hidden", async () => {
+  const signals: AbortSignal[] = [];
+  const replies: ((value: Comparison) => void)[] = [];
+  const frames = await popup(["v", "j", "kv", "r", "v", () => {
+    replies[0]("matched");
+    replies[1]("stale");
+    return "";
+  }, "", "", "q"], () => view(check, row(3)), (_, signal) => {
+    signals.push(signal);
+    return new Promise<Comparison>((resolve) => replies.push(resolve));
+  });
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true]);
+  expect(frames.some((frame) => frame.includes("Saved check comparison:"))).toBe(false);
+  replies[2]("unverified");
 });
 
 test("timeline filters project, task, kind, state and investigation references; Escape cancels edits", async () => {
@@ -124,10 +150,10 @@ test("timeline compares saved evidence only on v and suppresses replies after na
 test("timeline redraws on resize and clamps page movement without overfilling the terminal", async () => {
   let dimensions = "10 42";
   const frames = await popup([
-    "\x1b[6~", () => { dimensions = "6 25"; return ""; }, "\x1b[5~", "q",
+    "\x1b[6~", () => { dimensions = "6 25"; process.emit("SIGWINCH"); return ""; }, "\x1b[5~", "q",
   ], () => view(...Array.from({ length: 8 }, (_, i) => row(8 - i, { task: "a-long-running-feature-task" }))),
   undefined, () => dimensions);
-  expect(frames[0]).toContain("123456789abc / a-long");
+  expect(frames[0]).toContain("source-first / a-long");
   expect(frames[1]).toContain("▎12-30 14:06");
   expect(frames.at(-2)).toContain("▎12-30 14:06");
   expect(frames.at(-1)).toContain("▎12-30 14:07");
@@ -148,7 +174,7 @@ test("timeline handles empty and unavailable snapshots and keeps history visible
   });
   expect(frames[0]).toContain("No saved observations yet.");
   expect(frames[1]).toContain("Recording off");
-  expect(frames[1]).toContain("source-first-123456789abc / main");
+  expect(frames[1]).toContain("source-first / main · 89abc");
   expect(frames[2]).toContain("Project: source-first-123456789abc");
   expect(frames[3]).toContain("Recording is off; no saved observations.");
   expect(frames[4]).toContain("Activity history unavailable.");

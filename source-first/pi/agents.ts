@@ -44,6 +44,7 @@ function project(data: Data) {
   }
   const omitted = fleet.totalActive - rows.length;
   const recent = data.asyncSnapshot;
+  const running: string[] = [];
   let partial = false, recentComplete = false;
   if (object(recent) && recent.version === 1 && Array.isArray(recent.runs)) {
     const limits = recent.omitted;
@@ -52,7 +53,9 @@ function project(data: Data) {
     recentComplete = !partial && recent.runs.every(r => object(r) && typeof r.id === "string" && !!r.id && typeof r.state === "string") &&
       new Set(recent.runs.map(r => r.id)).size === recent.runs.length;
     for (const r of recent.runs.slice(0, 12)) {
-      if (!object(r) || typeof r.id !== "string" || !isTerminalState(String(r.state))) continue;
+      if (!object(r) || typeof r.id !== "string" || !r.id) continue;
+      if (r.state === "running" || r.state === "queued") running.push("recent:" + r.id);
+      if (!isTerminalState(r.state)) continue;
       const name = clean(r.agent) || clean(r.label) || "Background run";
       rows.push({
         key: "recent:" + r.id,
@@ -69,7 +72,7 @@ function project(data: Data) {
     row.title += " · #" + (i + 1);
     row.name += " · #" + (i + 1);
   }
-  return { rows, total: fleet.totalActive, omitted, partial, recentComplete };
+  return { rows, total: fleet.totalActive, omitted, partial, recentComplete, running };
 }
 
 export class Agents {
@@ -143,7 +146,7 @@ export class Agents {
 
   startActivity() {
     if (this.stopped || this.activity || this.ctx.sessionManager.getSessionId() !== this.id) return;
-    this.activity = new ActivityObserver(this.ctx, this.status);
+    this.activity = new ActivityObserver(this.ctx, this.status, this.roster);
     if (this.sampled) this.activity.fleet(this.summary);
   }
 

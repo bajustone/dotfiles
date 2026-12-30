@@ -236,7 +236,7 @@ export function setHistoryEnabled(enabled: boolean): void {
     locked(home, () => {
       const path = join(home, "off"),
         marked = lstat(path) !== undefined;
-      if (enabled && marked) unlinkSync(path);
+      if (enabled && marked && present(path)) unlinkSync(path);
       if (!enabled && !marked)
         closeSync(
           openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600),

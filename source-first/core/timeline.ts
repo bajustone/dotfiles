@@ -24,39 +24,46 @@ function stateColor(state: string): string {
   if (["error", "failed", "timeout", "rejected"].includes(state)) return mocha.red;
   if (["partial", "unknown", "unavailable", "waiting", "paused", "stopped", "interrupted"].includes(state))
     return mocha.amber;
-  if (["passed", "complete", "done", "saved", "returned", "released"].includes(state)) return mocha.green;
+  if (state === "passed") return mocha.text; // A historical pass is not a current green check.
+  if (["complete", "done", "saved", "returned", "released"].includes(state)) return mocha.green;
   return mocha.blue;
 }
 
 function projectTask(row: HistoryRow, cells: number): string {
-  const project = safe(row.project), task = safe(row.task);
-  const full = `${project} / ${task}`;
-  if (width(full) <= cells) return full;
-  if (cells < 7) return fit(`${project.slice(-2)}:${task}`, cells);
-  const separator = cells < 25 ? "/" : " / ";
-  const budget = cells - width(separator);
-  const taskCells = Math.min(width(task), Math.max(3, Math.floor((budget - 12) / 2)));
-  const projectCells = budget - taskCells;
-  const suffix = /-[0-9a-f]{12}$/.exec(project)?.[0];
-  const short = width(project) <= projectCells || !suffix
-    ? fit(project, projectCells)
-    : projectCells > 13
-      ? fit(project.slice(0, -13), projectCells - 13) + suffix
-      : "…" + suffix.slice(1 - projectCells);
-  return short + separator + fit(task, taskCells);
+  const label = safe(row.project).replace(/-[0-9a-f]{12}$/, "");
+  const task = safe(row.task);
+  const suffix = " · " + safe(row.project.slice(-5));
+  const room = cells - width(suffix) - 3;
+  if (room < 6) return fit(label + "/" + task, cells);
+  const taskRoom = Math.min(width(task), Math.max(Math.floor(room / 2), room - width(label)));
+  return fit(label, room - taskRoom) + " / " + fit(task, taskRoom) + suffix;
+}
+
+function summary(row: HistoryRow) {
+  switch (row.kind) {
+    case "fleet": return row.state === "unknown" ? "Children unknown"
+      : `${row.count} active ${row.count === 1 ? "child" : "children"}` + (row.state === "partial" ? " · partial" : "");
+    case "tools": return "Lead tools " + row.state;
+    case "lead": return "Lead " + row.state;
+    case "review": return "Checkpoint " + row.state;
+    case "child": return `Child ${row.state} · ${row.ref?.slice(0, 6)}`;
+    case "tool": return `${row.tool} · ${row.state}`;
+    case "check": return `${row.runner} check · ${row.state === "timeout" ? "timeout/124" : row.state}`;
+  }
 }
 
 function listing(row: HistoryRow, cells: number, selected: boolean, stacked: boolean): Line[] {
-  const stamp = new Date(row.at).toISOString().slice(5, 16).replace("T", " ");
-  const date = cells < 24 ? stamp.slice(6) : stamp;
+  const stamp = new Date(row.at).toISOString().slice(5, 19).replace("T", " ");
+  const date = cells < 24 ? stamp.slice(6, 11) : cells < 48 ? stamp.slice(0, 11) : stamp;
   const marker = selected ? "▎" : " ";
-  const status = `${safe(row.kind)}:${safe(row.state)}`;
+  const status = safe(summary(row));
+  const color = stateColor(row.state);
   if (stacked) return [
-    { text: `${marker}${date}  ${status}`, color: stateColor(row.state), selected },
+    { text: `${marker}${date}  ${status}`, color, selected },
     { text: ` ${projectTask(row, cells - 1)}`, selected },
   ];
-  const prefix = `${marker}${date}  ${status}  `;
-  return [{ text: prefix, tail: projectTask(row, cells - width(prefix)), color: stateColor(row.state), selected }];
+  const prefix = `${marker}${date}  ${status.padEnd(26)}  `;
+  return [{ text: prefix, tail: projectTask(row, cells - width(prefix)), color, selected }];
 }
 
 function wrap(text: string, cells: number): string[] {
@@ -87,6 +94,10 @@ function details(row: HistoryRow, cells: number): Line[] {
       ? "Active children: unavailable"
       : `Active children reported: ${row.count}${row.state === "partial" ? " (partial)" : ""}`);
     if (row.omitted !== undefined) add(`Children omitted: ${row.omitted}`);
+  }
+  if (row.kind === "child") {
+    add(row.state === "active" ? "Fleet observation, not a run ID." : "Reported background outcome.");
+    add("Fleet and outcome references are separate.", mocha.muted);
   }
   if (row.kind === "tool" && row.tool) add(`Tool: ${row.tool}`);
   if (row.kind === "check") {
@@ -138,12 +149,20 @@ function tty(...args: string[]): string {
   return result.stdout.trim();
 }
 
-export async function showTimeline(load: () => HistoryView, compare: (row: HistoryRow) => Comparison): Promise<void> {
+export async function showTimeline(
+  load: () => HistoryView,
+  compare: (row: HistoryRow, signal: AbortSignal) => Comparison | Promise<Comparison>,
+): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return; // The CLI owns plain listing.
   const saved = tty("-g");
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   let left = false, alternate = false;
   const leave = () => { left = true; };
+  // stty is a subprocess: don't spawn one for every idle read timeout.
+  let size: [number, number] | undefined;
+  const resized = () => { size = undefined; };
+  process.on("SIGWINCH", resized);
+  let pending: { controller: AbortController; result?: Comparison | "unavailable" } | undefined;
   for (const signal of signals) process.on(signal, leave);
   try {
     // Timed reads distinguish a standalone Escape and allow resize redraws.
@@ -153,8 +172,12 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
     let index: { row: HistoryRow; search: string }[] = [], matches: HistoryRow[] = [];
     let selected: number | undefined, at = 0, top = 0, scroll = 0;
     let detail = false, query = "", editing: { query: string; selected?: number } | undefined;
-    let message = "", pending: { row: HistoryRow; result?: Comparison | "unavailable" } | undefined;
-    const invalidate = () => { message = ""; pending = undefined; };
+    let message = "";
+    const invalidate = () => {
+      pending?.controller.abort();
+      pending = undefined;
+      message = "";
+    };
     const filter = () => {
       const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       matches = index.filter(({ search }) => terms.every((term) => search.includes(term))).map(({ row }) => row);
@@ -169,9 +192,15 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
         search: [row.project, row.task, row.kind, row.state, row.session, row.entry, row.ref, row.tool, row.runner]
           .join(" ").toLowerCase(),
       })) ?? [];
-      const previous = selected;
+      const previous = matches[at];
+      // IDs can be reused after the database is cleared.
+      if (previous && !index.some(({ row }) => row.id === previous.id && row.at === previous.at &&
+          row.project === previous.project && row.task === previous.task)) {
+        selected = undefined;
+        detail = false;
+      }
       filter();
-      detail = detail && matches[at]?.id === previous;
+      detail = detail && matches[at]?.id === previous?.id;
       scroll = 0;
       return snapshot ? (snapshot.enabled ? "enabled" : "disabled") : "unavailable";
     };
@@ -179,7 +208,7 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
     const keys = new TimelineKeys(), buffer = Buffer.alloc(512);
     let last = "";
     while (!left) {
-      const [cols, rows] = terminalSize(0);
+      const [cols, rows] = size ??= terminalSize(0);
       const cells = Math.max(1, cols - 1);
       const stacked = cells < 74 && rows > 4;
       const find = query || editing ? ` / ${safe(query)}${editing ? "▏" : ""}` : "";
@@ -198,7 +227,7 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
       const status = message || (pending ? "Comparing saved evidence… no rerun" :
         `${availability === "disabled" ? "Recording off · " : ""}Not live · UTC · ` +
         `${matches.length}${query && matches.length !== index.length ? `/${index.length}` : ""} saved`);
-      const header = [line(" Activity history · outcomes aren't approvals", mocha.title)];
+      const header = [line(" Activity history" + (pending || message ? " · Not live" : ""), mocha.title)];
       if (rows > 3) header.push(line(status, pending || message ? mocha.blue : mocha.muted));
       if (find && rows > 4) header.push(line(find, mocha.blue));
       const foot = rows - header.length >= 2 ? footer.slice(0, Math.max(1, rows - header.length - 2)) : [];
@@ -237,10 +266,7 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
         process.stdout.write("\x1b[H\x1b[2J" + frame);
         last = frame;
       }
-      if (pending && pending.result === undefined) {
-        try { pending.result = compare({ ...pending.row }); } catch { pending.result = "unavailable"; }
-      }
-      // The callback is synchronous. Consume queued keys before publishing its answer.
+      // Consume queued navigation before publishing a completed comparison.
       const count = fs.readSync(0, buffer, 0, buffer.length, null);
       for (const { key, pasted } of keys.read(buffer.subarray(0, count))) {
         if (!pasted && (key === "\x03" || key === "\x04")) { leave(); break; }
@@ -271,7 +297,18 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
         } else if (key === "v" && matches[at]?.kind === "check" && !pending) {
           const check = matches[at];
           message = check.digest ? "" : "No comparable saved evidence";
-          if (check.digest) pending = { row: check };
+          if (check.digest) {
+            const request = pending = { controller: new AbortController() };
+            // Never attach a late answer to a different row.
+            void (async () => {
+              try {
+                const result = await compare({ ...check }, request.controller.signal);
+                if (pending === request) pending.result = result;
+              } catch {
+                if (pending === request) pending.result = "unavailable";
+              }
+            })();
+          }
         } else {
           const step = detail ? height : page;
           const delta = ["j", "\x1b[B", "\x1bOB"].includes(key) ? 1 : ["k", "\x1b[A", "\x1bOA"].includes(key) ? -1
@@ -293,6 +330,8 @@ export async function showTimeline(load: () => HistoryView, compare: (row: Histo
       if (!left) await new Promise<void>((resolve) => setImmediate(resolve));
     }
   } finally {
+    pending?.controller.abort();
+    process.off("SIGWINCH", resized);
     try { tty(saved); }
     finally {
       for (const signal of signals) process.off(signal, leave);

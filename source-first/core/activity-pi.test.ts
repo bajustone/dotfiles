@@ -27,8 +27,8 @@ const ctx = { cwd: process.cwd(), sessionManager: {
 const active = { key: "secret-active-key", agent: "secret-agent", goal: "secret-goal", model: "secret-model" };
 const old = { id: "secret-old-id", state: "complete", label: "secret-label" };
 const unseenOld = { id: "secret-hidden-id", state: "failed" };
-const observed = { id: "secret-new-id", state: "paused" };
-let entries = [active], runs = [old], limited = true;
+const observed = { id: "secret-new-id", state: "running" };
+let entries = [active], runs = [observed, old], limited = true;
 bus.on(rpc + "request", r => {
   assert.deepEqual(r.params, {});
   const data = r.method === "ping" ? {
@@ -73,9 +73,13 @@ const connect = () => listen(ctx, new Tray(), () => true, () => {}, agents, () =
     await agents.snapshot();
     await until(() => rows().length === 2);
     await agents.snapshot();
-    runs = [unseenOld, old]; limited = false;
+    // Activity can finish while the recent projection is still clipped.
+    observed.state = "paused";
+    runs = [observed, unseenOld, old];
     await agents.snapshot();
-    runs = [observed, unseenOld, old]; entries = [];
+    limited = false;
+    await agents.snapshot();
+    entries = [];
     await agents.snapshot();
     linked = false;
     await agents.snapshot();

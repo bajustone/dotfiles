@@ -199,9 +199,9 @@ def exercise(tmp):
     client = None
     try:
         names = []
-        for label in ('billing-api', 'web-app', 'dotfiles'):
-            root = tmp / label
-            root.mkdir()
+        work = tmp / 'space #here' / 'billing-api'
+        for root in (work, tmp / 'web-app', tmp / 'dotfiles'):
+            root.mkdir(parents=True)
             names.append(run(LAUNCHER, '--detach', root))
         recent = tmp / 'recent-only'
         recent.mkdir()
@@ -291,7 +291,6 @@ def exercise(tmp):
 
         # The activity popup needs this pane's checkout for v, not tmux's
         # process cwd or a path recovered from persisted history.
-        work = tmp / 'billing-api'
         run('git', 'init', '-q', work)
         run('git', '-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'init')
         helper = ROOT / 'source-first/run'
@@ -306,9 +305,38 @@ def exercise(tmp):
         client.seen = b''
         client.press('v')
         client.wait('comparison: matched')
+        client.press('\r')
+        client.wait('Evidence at completion: matched')
+        client.press('\r')
+
+        # Block a Git grandchild of the evidence reader. Quit must neither
+        # wait for the 12s deadline nor leave that grandchild behind.
+        blocked = tmp / 'blocked'
+        git = stubs / 'git'
+        git.write_text(f'#!/bin/sh\nif [ "$1" = --no-optional-locks ]; then\n'
+                       f'  echo $$ > "{blocked}"\n  exec sleep 8\nfi\nexec "{shutil.which("git")}" "$@"\n')
+        git.chmod(0o755)
+        client.seen = b''
+        client.press('v')
+        until(lambda: blocked.exists() and blocked.stat().st_size)
+        pid = int(blocked.read_text())
+        os.kill(pid, 0)
+        began = time.monotonic()
         client.press('q')
         until(lambda: subprocess.run(['pgrep', '-f', re.escape(str(ROOT / 'source-first/bootstrap.ts')) + ' .* cli --timeline$'],
                                      stdout=subprocess.DEVNULL).returncode != 0)
+
+        def gone():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        until(gone)
+        assert time.monotonic() - began < 3
+        git.unlink()
+        print('PASS: quitting during a slow comparison cancels the reader and its Git child')
         assert focus() == here and shape() == before
         assert 'draft stays here' in mx('capture-pane', '-pt', destination)
         print('PASS: Ctrl-S y shows history, compares from the invoking checkout and preserves all panes and drafts')

@@ -155,6 +155,8 @@ test("off can be chosen before anything is recorded, and an unusual marker is st
   setHistoryEnabled(true);
   symlinkSync(join(root, "missing"), join(home, "off"));
   appendHistory([event()]);
+  expect(() => setHistoryEnabled(true)).toThrow(new Error(UNAVAILABLE));
+  expect(lstatSync(join(home, "off")).isSymbolicLink()).toBe(true);
   expect(readHistory()).toEqual({ enabled: false, rows: [] });
 });
 
