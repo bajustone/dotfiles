@@ -130,7 +130,7 @@ Install once with `source-first --setup-pi`, then check `source-first --doctor`.
 | Enter on a tool call | Open or close its output |
 | `Esc` / `i` | Cancel a selection, go back to Normal, or go straight to Insert |
 
-Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prompt Normal mode). **↓ New below** means new output arrived without moving your cursor or selection. `G` jumps to it. This reader needs Pi's full-screen mode. In regular mode, use the tmux copy mode (`Ctrl-S [`, with Vi keys).
+Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prompt Normal mode). **↓ New below** means new output arrived without moving your cursor or selection. `G` jumps to it. In Pi's regular screen mode, `Space c` opens tmux copy mode instead. Use Vi motions, `Space` or `V` to select, `Enter` to copy to tmux's paste buffer, and `q` to leave.
 
 **Pop-ups:** the preview, `/` commands, `@` paths, agents, tools, mentioned code and staged source open over the conversation. They only draw: your draft and undo history stay in the prompt.
 
