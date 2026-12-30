@@ -283,7 +283,7 @@ The bottom bar shows the keys for the current tab. References are a snapshot: `r
 
 **`Space gd` shows one row per change.** Read removed lines in red above new lines in green. Use `j` / `k` or `]h` / `[h` to walk forward or back across files, `Ctrl-D` / `Ctrl-U` to scroll the preview, `Enter` to open the actual file at the change, or `Esc` to return to your previous view. `Ctrl-O` jumps back after opening.
 
-**`S` switches comparisons** and remembers your choice. **Since your message** compares disk just before your last message to disk now, even if the changes were committed. **Uncommitted** compares HEAD to disk and is the default without a message snapshot. Both include non-ignored new files and edits by **any** writer, not unsaved buffers. `●` marks an unsaved draft; `!` marks a Git conflict.
+**`S` switches comparisons** and remembers your choice. **Since your message** compares the saved files just before the message that started the run with the saved files now, even if they were committed. **Uncommitted** compares HEAD to disk and is the default without a message snapshot. If only the index version differs from HEAD, that row says `staged only`. Both include non-ignored new files and edits by **any** writer, not unsaved buffers. `●` marks an unsaved draft; `!` marks a Git conflict.
 
 | Neovim | Action |
 | --- | --- |

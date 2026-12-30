@@ -73,7 +73,9 @@ local function draw(d, at)
   local room = math.max(5, api.nvim_win_get_width(d.win) - more - less - 14)
   for i, row in ipairs(all.rows) do
     local name = (row.file.old and row.file.old .. ' → ' or '') .. row.path .. (row.line and ':' .. row.line or '')
-    rows[i] = { fn.strtrans(name), fn.strtrans(fn.strcharpart(row.symbol or row.text or '', 0, room)), '' }
+    local detail = row.symbol or row.text or ''
+    if row.file.staged_only then detail = 'staged only · ' .. detail end
+    rows[i] = { fn.strtrans(name), fn.strtrans(fn.strcharpart(detail, 0, room)), '' }
   end
   lines, spans = drawer.columns(rows)
   for i, row in ipairs(all.rows) do
@@ -158,6 +160,7 @@ local function relist(d) list(d, { selected(d) or left }) end
 
 local function patch(d, row, mode)
   if not row or not alive(d) then return end
+  if mode == 'all' and row.file and row.file.staged_only then mode = 'staged' end
   d.view, d.row, d.mode = 'patch', row, mode
   preview.hide()
   d.revision = d.revision + 1
@@ -279,7 +282,7 @@ local function share_patch(d, visual)
   if d.view == 'list' then
     local row = selected(d)
     local request = row and share_change(row)
-    if request then request.side = d.all.scope; SourceFirstPi.send(request) end
+    if request then request.side = row.file.staged_only and 'staged' or d.all.scope; SourceFirstPi.send(request) end
     return
   end
   local lines = api.nvim_buf_get_lines(d.buf, 0, -1, false)

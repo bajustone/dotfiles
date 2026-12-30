@@ -253,7 +253,7 @@ def exercise(tmp, tree, runtime):
         terminal.press(ESC)
         wait('main:PI', 'NORMAL')
         guide('PI')
-        terminal.press('i')
+        terminal.press('A')
         wait('main:PI', 'INSERT', 'explain the main change')
         move(LEFT, 'main:SOURCE')
         guide('SOURCE')
