@@ -4,6 +4,7 @@
   "appearance": "dark",
   "vars": {
     "crust": "#11111b",
+    "inset": "#151520",
     "mantle": "#181825",
     "base": "#1e1e2e",
     "panel": "#27273b",
@@ -46,8 +47,8 @@
     "customMessageBg": "selection",
     "customMessageText": "text",
     "customMessageLabel": "mauve",
-    "toolPendingBg": "pending",
-    "toolSuccessBg": "added",
+    "toolPendingBg": "inset",
+    "toolSuccessBg": "inset",
     "toolErrorBg": "removed",
     "toolTitle": "teal",
     "toolOutput": "muted",
