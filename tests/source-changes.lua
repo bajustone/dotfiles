@@ -22,6 +22,21 @@ local function shows(part)
   local display = screen()
   assert(display:find(part, 1, true), part .. ':\n' .. display)
 end
+if vim.env.SF_REOPEN then
+  keys(' gd')
+  wait(function() return row('alpha.lua:1') end)
+  assert(fn.line('$') == 1 and vim.g.sf_review and vim.g.sf_changes == 'clean')
+  shows('Since review checkpoint')
+  shows('− return "after"')
+  shows('1 + after reload')
+  keys('S')
+  wait(function() return row('Nothing uncommitted') end)
+  keys('S')
+  wait(function() return row('alpha.lua:1') end)
+  keys('q')
+  print('ok: restarted without Pi, checkpoint survives commits; S skips absent message')
+  return
+end
 local function here()
   return { api.nvim_get_current_win(), api.nvim_get_current_buf(), fn.winsaveview(), fn.bufnr('#'), fn.getjumplist(),
     fn.getpos("'a"), fn.getreg('a'), vim.wo.scrolloff, vim.wo.wrap, vim.wo.number, vim.wo.relativenumber,
@@ -146,3 +161,56 @@ vim.cmd.tabprevious()
 assert(not preview() and vim.deep_equal(original, here()), vim.inspect({ original, here() }))
 assert(vim.bo.modified and vim.b.changedtick == tick and fn.getline(1) == 'my draft' and fn.readfile('beta.txt')[1] == 'same buffer')
 print('ok: same-file Enter follows saved and unsaved edits; focus, tabs and :q never cover or lose the draft')
+
+-- Pin what is already under review. Neither cancelling nor another message may advance it.
+local confirm, send = fn.confirm, SourceFirstPi.send
+local question, accept, request
+fn.confirm = function(prompt, buttons, default)
+  assert(default == 1 and buttons:find('&Cancel', 1, true) == 1 and prompt:find('Unsaved edits are excluded', 1, true))
+  question = prompt
+  return accept and 2 or 1
+end
+SourceFirstPi.send = function(value) request = value end
+keys(' gd')
+wait(function() return row('beta.txt:33') end)
+keys('P')
+assert(question:find('before your message', 1, true))
+assert(fn.glob(vim.env.XDG_STATE_HOME .. '/source-first/reviews/*/mark') == '')
+accept = true
+keys('P')
+wait(function() return screen():find('Since review checkpoint', 1, true) end)
+assert(row('beta.txt:33') and fn.search('earlier', 'n') == 0)
+keys(' pa')
+assert(request.side == 'review' and request.first == 33 and request.text:find('-30\n+replacement', 1, true), vim.inspect(request))
+assert(not request.text:find('my draft', 1, true))
+keys('S')
+wait(function() return screen():find('Since your message at', 1, true) end)
+assert(vim.system({ 'python3', '-B', vim.env.SF_TURNS, 'mark' }):wait().code == 0)
+api.nvim_exec_autocmds('FocusGained', {})
+wait(function() return screen():find('Baseline changed since this list was made', 1, true) end)
+keys('r')
+wait(function() return row('No changes since your message') end)
+keys('S')
+wait(function() return fn.search('staged only', 'n') ~= 0 end)
+keys('S')
+wait(function() return screen():find('Since review checkpoint', 1, true) end)
+assert(fn.search('staged only', 'n') == 0 and fn.search('beta.txt:33', 'cw') > 0)
+keys('v')
+wait(function() return fn.getline(1):find('HEAD → disk', 1, true) end)
+keys('q')
+assert(row('beta.txt:33'))
+fn.writefile({ 'later' }, 'gamma.txt')
+api.nvim_exec_autocmds('FocusGained', {})
+wait(function() return screen():find('Files changed since this list was made', 1, true) end)
+keys('r')
+wait(function() return row('beta.txt:33') and not screen():find('Files changed since', 1, true) end)
+accept = false
+keys('A')
+assert(question:find('Replace', 1, true) and question:find('disk now', 1, true) and row('beta.txt:33'))
+accept = true
+keys('A')
+wait(function() return row('No changes since review checkpoint') end)
+keys('q')
+fn.confirm, SourceFirstPi.send = confirm, send
+assert(vim.bo.modified and vim.b.changedtick == tick and fn.getline(1) == 'my draft' and fn.readfile('beta.txt')[1] == 'same buffer')
+print('ok: cancel, pin the exact turn, share a review hunk, ask, cycle all scopes, stale refresh and advance without the draft')

@@ -31,7 +31,8 @@ local function plural(n, word) return n .. ' ' .. word .. (n == 1 and '' or 's')
 
 -- The one line under the list: what it does not show.
 local function notes(d)
-  if d.stale then return drawer.note(d, { { 'Files changed since this list was made · r refresh', 'SfAsk' } }) end
+  if d.saving then return drawer.note(d, { { 'Saving review checkpoint…', 'SfNote' } }) end
+  if d.stale then return drawer.note(d, { { d.stale .. ' since this list was made · r refresh', 'SfAsk' } }) end
   local row, words = selected(d), {}
   if row and changes.drafts[row.path] then table.insert(words, 'This file has unsaved edits, which are not compared. b shows them') end
   local out = d.all.left
@@ -61,6 +62,13 @@ local function find(rows, path, line)
     end
   end
   return found
+end
+
+local scopes = { asked = 'your message', review = 'review checkpoint', all = 'uncommitted' }
+local function next_scope(all)
+  if all.scope == 'all' then return all.review and 'review' or all.asked and 'asked' end
+  if all.scope == 'review' and all.asked then return 'asked' end
+  return 'all'
 end
 
 local function draw(d, at)
@@ -99,23 +107,24 @@ local function draw(d, at)
     end
     states[i] = { { changes.drafts[row.path] and '  ●' or '   ', 'SfAsk' }, { count('+', row.added, more), 'SfNew' }, { count('−', row.removed, less), 'SfGone' }, { ' ' } }
   end
-  local asked = all.scope == 'asked'
-  local since = all.at and 'your message at ' .. clock(all.at)
+  local since = all.scope ~= 'all' and scopes[all.scope] .. ' at ' .. clock(all.at)
+  local next = next_scope(all)
+  local switch = next and 'S ' .. (next == 'all' and '' or 'since ') .. scopes[next] or ''
   if #lines == 0 then
-    lines[1] = asked and ' No changes since ' .. since .. '. S shows uncommitted work.'
-      or ' Nothing uncommitted.' .. (since and ' S shows what changed since your message.' or '')
+    lines[1] = (since and ' No changes since ' .. since .. '.' or ' Nothing uncommitted.') .. (next and ' ' .. switch or '')
   end
   drawer.counts.changes = #all.rows
-  local name, files = { asked and 'Since ' .. since or 'Uncommitted', 'SfAgent' }, { ' · ' .. plural(#all.files, 'file'), 'SfNote' }
+  local name, files = { since and 'Since ' .. since or 'Uncommitted', 'SfAgent' }, { ' · ' .. plural(#all.files, 'file'), 'SfNote' }
   local sums = { { '  +' .. all.added, 'SfNew' }, { ' −' .. all.removed, 'SfGone' } }
   if all.removed == 0 then sums[2] = nil end
   if all.added == 0 then table.remove(sums, 1) end
-  local brief = { asked and 'Since ' .. clock(all.at) or 'Uncommitted', 'SfAgent' }
+  local brief = { all.scope == 'review' and 'Since checkpoint' or since and 'Since ' .. clock(all.at) or 'Uncommitted', 'SfAgent' }
   local about = #all.rows == 0 and { { name }, { brief } } or { { name, files, unpack(sums) }, { name, unpack(sums) }, { brief, unpack(sums) }, { brief } }
   paint(d, lines, nil, {
     line = at, spans = spans, states = states, room = 1, about = about,
-    hints = (#rows > 0 and 'j/k next change · Enter open · ' or '') .. (asked and 'S uncommitted · ' or since and 'S since your message · ' or '')
-      .. (#rows > 0 and 'Ctrl-D/U scroll · Space pa to Pi · ' or 'r refresh · ') .. 'Tab next',
+    hints = (next and switch .. ' · ' or '') .. (all.scope == 'asked' and 'P pin baseline · ' or '')
+      .. (all.review and 'A advance to disk · ' or 'A checkpoint disk · ')
+      .. (#rows > 0 and 'j/k next change · Enter open · Ctrl-D/U scroll · Space pa to Pi · ' or 'r refresh · ') .. 'Tab next',
   })
   follow(d)
 end
@@ -157,6 +166,27 @@ end
 
 -- From the current change, or the row that a new list puts in its place.
 local function relist(d) list(d, { selected(d) or left }) end
+
+local function checkpoint(d, pin)
+  if d.view ~= 'list' or not d.all or d.saving then return end
+  local all, revision = d.all, d.revision
+  if pin and (all.scope ~= 'asked' or not all.asked) then return warn('Use P in Since your message to pin its baseline.') end
+  if not pin and d.stale then return warn('Press r to refresh before checkpointing disk.') end
+  local what = pin and 'disk just before your message at ' .. clock(all.at) or 'disk now'
+  local action = all.review and 'Replace' or 'Set'
+  local question = action .. ' this checkout’s review checkpoint with ' .. what .. '?\nUnsaved edits are excluded. This does not approve changes.'
+  if fn.confirm(question, '&Cancel\n&' .. action, 1) ~= 2 then return end
+  d.saving = true
+  notes(d)
+  changes.checkpoint(pin and all.asked or 'disk', all.review, function(saved)
+    d.saving = false
+    if not saved then warn('Review checkpoint not saved. Refresh and retry; snapshots are limited to 256 MiB.') end
+    if not alive(d) or d.view ~= 'list' or not d.all then return end
+    if not saved or revision ~= d.revision then return notes(d) end
+    scope = 'review'
+    relist(d)
+  end)
+end
 
 local function patch(d, row, mode)
   if not row or not alive(d) then return end
@@ -343,10 +373,13 @@ local function show_changes(path, mode, at)
   end, 'Refresh')
   drawer.bind(d, 'S', function()
     if d.view ~= 'list' or not d.all then return end
-    if d.all.scope == 'all' and not d.all.at then return warn('There is no snapshot of your last message here.') end
-    scope = d.all.scope == 'all' and 'asked' or 'all'
+    local next = next_scope(d.all)
+    if not next then return warn('No message or checkpoint here. A saves a disk checkpoint.') end
+    scope = next
     relist(d)
-  end, 'Since your message, or uncommitted')
+  end, 'Cycle message, uncommitted and review checkpoint')
+  drawer.bind(d, 'P', function() checkpoint(d, true) end, 'Pin the pre-message baseline as review checkpoint')
+  drawer.bind(d, 'A', function() checkpoint(d, false) end, 'Set or advance review checkpoint to disk now')
   drawer.bind(d, '<CR>', function() open_file(d) end, 'Open')
   drawer.bind(d, '<leader>pa', function() share_patch(d) end, 'Pi: stage this change')
   drawer.bind(d, '<leader>pa', function() share_patch(d, true) end, 'Pi: stage these patch lines', 'x')

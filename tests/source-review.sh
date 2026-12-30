@@ -54,7 +54,13 @@ git add alpha.lua beta.txt
 git -c user.name=test -c user.email=test@example.invalid commit -qm during
 printf 'new file\n' > gamma.txt
 # The list and preview also work without the pinned plugins.
-SOURCE_FIRST_PAIR=$pair XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
+SF_TURNS="$root/source-first/turns.py" SOURCE_FIRST_PAIR=$pair XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
+# The editor advanced to disk while beta.txt had a draft. Commit just one further change, then reopen without Pi.
+git diff --cached --name-only | grep -Fxq staged.txt
+printf 'after reload\n' > alpha.lua
+git add -A
+git -c user.name=test -c user.email=test@example.invalid commit -qm after
+SF_REOPEN=1 XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
 echo
 mkdir ../follow && cd ../follow && git init -q
 SF_NVIM="$root/source-first/nvim" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-follow.lua"

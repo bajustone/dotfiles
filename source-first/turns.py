@@ -1,18 +1,22 @@
-"""What a checkout looked like before your last message, and what differs since.
+"""What a checkout looked like before your last message or at your review checkpoint.
 
 Snapshots are Git trees, made with a private index and object directory. The repository
 is only read: no refs, index writes, objects, locks, hooks or filters.
 
   mark [DEADLINE]      before a message starts a run; DEADLINE is in Unix seconds
   count                files that differ from the mark, or nothing without one
-  changes [asked|all]  those files, or everything uncommitted, with both texts
+  changes [asked|all|review]  compare a message, HEAD or checkpoint to disk, with both texts
+  checkpoint disk|MARK PREVIOUS  save disk or the indicated message baseline; - if none yet
 """
 
 import contextlib
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import signal
 import stat
@@ -24,6 +28,7 @@ import time
 
 TURNS = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state').resolve() / 'source-first/turns'
 LARGE, MANY, TOTAL = 2 * 1024 * 1024, 5000, 16 * 1024 * 1024
+MAX_REVIEW = 256 * 1024 * 1024
 WAIT, KEPT = 1.5, 14 * 86400
 QUIET = ('core.fsmonitor=false', 'core.untrackedCache=false', 'core.splitIndex=false', 'core.hooksPath=/dev/null',
          'core.safecrlf=false', 'core.looseCompression=0', 'core.quotePath=false')
@@ -81,13 +86,13 @@ class Checkout:
             # Git rereads files as new as the index. A younger copy would trust them instead.
             os.utime(directory / 'index', ns=(info.st_atime_ns, info.st_mtime_ns))
 
-    def snapshot(self, untracked=True):
+    def snapshot(self, untracked=True, strict=False):
         """The files on disk as a tree, and what had to be left out of it."""
         left = dict(large=[], nested=[], many=not untracked)
         others = self.start('ls-files', '--others', '--exclude-standard', '-z') if untracked else None
         # One pack for all, as for big files. A file for each object takes seconds when there are thousands.
         pack = ('-c', 'core.bigFileThreshold=1')
-        self.git(*pack, 'add', '-u', '--ignore-errors', allowed=1)
+        self.git(*pack, 'add', '-u', '--ignore-errors', allowed=0 if strict else 1)
         paths = self.finish(others).split(b'\0')[:-1] if others else []
         if len(paths) > MANY:
             paths, left['many'] = [], True
@@ -97,12 +102,15 @@ class Checkout:
                 left['nested'].append(os.fsdecode(path))
                 continue
             full = os.path.join(os.fsencode(self.root), path)
-            with contextlib.suppress(OSError):
+            try:
                 info = os.lstat(full)
                 if stat.S_ISREG(info.st_mode) and info.st_size > LARGE:
                     left['large'].append(os.fsdecode(path))
-                elif stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode) and os.access(full, os.R_OK):
+                elif stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode) and (strict or os.access(full, os.R_OK)):
                     wanted.append(path)
+            except OSError:
+                if strict:
+                    raise
         if wanted:
             self.git(*pack, 'update-index', '--add', '--remove', '--replace', '-z', '--stdin', data=b'\0'.join(wanted) + b'\0')
         return self.git('write-tree', '--missing-ok').decode().strip(), left
@@ -187,16 +195,21 @@ def pair():
 
 def publish(path, value):
     """Readers see all of it or none."""
-    with tempfile.NamedTemporaryFile('w', dir=path.parent, prefix='new-', delete=False) as new:
-        json.dump(value, new)
-    os.replace(new.name, path)
+    new = tempfile.NamedTemporaryFile('w', dir=path.parent, prefix='new-', delete=False)
+    try:
+        with new:
+            json.dump(value, new)
+        os.replace(new.name, path)
+    except BaseException:
+        Path(new.name).unlink(missing_ok=True)
+        raise
 
 
 def marked(home, root):
-    """The mark of the last message, unless there is none or it is from another checkout."""
+    """The saved baseline, unless there is none or it is from another checkout."""
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         mark = json.loads((home / 'mark').read_text())
-        if mark['root'] == root and (home / mark['id'] / 'objects').is_dir():
+        if mark['root'] == root and re.fullmatch('[0-9]+', mark['id']) and (home / mark['id'] / 'objects').is_dir():
             return mark
 
 
@@ -226,14 +239,60 @@ def record(home, deadline):
 
 
 @contextlib.contextmanager
-def reading(home):
-    """A checkout to compare, in a directory that nobody else uses, and the mark."""
-    checkout = Checkout(time.time() + 20)
-    mark = home and marked(home, checkout.root)
+def reading(checkout, home, mark):
+    """A private index and temporary objects, optionally reading a saved baseline too."""
     TURNS.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=TURNS, prefix='view-') as directory:
         checkout.use(Path(directory), *([home / mark['id'] / 'objects'] if mark else []))
-        yield checkout, mark
+        yield
+
+
+def review_home(root):
+    # Worktrees have independent checkpoints. Neither Pi's pair ID nor its expiry applies.
+    return TURNS.parent / 'reviews' / hashlib.sha256(os.fsencode(root)).hexdigest()
+
+
+def checkpoint(home, source, previous):
+    checkout = Checkout(time.time() + 20)
+    review = review_home(checkout.root)
+    review.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (review / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = marked(review, checkout.root)
+        if not current and (review / 'mark').exists():
+            raise Unavailable()  # unreadable is not the same as absent
+        if previous != (current['id'] if current else '-'):
+            raise Unavailable()  # another editor advanced it after the list opened
+        mark = None
+        if source != 'disk':
+            mark = home and marked(home, checkout.root)
+            if not mark or mark['id'] != source:
+                raise Unavailable()  # never pin a newer message in place of the one on screen
+        for old in review.iterdir():
+            if old.name.isdigit() and old.name != previous:
+                shutil.rmtree(old)  # interrupted replacement
+        directory = review / f'{time.time_ns():020}'
+        directory.mkdir(mode=0o700)
+        try:
+            with reading(checkout, home, mark):
+                if not mark:
+                    at = time.time()
+                    tree, left = checkout.snapshot(strict=True)
+                    mark = dict(at=at, root=checkout.root, tree=tree, left=left)
+                # Even unchanged files can disappear from the repository on prune. Pack
+                # the complete tree, not its history or just this snapshot's new objects.
+                pack = directory / 'objects/pack'
+                pack.mkdir(parents=True)
+                checkout.git('pack-objects', '--revs', '--window=0', '--threads=1', '--max-pack-size=0', str(pack / 'pack'),
+                             data=(mark['tree'] + '\n').encode())
+                if sum(p.stat().st_size for p in pack.iterdir()) > MAX_REVIEW or time.time() > checkout.deadline:
+                    raise Unavailable()
+            publish(review / 'mark', dict(mark, id=directory.name))
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        if current:
+            shutil.rmtree(review / previous, ignore_errors=True)
 
 
 def since(checkout, mark):
@@ -245,9 +304,11 @@ def since(checkout, mark):
 def count(home):
     if not home or not (home / 'mark').exists():
         return
-    with reading(home) as (checkout, mark):
-        if not mark:
-            return
+    checkout = Checkout(time.time() + 20)
+    mark = marked(home, checkout.root)
+    if not mark:
+        return
+    with reading(checkout, home, mark):
         files, _ = since(checkout, mark)
     # Neovim offers Space gd from this, also when everything is committed.
     if marked(home, checkout.root) == mark:
@@ -260,10 +321,18 @@ def count(home):
 
 
 def changes(home, scope):
-    with reading(home) as (checkout, mark):
+    checkout = Checkout(time.time() + 20)
+    asked = home and marked(home, checkout.root)
+    directory = review_home(checkout.root)
+    review = marked(directory, checkout.root)
+    scope = scope or ('review' if review else 'asked')
+    if scope == 'review':
+        home, mark = directory, review
+    else:
+        mark = asked if scope == 'asked' else None
+    with reading(checkout, home, mark):
         conflicts = {row.partition(b'\t')[2] for row in checkout.git('ls-files', '--unmerged', '-z').split(b'\0')}
-        if mark and scope != 'all':
-            scope = 'asked'
+        if mark:
             files, left = since(checkout, mark)
         else:
             scope = 'all'
@@ -286,7 +355,8 @@ def changes(home, scope):
         body.append(data)
         end += len(data)
         return [end - len(data), len(data)]
-    head = dict(scope=scope, at=mark and mark['at'], left={key: value if key == 'many' else len(value) for key, value in left.items()}, files=[
+    head = dict(scope=scope, at=mark['at'] if mark else asked and asked['at'], asked=asked and asked['id'], review=review and review['id'],
+                left={key: value if key == 'many' else len(value) for key, value in left.items()}, files=[
         dict(status=f['status'], kind=f['kind'], modes=f['modes'], path=put(f['path']), old=f['old'] and put(f['old']),
              oids=[oid[:9] for oid in f['oids']], conflict=f['path'] in conflicts,
              staged_only=f.get('staged_only', False), texts=[put(text) for text in f['texts']] if f['kind'] == 'text' else None) for f in files])
@@ -299,6 +369,12 @@ def main(args):
         record(home, min(time.time() + WAIT, float(args[1]) if args[1:] else float('inf')))
     elif args == ['count']:
         count(home)
+    elif len(args) == 3 and args[0] == 'checkpoint':
+        # Limit temporary packs too. Only this explicit helper process and its Git children inherit the cap.
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        if soft == resource.RLIM_INFINITY or soft > MAX_REVIEW:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_REVIEW, hard))
+        checkpoint(home, args[1], args[2])
     elif args[:1] == ['changes']:
         changes(home, args[1] if args[1:] else None)
     else:

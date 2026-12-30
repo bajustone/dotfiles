@@ -114,6 +114,74 @@ def basics(tmp):
     print('PASS: committed and uncommitted changes since the mark, both scopes, nothing written to the repository')
 
 
+def checkpoints(tmp):
+    r = Repo(tmp, 'review')
+    r.write(('b.txt', 'draft on disk\n'), ('new', 'before\n'), ('big', b'X' * 2100000))
+    r.mark()
+    r.write(('a.txt', 'committed\n'), ('b.txt', 'after\n'), ('new', 'after\n'))
+    r.git('commit', '-qam', 'replace', '--amend')
+    turn = r.changes()
+    assert not turn['review'] and turn['asked']
+    r.quietly('checkpoint', turn['asked'], '-')
+    pinned = r.changes('review')
+    assert pinned['review'] and pinned['at'] == turn['at'] and pinned['files'] == turn['files']
+    assert pinned['files']['b.txt']['texts'] == ['draft on disk\n', 'after\n']
+    assert pinned['files']['new']['texts'] == ['before\n', 'after\n']
+    # Asking another question only moves the turn. Even deleting its pair must not invalidate review.
+    r.mark()
+    assert r.count() == '0' and not r.brief('asked') and r.changes()['scope'] == 'review'
+    r.quietly('checkpoint', turn['asked'], pinned['review'], ok=False)
+    r.env['SOURCE_FIRST_PAIR'] = 'b' * 32
+    r.mark()
+    os.utime(r.home, (time.time() - 15 * 86400,) * 2)
+    assert r.count() == '0' and not r.home.exists()
+    # The original tracked blob was only in the repository. Drop it there too.
+    r.git('reflog', 'expire', '--expire=now', '--all')
+    r.git('gc', '--prune=now', '-q')
+    assert not r.git('rev-parse', '--disambiguate=' + pinned['files']['a.txt']['oids'][0])
+    r.write(('big', 'now small\n'))
+    after = r.changes(SOURCE_FIRST_PAIR='')
+    assert after['files'] == pinned['files'] and after['left']['large'] == 1 and not after['asked']
+    assert after['files']['a.txt']['texts'] == ['one\ntwo\n', 'committed\n']
+    # A separate worktree gets its own checkpoint, even with the same pair and state home.
+    other = tmp / 'other'
+    r.git('worktree', 'add', '-q', '--detach', str(other))
+    assert r.changes(cwd=other)['scope'] == 'all'
+    r.quietly('checkpoint', 'disk', '-', cwd=other)
+    assert r.changes(cwd=other)['scope'] == 'review' and not r.brief(cwd=other)
+    assert r.changes()['review'] == pinned['review']
+    print('PASS: pinned pre-message disk and repository blobs survive later messages, pair expiry, pruning and worktree switches')
+
+
+def advance(tmp):
+    r = Repo(tmp, 'advance')
+    r.env.pop('SOURCE_FIRST_PAIR')
+    r.write(('a.txt', 'staged only\n'))
+    r.git('add', 'a.txt')
+    r.write(('a.txt', 'saved version\n'))
+    r.quietly('checkpoint', 'disk', '-')
+    first = r.changes()['review']
+    assert first and not r.brief()
+    r.write(('a.txt', 'later\n'))
+    assert r.changes()['files']['a.txt']['texts'] == ['saved version\n', 'later\n']
+    r.quietly('checkpoint', 'disk', first)
+    second = r.changes()['review']
+    assert first != second and not r.brief() and r.brief('all') == {'a.txt': 'M text'}
+    r.write(('a.txt', 'not reviewed\n'))
+    r.quietly('checkpoint', 'disk', first, ok=False)
+    # Fail after capturing disk but before publishing the replacement.
+    git = tmp / 'git'
+    git.write_text('#!/bin/sh\ncase " $* " in *" pack-objects "*) exit 1;; esac\nexec ' + shutil.which('git') + ' "$@"\n')
+    git.chmod(0o755)
+    r.quietly('checkpoint', 'disk', second, ok=False, PATH=f'{tmp}:{r.env["PATH"]}')
+    still = r.changes()
+    assert still['review'] == second and still['files']['a.txt']['texts'] == ['later\n', 'not reviewed\n']
+    home, = (r.state / 'source-first/reviews').iterdir()
+    assert [d.name for d in home.iterdir() if d.is_dir()] == [second]
+    assert all(d.stat().st_mode & 0o777 == 0o700 for d in (home, home / second))
+    print('PASS: disk-only advance, bounded private storage, stale and failed replacements preserve the last checkpoint')
+
+
 def staged_only(tmp):
     r = Repo(tmp, 'staged-only')
     r.mark()
@@ -257,7 +325,7 @@ def hostile(tmp):
     shared = next((r.path / '.git').glob('sharedindex.*'))
     info = shared.stat()
     r.write(('x.dat', 'raw\n'), ('a.txt', 'changed\n'))
-    for args in (('mark',), ('count',), ('changes',), ('changes', 'all')):
+    for args in (('mark',), ('count',), ('changes',), ('changes', 'all'), ('checkpoint', 'disk', '-'), ('changes', 'review')):
         r.helper(*args)
         assert not ran.exists(), args
         assert len(list((r.path / '.git').glob('sharedindex.*'))) == 1 and shared.read_bytes() and shared.stat().st_size == info.st_size
@@ -341,7 +409,7 @@ def speed(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='sf-turns.', dir='/tmp') as temp:
-        for check in (basics, staged_only, names, shapes, bounds, hostile, failures, speed):
+        for check in (basics, checkpoints, advance, staged_only, names, shapes, bounds, hostile, failures, speed):
             base = Path(temp).resolve() / check.__name__
             base.mkdir()
             check(base)

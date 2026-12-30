@@ -5,6 +5,9 @@ local group = api.nvim_create_augroup('SourceFirstChanges', { clear = true })
 local baseline, busy, again, waiting = {}, false, false, {}
 local turns = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/../turns.py'
 local pair = vim.env.SOURCE_FIRST_PAIR
+local state = (vim.env.XDG_STATE_HOME or vim.env.HOME .. '/.local/state') .. '/source-first/'
+local review = state .. 'reviews/' .. vim.fn.sha256(M.root) .. '/mark'
+local turn = pair and pair:match('^%x+$') and state .. 'turns/' .. pair .. '/'
 local git = { 'git', '--no-optional-locks', '--literal-pathspecs', '-c', 'color.ui=false' }
 
 -- Limit captured output, not merely the number of lines finally drawn.
@@ -96,8 +99,8 @@ end
 
 -- Pi's side counts what differs from the last message when a run ends. That can be all of it committed.
 local function since()
-  if not pair or not pair:match('^%x+$') then return false end
-  local file = io.open((vim.env.XDG_STATE_HOME or vim.env.HOME .. '/.local/state') .. '/source-first/turns/' .. pair .. '/changed')
+  if not turn then return false end
+  local file = io.open(turn .. 'changed')
   if not file then return false end
   local count = tonumber(file:read('*a'))
   file:close()
@@ -118,7 +121,7 @@ local function publish()
   end
   M.drafts = drafts
   vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. ' uncommitted'
-  vim.g.sf_review = #M.rows > 0 or since()
+  vim.g.sf_review = #M.rows > 0 or since() or uv.fs_stat(review) ~= nil
   vim.g.sf_unsaved = (count > 0 and count .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
   vim.cmd.redrawstatus()
   SourceFirstHints()
@@ -223,8 +226,14 @@ local function around(name, lines, first, count)
   end
 end
 
--- Everything that differs from the last message ('asked') or from HEAD ('all'), one row for each change. Both sides
--- come as text from one moment, so nothing here is read again later.
+function M.checkpoint(source, previous, done)
+  M.run({ 'python3', '-B', turns, 'checkpoint', source, previous or '-' }, { timeout = 22000 }, function(code, _, _, signal)
+    done(code == 0 and signal == 0)
+  end)
+end
+
+-- One row per change since the message, HEAD or checkpoint. Both sides come as
+-- text from one moment, so nothing here is read again later.
 function M.compare(scope, done)
   M.run({ 'python3', '-B', turns, 'changes', scope }, { limit = 64 * 1024 * 1024, timeout = 22000 }, function(code, raw, clipped)
     local stop = raw:find('\n', 1, true)
@@ -280,19 +289,20 @@ function M.seen(all)
       if row.path:sub(-1) ~= '/' then known[row.path] = stamp(M.root .. '/' .. row.path) end
     end
   end
-  return { files = known, count = #M.rows, scope = all.scope }
+  local mark = all.scope == 'review' and review or all.scope == 'asked' and turn and turn .. 'mark'
+  return { files = known, count = #M.rows, scope = all.scope, mark = mark, baseline = mark and stamp(mark) }
 end
 
 function M.moved(seen)
-  -- A commit alone changes nothing since your message, but what it holds is no longer uncommitted.
-  if seen.scope == 'all' and #M.rows ~= seen.count then return true end
+  if seen.mark and stamp(seen.mark) ~= seen.baseline then return 'Baseline changed' end
+  -- A commit alone changes neither disk comparison, but what it holds is no longer uncommitted.
+  if seen.scope == 'all' and #M.rows ~= seen.count then return 'Files changed' end
   for path, was in pairs(seen.files) do
-    if stamp(M.root .. '/' .. path) ~= was then return true end
+    if stamp(M.root .. '/' .. path) ~= was then return 'Files changed' end
   end
   for _, row in ipairs(M.rows) do
-    if row.path:sub(-1) ~= '/' and not seen.files[row.path] then return true end
+    if row.path:sub(-1) ~= '/' and not seen.files[row.path] then return 'Files changed' end
   end
-  return false
 end
 
 function M.patch(row, mode, done)
