@@ -1,8 +1,21 @@
 # Source First
 
-**Start here:** [Try it, verify it and go back safely](MIGRATION.md). The two panes share one task. Neovim owns the source and review; Pi owns the conversation. Switching tasks is not the same as sending a message.
+**Source First is a keyboard-first IDE for working with Pi.** It’s for the days when you spend more time steering agents and reviewing their work than writing every line yourself. The goal is to let you leave a task, come back later, and decide what to keep, question or change without reconstructing the work from chat.
 
-A terminal workspace that can run beside your normal setup or [be the default](#make-it-the-default). Run from a trusted checkout:
+## What should you be able to do?
+
+- **Know who’s still working.** [See which projects need you](#follow-concurrent-work) and whether background agents are still active after the lead finishes.
+- **Review the code on your own terms.** [Compare saved files](#review-and-manual-edits) against a checkpoint you choose. A follow-up question or a commit shouldn’t erase the comparison.
+- **Check the evidence.** [Find the reply, tool call or result](#pi-conversation) behind a claim. See whether a passing local check still describes the files on disk.
+- **Take over and hand back deliberately.** Hold new tool calls on the lead, check for other writers, compare your draft with disk and save. Releasing the hold doesn’t send a message or restart work.
+
+For example, Pi says a retry bug is fixed. You pin the baseline from before the fix, ask how it handles a timeout, and switch projects while Pi answers. When you return, you can still see the full diff alongside the explanation, check what was tested and edit the same file yourself.
+
+Neovim keeps the source and review on the left; Pi keeps the conversation on the right. tmux keeps both running when you switch tasks or detach. **The files on disk are the source of truth.** An agent’s “done” is neither a passing check nor your approval.
+
+## Get started
+
+[Try it, verify it and go back safely](MIGRATION.md). Source First can run beside your normal setup or [be the default](#make-it-the-default). Run from a trusted checkout:
 
 ```sh
 source-first --doctor
