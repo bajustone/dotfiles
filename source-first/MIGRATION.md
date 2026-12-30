@@ -20,6 +20,14 @@ This is a runtime change, not a data migration. Existing task names, worktrees, 
 3. Use `Ctrl-S r` on an **exited Neovim**. An existing Pi can keep running its versioned adapter. To switch it too, let work finish and save your draft separately. Close its old pane when safe and use `Ctrl-S |`, then `p`, to reopen it. Restarting a menu-launched Pi or typing `/reload` can reuse its original adapter path.
 4. To try the old launcher again, run it by absolute path in a separate checkout of the previous revision. Keep the corresponding installed Pi adapter. Use a disposable state directory for experiments. Reopening a project on the same server attaches to its existing processes; it does not change their software.
 
+## Adding Activity history to an existing installation
+
+There is nothing to import: [Activity history](README.md#activity-history) starts empty and records only newly observed events in paired workspaces. It is on by default; `source-first --history off` stops new writes.
+
+1. After updating the checkout, run `source-first --setup-pi`, then `source-first --doctor`.
+2. Replace the editor and Pi when it is safe; don't restart working agents for this. Save buffers, quit Neovim with `:qa` and use `Ctrl-S r` in its exited pane. For Pi, let work finish, save your draft, close its pane and reopen it with `Ctrl-S |`, then `p`. `/reload` is not enough. Until then, expect missing keys and gaps.
+3. For `Ctrl-S y` on a tmux server that is already running, load the profile into it as shown in [step 5](#5-move-work-over-one-task-at-a-time).
+
 ## 1. Before you start
 
 - [ ] Install the pinned Bun and Node.js versions with `mise install bun@1.5.0 node@24.14.0`. The acceptance drivers also need Python 3.9+.
@@ -109,6 +117,7 @@ tmux -S "${XDG_STATE_HOME:-$HOME/.local/state}/source-first/tmux.sock" source-fi
 | `Ctrl-H/J/K/L` | Move left/down/up/right. H/L stop at the edge; J/K go to the program when there is no pane that way. |
 | `Ctrl-E` | Open the project picker directly, without a prefix. **This replaces `Ctrl-S p`.** |
 | `Ctrl-S p` / `Ctrl-S n` | Previous / next window |
+| `Ctrl-S y` | Browse [Activity history](README.md#activity-history) |
 | `Ctrl-S h/j/k/l` | Resize left/down/up/right: 20 columns or 7 rows. Repeat the letter without the prefix while resize-repeat mode is active. |
 | `Ctrl-S Ctrl-H/J/K/L/E` | Send the native control key. Keep Ctrl held for the second key. Pi's model picker is now **`Ctrl-S Ctrl-L`**, not `Ctrl-S l`. |
 | `Ctrl-S s/t/f/w/a/m/x/d/r`, `Ctrl-S 1`–`9` | Session picker / task / fleet / tree / last window / zoom / confirm close pane / detach / restart exited pane; numbered windows. Unchanged. |
@@ -134,6 +143,7 @@ To restore a **closed Pi pane**, return to its task window, press `Ctrl-S v`, th
 | `Ctrl-S s` | Search open project sessions only; never starts one. `Ctrl-X` closes the selected one, asking first if anything is running. Needs fzf. |
 | `source-first --fleet` | Lists open tasks and their Pi state. Read-only: it does not start, stop, message or change anything. |
 | `Ctrl-S f` | Pick a task from that list and switch to it. Needs fzf. |
+| `Ctrl-S y`, `Space ph` or `source-first --timeline` | Browse [recorded activity](README.md#activity-history) across projects. Not live, and no controls over tasks. |
 | `F7` in the lead Pi | Inspect that Pi's agents. |
 | `Space pt` in Neovim | Follow the paired lead here. `r` refreshes, `q` closes. `T` / `H` ask to hold / release new lead tools, never child runs. |
 
@@ -158,6 +168,7 @@ These need your login, a real window or your eyes. A passing suite does not cove
 - [ ] `Space pa` stages a selection in the paired Pi without sending it. `F6` shows it. In a patch (`Space gv`) it stages the hunk.
 - [ ] `Space pm` and `Space pe` list your real models and efforts, and Pi's footer shows the choice.
 - [ ] `Ctrl-S f` lists the expected tasks and switches to the right one. `F7` opens and closes without changing the draft.
+- [ ] After a prompt and a check, `Ctrl-S y` and `Space ph` show new rows. `Enter` inspects one, `v` on a check compares without running it, and `q` returns to your work.
 - [ ] `Ctrl-S d`, then the same launch command: both programs and the draft are still there.
 - [ ] Open your normal terminal, tmux, `nvim` and `pi`. They look and behave as before.
 
@@ -190,4 +201,4 @@ Once the checks above pass: `source-first --default on`. See [the README](README
 2. To remove the command as well, check that the link points into this checkout, then `unlink ~/.local/bin/source-first`. To return, repeat step 4.
 3. To stop the private server, save and exit every task first, then follow "Verify and roll back" in the README.
 
-Keep the `source-first` state directory. It holds task worktrees with possibly uncommitted work, Pi conversations and the preflight backups. Its data directory can stay too; normal tools don't use it.
+Keep the `source-first` state directory. It holds task worktrees with possibly uncommitted work, Pi conversations, Activity history and the preflight backups. Its data directory can stay too; normal tools don't use it.

@@ -4,7 +4,7 @@
 
 ## What should you be able to do?
 
-- **Know who’s still working.** [See which projects need you](#follow-concurrent-work) and whether background agents are still active after the lead finishes.
+- **Know who’s still working.** [See which projects need you](#follow-concurrent-work) and whether background agents are still active after the lead finishes. [Look back across projects](#activity-history) at what was observed while you were away.
 - **Review the code on your own terms.** [Compare saved files](#review-and-manual-edits) against a checkpoint you choose. A follow-up question or a commit shouldn’t erase the comparison.
 - **Check the evidence.** [Find the reply, tool call or result](#pi-conversation) behind a claim. See whether a passing local check still describes the files on disk.
 - **Take over and hand back deliberately.** Hold new tool calls on the lead, check for other writers, compare your draft with disk and save. Releasing the hold doesn’t send a message or restart work.
@@ -28,6 +28,7 @@ source-first --pick         # search open and recently visited projects
 source-first --pick-session # switch to an existing project session only
 source-first --fleet        # list existing tasks, leads and active entry counts
 source-first --pick-agent   # switch to an existing task; never send or start one
+source-first --timeline     # browse recorded activity across projects; not live
 source-first --task retry . # open/create an independent task
 source-first --task main .  # return to the original checkout
 ```
@@ -104,6 +105,7 @@ For the other actions press `Ctrl-S`, release, then press:
 | `m` | Zoom or restore the active pane |
 | `s` | Search open project sessions in the themed modal (fzf) |
 | `f` | Search the agent fleet across projects; Enter switches task, Esc cancels |
+| `y` | Browse [activity history](#activity-history) across projects |
 | `t` | Open/create a named task; Esc or an empty name cancels |
 | `w` | Browse windows and panes in the tmux tree |
 | `1`–`9` / `a` | Switch by window number / return to the previous window |
@@ -185,6 +187,44 @@ Detaching preserves a live draft. **Exiting Pi does not.** Save drafts separatel
 The task strip shows lead activity and `N active` for remaining fleet entries, even after the lead stops. The fleet list separates `LEAD` from `ACTIVE`; in the picker, `? active` is unknown and `2+ active` is a lower bound. An entry may be a workflow coordinator, not just an individual child; do not treat this as a headcount. A tab reads `needs you` when its lead reported a blocking prompt during a run. For **other** projects that need attention, the bar shows an alert such as `!  web-app needs you` or `!  web-app error`; press `Ctrl-S f` to go there. The window title carries the same alert, followed by the project, task, open file and the lead's state: `!  web-app needs you  —  billing-api · retry · send.ts · working`. This is passive: no bell, notification text, automatic switch or automatic response. `working`, `waiting`, `done`, `error` and `stopped` describe Pi lifecycle events, not file safety or test results. A lead can finish while background children continue. Only prompts that emit Pi's UI events can signal waiting; native menus and shortcut dialogs may not. Inspect the lead when in doubt.
 
 Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in ACTIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state and a count are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
+
+## Activity history
+
+The [fleet, Agents tab and `F7`](#follow-concurrent-work) show live state, with their own controls. **Activity history shows what Source First observed earlier, across projects, newest first.** It cannot focus, steer, stop or restart anything, and an old `working` row says nothing about now.
+
+Open it with `Ctrl-S y` from any workspace pane, `Space ph` in Neovim or Pi Normal mode, or `source-first --timeline`. Times are UTC.
+
+| In the timeline | Action |
+| --- | --- |
+| `j` / `k` or arrows | Move, or scroll the details |
+| `/` | Filter. Enter keeps the filter, Esc cancels the edit. |
+| `Enter` | Inspect the selected row; press again to go back |
+| `v` | Compare a saved check with the checkout you opened the timeline from, as it is now. It never reruns the check. |
+| `r` | Refresh. The list does not update itself. |
+| `Esc` / `q` | Close. In details, `Esc` goes back first. |
+
+From a terminal:
+
+```sh
+source-first --history                      # newest 100 observations
+source-first --history --here --kind check  # checks for this checkout and task
+source-first --history --compare            # this checkout's saved checks against disk now
+source-first --history status
+source-first --history off                  # stop new writes, keep history; `on` resumes
+source-first --history clear --yes          # delete activity history only
+source-first --history --help               # also --limit and --json
+```
+
+**Read it as observations, not ground truth.**
+
+- Recording is on by default in paired Source First workspaces, for newly observed events only. Nothing is backfilled or replayed.
+- It is best effort. Older panes, missing extensions and storage problems leave gaps. A missing row proves nothing, and a child that stops appearing has not necessarily finished.
+- A check row is the outcome at completion. To claim a pass now, verify the current files. `v` and `--compare` report `matched`, `stale` or `unverified` (`v` can also say `other checkout`), with the same coverage limits as [local checks](#review-and-manual-edits).
+- A row does not say who wrote a change. Git holds the review checkpoints; history only refers to one by ID, and it may since have been replaced or removed.
+
+**Storage and privacy:** a private `bun:sqlite` database under `$XDG_STATE_HOME/source-first/history/` (default `~/.local/state/source-first/history/`). It keeps a sanitized project label with a hash, task name, timestamps, counts, states, opaque IDs and references (which can include the Pi session and entry), runner or tool category and an evidence digest. It does not keep commands, arguments, output, source, paths, prompts, goals or file names. Project labels and task names can still be revealing.
+
+Reads are limited to the newest 5,000 observations from the last 30 days. Older ones are pruned when something is written, so with recording off they stay on disk until you clear. Clearing does not touch Pi conversations, review checkpoints or snapshots.
 
 ## Share source with the lead
 
@@ -362,7 +402,7 @@ Each project is one tmux session. A task is one persistent window with its own N
 ## Runtime and development
 
 - **Ghostty** displays the terminal. **tmux** keeps sessions and processes alive. **Neovim** runs the Lua editor and review views. **Pi** runs its own Node.js CLI, extensions and session store. **Git** provides worktrees and saved comparison objects.
-- **Bun** runs the TypeScript launcher and short-lived helpers in [core/](core/). They exit after each operation. There’s no background service, database, build step or runtime npm dependency. The optional Python host for notebooks and your project’s own tools are independent.
+- **Bun** runs the TypeScript launcher and short-lived helpers in [core/](core/). They exit after each operation. There’s no background service, database server, build step or runtime npm dependency; [activity history](#activity-history) is a local SQLite file. The optional Python host for notebooks and your project’s own tools are independent.
 - **mise** installs the versions in [mise.toml](mise.toml). [The bootstrap](run) resolves Bun directly in mise’s installation directory, even if `~/.bun/bin` comes first or Ghostty has no mise shell hook. It uses `MISE_DATA_DIR`, otherwise the XDG mise directory or `~/.local/share/mise`. It starts in the trusted profile with dotenv and auto-install disabled, then restores the caller’s directory. It does not change your shell’s tool versions. Pi still chooses its native Node runtime.
 - The helpers use POSIX file locks, descriptor-relative reads and resource limits. The supported targets are macOS and glibc Linux on arm64 or x86-64. The checkout scanner refuses unknown file layouts rather than following links or recording an unreliable match.
 
