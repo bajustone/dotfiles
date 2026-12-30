@@ -26,12 +26,22 @@ import projects
 
 def unit():
     root = Path('/tmp/billing-api')
-    agents = [SimpleNamespace(root=root, task='receipts', state='working'),
-              SimpleNamespace(root=root, task='retries', state='waiting')]
+    agents = [SimpleNamespace(root=root, task='receipts', state='working', children='0'),
+              SimpleNamespace(root=root, task='retries', state='waiting', children='0')]
     row = picker.entries({root: 'open'}, agents, 86)[0]
     assert 'billing-api' in row and '1 working' in row and '1 waiting for you' in row
     assert '2 tasks · receipts / retries · /tmp/billing-api' in row
     assert picker.activity([])[0] == 'status unavailable'
+    stopped = SimpleNamespace(root=root, task='receipts', state='stopped', children='1')
+    done = SimpleNamespace(root=root, task='retries', state='done', children='2')
+    assert '1 active · lead stopped' in picker.entries({root: 'open'}, [stopped], 60)[0]
+    assert picker.activity([stopped, done])[0] == '3 active · 1 lead stopped · 1 lead done'
+    assert picker.activity([stopped, agents[1]]) == ('1 waiting for you · 1 active · 1 lead stopped', '#fab387')
+    done.children = '-'
+    assert picker.activity([stopped, done])[0].startswith('1+ active')
+    assert picker.activity([done])[0] == '? active · lead done'
+    done.children = '0'
+    assert picker.activity([done])[0] == 'done'
     assert 'not open' in picker.entries({root: 'git'}, [], 86)[0]
     assert picker.safe('a\x1b[31m\n\t\u202eb') == 'a\\x1b[31m\\n\\t\\u202eb'
     assert picker.width(picker.fit('项目名字abcdefgh', 9)) <= 9
@@ -234,11 +244,11 @@ def exercise(tmp):
         run('git', 'init', '-q', recent)
         (stubs / 'zoxide').write_text(f'#!/bin/sh\nprintf "%s\\n" "{recent}"\n')
         (stubs / 'zoxide').chmod(0o755)
-        for name, state in zip(names, ('working', 'done', 'waiting')):
+        for name, state, children in zip(names, ('working', 'done', 'waiting'), ('0', '1', '2')):
             pane = mx('display-message', '-pt', '=' + name + ':main.2', '#{pane_id}')
             pid = mx('display-message', '-pt', pane, '#{pane_pid}')
             token = 'ab' * 16 + ':' + pid + ':aB3xYz'
-            for field, value in dict(context=token, owner=token, state=state).items():
+            for field, value in dict(context=token, owner=token, state=state, children=children).items():
                 mx('set-option', '-p', '-t', pane, '@sf-' + field, value)
         # Keep a visible draft in the destination Pi, with Pi as its active pane.
         destination = mx('display-message', '-pt', '=' + names[1] + ':main.2', '#{pane_id}')
@@ -258,21 +268,43 @@ def exercise(tmp):
             for field, form in dict(window='#{window_id}', pid='#{pane_pid}').items():
                 mx('set-option', '-p', '-t', pane, '@sf-' + field, mx('display-message', '-pt', pane, form))
         assert '!  dotfiles needs you' in bar(names[0]) and 'billing-api' not in bar(names[0]), bar(names[0])
+        assert 'web-app' not in bar(names[0]) and 'active' not in bar(names[0])
         client.wait('dotfiles needs you')
         words = mx('display-message', '-p', '#{T:set-titles-string}')
         assert words.startswith('!  dotfiles needs you  —  billing-api · main · ') and words.endswith(' · working'), words
         assert '#[' not in words, words
         assert 'needs you' not in bar(names[2]), bar(names[2])
-        assert 'needs you' in mx('display-message', '-pt', leads[2], '#{T:window-status-format}')
+        assert 'needs you · 2 active' in mx('display-message', '-pt', leads[2], '#{T:window-status-format}')
         mx('set-option', '-p', '-t', leads[1], '@sf-state', 'error')
         assert 'web-app error' in bar(names[0]) and 'dotfiles needs you' in bar(names[0]), bar(names[0])
+        assert 'error · 1 active' in mx('display-message', '-pt', leads[1], '#{T:set-titles-string}')
         assert 'web-app' not in bar(names[1]) and 'dotfiles needs you' in bar(names[1]), bar(names[1])
-        mx('set-option', '-p', '-t', leads[1], '@sf-state', 'done')
+        # A stopped lead isn't a stopped task. Only show owned, bounded telemetry.
+        def activity(state, children):
+            mx('set-option', '-p', '-t', leads[1], '@sf-state', state,
+               ';', 'set-option', '-p', '-t', leads[1], '@sf-children', children)
+            return (mx('display-message', '-pt', leads[1], '#{T:window-status-current-format}'),
+                    mx('display-message', '-pt', leads[1], '#{T:set-titles-string}'))
+
+        for state in ('done', 'stopped'):
+            tab, title = activity(state, '1')
+            assert '1 active' in tab and state not in tab and title.endswith(f' · 1 active · lead {state}'), (tab, title)
+            tab, title = activity(state, '0')
+            assert f']{state}' in tab and title.endswith(' · ' + state)
+            tab, title = activity(state, '?')
+            assert f']lead {state}' in tab and title.endswith(' · lead ' + state)
+        for state, count in (('idle', '0'), ('idle', '?'), ('idle', '1private'), ('private', '1')):
+            tab, title = activity(state, count)
+            assert all(word not in tab + title for word in ('idle', 'active', 'private', '?')), (tab, title)
+        tab, title = activity('idle', '3')
+        assert '3 active' in tab and title.endswith(' · 3 active')
+        activity('done', '1')
         mx('set-option', '-p', '-t', leads[2], '@sf-pid', '1')
-        assert 'needs you' not in bar(names[0]), bar(names[0])
+        assert not bar(names[0]), bar(names[0])
+        assert 'active' not in mx('display-message', '-pt', leads[2], '#{T:window-status-format} #{T:set-titles-string}')
         mx('set-option', '-p', '-t', leads[2], '@sf-pid', mx('display-message', '-pt', leads[2], '#{pane_pid}'))
         assert bar(names[0]) and focus().startswith(names[0] + ':')
-        print('PASS: the bar names the projects that need you')
+        print('PASS: strip and title show remaining activity; only owned waiting/error states alert other projects')
 
         here = focus()
         client.seen = b''
@@ -296,7 +328,8 @@ def exercise(tmp):
         open_modal('s', 'Ghostty  /  tmux sessions')
         client.wait('1 task')
         client.wait('working')
-        client.wait('waiting for you')
+        client.wait('waiting for you · 2 active')
+        client.wait('1 active · lead done')
         client.wait('restores source, draft and recipient')
         assert b'recent-only' not in client.seen
         assert focus().startswith(names[0] + ':') and shape() == before
@@ -314,6 +347,7 @@ def exercise(tmp):
         open_modal('\x05', 'Ghostty  /  projects')
         client.wait('Ctrl-E')
         client.wait('recent-only')
+        client.wait('1 active · lead done')
         client.wait('not open')
         cancel_modal()
         client.resize(80, 24)

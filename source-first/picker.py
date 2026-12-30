@@ -77,15 +77,28 @@ def activity(agents):
     counts = Counter(agent.state for agent in agents)
     if not counts:
         return 'status unavailable', '#bac2de'
+    # Counts are active entries, not leads. A partial sum is only a lower bound.
+    known = [int(agent.children) for agent in agents if agent.children != '-']
+    active = sum(known)
+    partial = len(known) != len(agents)
     labels = []
-    for state in ('error', 'waiting', 'working', 'exited', 'stopped', 'done', 'idle'):
-        count = counts.pop(state, 0)
-        if count:
+    for state in ('error', 'waiting'):
+        if count := counts.pop(state, 0):
             label = 'waiting for you' if state == 'waiting' else state
+            labels.append(label if len(agents) == 1 else f'{count} {label}')
+    color = '#fab387' if labels else '#94e2d5'
+    if active:
+        labels.append(f'{active}{"+" if partial else ""} active')
+    elif partial and (labels or any(state in counts for state in ('working', 'stopped', 'done', 'idle'))):
+        labels.append('? active')
+    for state in ('working', 'exited', 'stopped', 'done', 'idle'):
+        if count := counts.pop(state, 0):
+            label = state
+            if (active or partial) and state in ('stopped', 'done', 'idle'):
+                label = f'lead{"s" if count != 1 else ""} {state}'
             labels.append(label if len(agents) == 1 else f'{count} {label}')
     if counts:
         labels.append('status unavailable')
-    color = '#fab387' if any(a.state in ('waiting', 'error') for a in agents) else '#94e2d5'
     return ' · '.join(labels), color
 
 

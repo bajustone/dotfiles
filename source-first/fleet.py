@@ -91,7 +91,7 @@ def lead(agent, records, store):
             and pane['@sf-state'] in STATES):
         children = pane['@sf-children']
         return agent._replace(state=pane['@sf-state'],
-                              children=children if re.fullmatch('[0-9]{1,4}', children) else '-')
+                              children=children if re.fullmatch('0|[1-9][0-9]{0,3}', children) else '-')
     return agent
 
 
@@ -118,7 +118,7 @@ def agents(tmux, store, env, warn=False):
 def rows(found):
     width = max(len(agent.task) for agent in found)
     # repr escapes terminal controls and bidirectional overrides in a checkout path.
-    return [f'{agent.state:11}  {agent.children:>4}  {agent.task:{width}}  '
+    return [f'{agent.state:11}  {agent.children:>6}  {agent.task:{width}}  '
             f'{agent.project[-4:]}  {str(agent.root)!r}' for agent in found]
 
 
@@ -126,7 +126,7 @@ def show(found):
     if not found:
         print('No live Source First tasks.')
         return
-    print('STATE        LIVE  TASK · CHECKOUT · PROJECT')
+    print('LEAD         ACTIVE  TASK · CHECKOUT · PROJECT')
     print('\n'.join(rows(found)))
 
 
@@ -143,8 +143,6 @@ def pick(found, env):
         status, color = picker.activity([agent])
         if agent.state in ('ambiguous', 'missing'):
             status = agent.state + ' Pi pane'
-        elif agent.children not in ('-', '0'):
-            status += f' · {agent.children} active'
         lines.append(picker.row(f'{agent.task} · {picker.safe(agent.root.name)}', status, color,
                                 f'{agent.project[-4:]} · {picker.path_label(agent.root)}', cells))
     chosen, _ = picker.pick('agent fleet', 'Ctrl-S f · switches task, sends nothing' if cells >= 76 else 'Ctrl-S f · switch task',

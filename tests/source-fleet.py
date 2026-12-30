@@ -145,8 +145,16 @@ def exercise(tmp):
             report(retry, state, '3')
             assert fleet() == {'main': ('unavailable', '-'), 'retry': (state, '3'), 'docs': ('unavailable', '-')}
         assert fleet(LC_ALL='C')['retry'] == ('stopped', '3')
-        report(retry, 'working', 'x')
-        assert fleet()['retry'] == ('working', '-')
+        assert run(launcher, '--fleet').splitlines()[0].split()[:3] == ['LEAD', 'ACTIVE', 'TASK']
+        for state, count, label in (('stopped', '1', '1 active · lead stopped'), ('done', '2', '2 active · lead done'),
+                                    ('waiting', '3', 'waiting for you · 3 active'), ('error', '4', 'error · 4 active'),
+                                    ('idle', '2', '2 active · lead idle'), ('done', '?', '? active · lead done')):
+            report(retry, state, count)
+            assert run(launcher, '--detach', '--pick-agent', **fzf(f'grep -F "{label}"')) == name + ':retry'
+        for count in ('?', '1private', '10000', '00'):
+            report(retry, 'working', count)
+            assert fleet()['retry'] == ('working', '-')
+        print('PASS: fleet separates lead and active entries; picker shows attention, remaining work and unknown counts')
         stale = f'{PAIR}:1:aB3xYz'
         for override in ({'owner': ''}, {'owner': stale}, {'context': stale, 'owner': stale},
                          {'context': '', 'owner': ''}, {'context': 'junk', 'owner': 'junk'},
