@@ -1,5 +1,7 @@
 """Read-only checkout evidence tests; every Git mutation is in a temp repo."""
 
+import errno
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -7,8 +9,12 @@ import sys
 import tempfile
 import unittest
 
+from source_runtime import MISE_DATA
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'source-first/evidence.py'
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'source-first/run'
+# Optional frozen pre-port implementation, used for differential validation.
+REFERENCE = os.environ.get('SOURCE_EVIDENCE_REFERENCE')
 LIMIT = 32 * 1024 * 1024
 
 
@@ -21,7 +27,8 @@ class EvidenceTests(unittest.TestCase):
         self.repo.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
-                        HOME=str(self.base), XDG_CONFIG_HOME=str(self.base / 'config'))
+                        HOME=str(self.base), XDG_CONFIG_HOME=str(self.base / 'config'),
+                        MISE_DATA_DIR=MISE_DATA)
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.name', 'Evidence Test')
         self.git('config', 'user.email', 'evidence@example.invalid')
@@ -42,9 +49,15 @@ class EvidenceTests(unittest.TestCase):
         self.git('commit', '-qm', 'fixture')
 
     def evidence(self, cwd=None, unavailable=False, env=None):
-        result = subprocess.run([sys.executable, '-B', str(SCRIPT)], cwd=cwd or self.repo,
+        result = subprocess.run([str(SCRIPT), 'evidence'], cwd=cwd or self.repo,
                                 env=env or self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=15)
+        if REFERENCE:
+            reference = subprocess.run([sys.executable, '-B', REFERENCE], cwd=cwd or self.repo,
+                                       env=env or self.env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, timeout=15)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (reference.returncode, reference.stdout, reference.stderr))
         if unavailable:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b'')
@@ -162,9 +175,11 @@ class EvidenceTests(unittest.TestCase):
 
     def test_canonical_root_head_and_linked_checkout(self):
         self.write('tracked', b'base')
+        self.write('.gitignore', b'ignored*\n')
         self.commit()
+        self.write('ignored-secret', b'not evidence')
+        self.write('subdirectory/ignored-secret', b'not evidence either')
         baseline = self.evidence()
-        (self.repo / 'subdirectory').mkdir()
         self.assertEqual(baseline, self.evidence(cwd=self.repo / 'subdirectory'))
         alias = self.base / 'alias'
         alias.symlink_to(self.repo, target_is_directory=True)
@@ -277,6 +292,149 @@ class EvidenceTests(unittest.TestCase):
                  + b'100644 ' + oid + b' 2\ttracked\n'
                  + b'100644 ' + oid + b' 3\ttracked\n'))
         self.evidence(unavailable=True)
+
+    def test_known_digest_fields(self):
+        name = 'raw-\u00e9\t\n'
+        path = self.write(name, b'raw bytes\x00\xff\n')
+        path.chmod(0o640)
+        self.commit()
+        digest = hashlib.sha256()
+        fields = [b'source-first-evidence-v1', os.fsencode(self.repo.resolve()),
+                  self.git('rev-parse', 'HEAD').strip(),
+                  self.git('ls-files', '--stage', '-v', '-z', '--full-name'),
+                  b'tracked', os.fsencode(name), b'100644', b'416',
+                  hashlib.sha256(path.read_bytes()).digest()]
+        for field in fields:
+            digest.update(len(field).to_bytes(8, 'big'))
+            digest.update(field)
+        self.assertEqual(self.evidence(), digest.hexdigest().encode() + b'\n')
+
+    def test_raw_non_utf8_names(self):
+        try:
+            self.write(os.fsdecode(b'tracked-\xff'), b'raw bytes')
+        except OSError as error:
+            if error.errno == errno.EILSEQ:
+                self.skipTest('filesystem rejects non-UTF-8 names')
+            raise
+        self.commit()
+        self.write(os.fsdecode(b'untracked-\xfe'), b'more raw bytes')
+        self.evidence()
+
+    def test_sha256_checkout(self):
+        other = self.base / 'sha256'
+        self.git('init', '-q', '-b', 'main', '--object-format=sha256', str(other))
+        self.repo = other
+        self.git('config', 'user.name', 'Evidence Test')
+        self.git('config', 'user.email', 'evidence@example.invalid')
+        self.evidence()
+        self.write('tracked', b'base')
+        self.commit()
+        baseline = self.evidence()
+        self.write('tracked', b'edit')
+        self.assertNotEqual(baseline, self.evidence())
+        self.git('add', 'tracked')
+        self.evidence()
+
+    def test_non_utf8_checkout_root(self):
+        renamed = self.base / os.fsdecode(b'checkout-\xff')
+        try:
+            self.repo.rename(renamed)
+        except OSError as error:
+            if error.errno == errno.EILSEQ:
+                self.skipTest('filesystem rejects non-UTF-8 names')
+            raise
+        self.repo = renamed
+        self.evidence()
+        self.write('tracked', b'base')
+        self.commit()
+        self.evidence()
+
+    def test_unicode_unborn_branch(self):
+        self.git('symbolic-ref', 'HEAD', 'refs/heads/branch-\u00a0')
+        self.evidence()
+        self.write('tracked', b'base')
+        self.commit()
+        self.evidence()
+
+    def test_deleted_parent_and_deep_symlink_ancestors(self):
+        self.write('one/two/three/file', b'base')
+        self.commit()
+        (self.repo / 'one/two/three/file').unlink()
+        (self.repo / 'one/two/three').rmdir()
+        self.evidence()
+        outside = self.base / 'outside'
+        outside.mkdir()
+        (outside / 'file').write_bytes(b'never read this')
+        (self.repo / 'one/two/three').symlink_to(outside, target_is_directory=True)
+        self.evidence(unavailable=True)
+
+    def test_tracked_fifo_and_directory_replacements_fail_without_blocking(self):
+        path = self.write('tracked', b'base')
+        self.commit()
+        path.unlink()
+        os.mkfifo(path)
+        self.evidence(unavailable=True)
+        path.unlink()
+        path.mkdir()
+        self.evidence(unavailable=True)
+
+    def test_filtered_clean_bytes_and_permissions_remain_raw_evidence(self):
+        self.write('.gitattributes', b'tracked text eol=crlf\n')
+        path = self.write('tracked', b'line\r\n')
+        self.commit()
+        baseline = self.evidence()
+        self.assertEqual(self.git('status', '--porcelain=v1'), b'')
+        path.write_bytes(b'line\n')
+        self.assertNotEqual(baseline, self.evidence())
+
+    def test_final_object_swap_fails_without_reading_or_blocking(self):
+        module = SCRIPT.parent / 'core/evidence-posix.ts'
+        bun = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
+        outside = self.base / 'outside'
+        outside.write_bytes(b'never read this')
+        for replacement in ('symlink', 'fifo'):
+            with self.subTest(replacement=replacement):
+                self.write('tracked', b'base')
+                path = self.repo / 'replacement'
+                if replacement == 'symlink':
+                    path.symlink_to(outside)
+                else:
+                    os.mkfifo(path)
+                # Swap after no-follow stat but before open. In particular,
+                # opening a FIFO must not wait for a writer before fstat.
+                code = '''
+                    import { closeSync, realpathSync, renameSync } from 'node:fs';
+                    const { openRoot, statAt, readAt } = await import(process.argv[1]);
+                    const root = openRoot(Buffer.from(realpathSync('.')));
+                    const name = Buffer.from('tracked');
+                    const before = statAt(root, name);
+                    if (!before) throw new Error('missing fixture');
+                    renameSync('replacement', 'tracked');
+                    let read = 0;
+                    try {
+                        readAt(root, name, before, chunk => { read += chunk.length; });
+                        process.exitCode = 2;
+                    } catch {
+                        if (read) throw new Error('read replacement bytes');
+                        console.log('blocked');
+                    } finally { closeSync(root); }
+                '''
+                result = subprocess.run([str(bun), '--no-install', '--no-env-file',
+                                         '-e', code, str(module)], cwd=self.repo,
+                                        env=self.env, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b'blocked\n')
+                self.assertEqual(result.stderr, b'')
+                (self.repo / 'tracked').unlink()
+
+    def test_cli_rejects_arguments(self):
+        result = subprocess.run([str(SCRIPT), 'evidence', 'unexpected'], cwd=self.repo,
+                                env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b'')
+        self.assertEqual(result.stderr, b'checkout evidence unavailable\n')
 
     def test_not_a_checkout_and_missing_staged_object_fail_closed(self):
         self.evidence(cwd=self.base, unavailable=True)
