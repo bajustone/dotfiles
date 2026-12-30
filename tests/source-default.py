@@ -16,6 +16,9 @@ import termios
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from source_runtime import MISE_DATA
+
 LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
 START = ROOT / 'source-first/default/start'
 
@@ -88,7 +91,7 @@ def exercise(tmp):
                                  f'_mise_hook_precmd() {{ export PATH="{chosen}:$PATH" }}\nprecmd_functions+=(_mise_hook_precmd)\n')
     bare = dict(HOME=str(home), USER='test', TERM='xterm-256color', COLORTERM='truecolor', LANG='en_US.UTF-8',
                 PATH='/usr/bin:/bin:/usr/sbin:/sbin', SHELL='/bin/zsh', SOURCE_FIRST_NATIVE_PI='1',
-                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', PYTHONDONTWRITEBYTECODE='1')
+                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', MISE_DATA_DIR=MISE_DATA, PYTHONDONTWRITEBYTECODE='1')
     env = dict(bare, PATH=f'{home}/.local/bin:{stubs}:{tools}:{bare["PATH"]}')
     mac = home / 'Library/Application Support/com.mitchellh.ghostty'
     config = (mac if sys.platform == 'darwin' else home / '.config/ghostty') / 'config'
@@ -246,8 +249,9 @@ def exercise(tmp):
         if shutil.which('pi'):
             text = subprocess.run(['pi', '--help'], env=dict(env, PATH=os.environ['PATH'], PI_OFFLINE='1'),
                                   text=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
-            known = subprocess.check_output([sys.executable, '-c', 'import pi_profile; print(*pi_profile.COMMANDS)'],
-                                            env=dict(env, PYTHONPATH=str(ROOT / 'source-first')), text=True).split()
+            bun = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
+            known = subprocess.check_output([str(bun), '--eval', f'import {{ COMMANDS }} from "{ROOT / "source-first/core/pi-profile.ts"}"; console.log(...COMMANDS)'],
+                                            env=dict(env, MISE_DATA_DIR=str(Path(os.environ.get('MISE_DATA_DIR', Path.home() / '.local/share/mise')))), text=True).split()
             commands = set(re.findall(r'^  pi ([a-z]+)\b', text, re.M))
             assert 'install' in commands and commands <= set(known), commands
         print('PASS: a typed pi has the Source First look, keeps your arguments, and is plain Pi for everything else')
