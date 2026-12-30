@@ -36,8 +36,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
                       footer: Footer, head: () => Head,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
-  // Pi 1.11–1.12 have no public pre-submit hook. Gate the single TUI method that
-  // expands paste markers and clears undo, BEFORE it mutates the draft.
+  // Pi 1.11–1.12 have no public pre-submit hook. Gate the TUI method that
+  // expands paste markers and clears undo; only the explicit send key bypasses review.
   const host = editor as unknown as Host;
   if (typeof host.submitValue !== "function" || typeof host.getModeLabel !== "function") return false;
   // pi-vim paints Visual mode and moves by screen line with a map Pi 1.12 renamed.
@@ -60,16 +60,19 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     width?: number; lines?: string[];
   } | undefined;
   const closeCompletion = () => CustomEditor.prototype.handleInput.call(editor, "\x1b");
-  function review(follow: boolean) {
+  function prepareSend() {
     if (tray.count && /^[!/]/.test(editor.getExpandedText().trimStart())) {
       ctx.ui.notify("Remove staged context with F6 before a slash or shell command.", "warning");
       return;
     }
     const draft = snapshot();
-    if (draft.text) {
-      if (editor.isShowingAutocomplete()) closeCompletion();
-      preview = { draft, follow, scroll: { offset: 0 } };
-    }
+    if (!draft.text) return;
+    if (editor.isShowingAutocomplete()) closeCompletion();
+    return draft;
+  }
+  function review(follow: boolean) {
+    const draft = prepareSend();
+    if (draft) preview = { draft, follow, scroll: { offset: 0 } };
     tui.requestRender();
   }
   host.submitValue = () => review(false);
@@ -159,7 +162,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       })),
       selected: list.selectedIndex,
       pick: index => { list.setSelectedIndex(index); editor.handleInput("\t"); },
-      hint: fg("muted", kind === "paths" ? "Path only · no file contents" : "Nothing runs before a preview"),
+      hint: fg("muted", kind === "paths" ? "Path only · no file contents" : "Completing does not run the command"),
       keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ choose")],
     };
   }
@@ -275,7 +278,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const [color, hint]: [Color, string] = typed !== undefined ? [reading?.color ?? "accent",
       "Space " + typed + "…  " + Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says).join(" · ")]
       : reading ? [reading.color, reading.keys.join(" · ")]
-      : label.startsWith(" INSERT") ? ["success", "Esc normal · Enter newline"]
+      : label.startsWith(" INSERT") ? ["success", "Ctrl-Y submit · Enter newline · Esc normal"]
       : label.startsWith(" EX") ? ["warning", "Esc cancel · Enter run"]
       : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"]
       : ["accent", "Space c chat · Space gd changes · i insert · Enter preview · Space ? keys"];
@@ -378,6 +381,12 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       // What unfolds the conversation works here too, and so do other extensions' shortcuts.
       if (kb.matches(data, "app.tools.expand") || kb.matches(data, "app.thinking.toggle")) return handle(data);
       if (!reader.input(data)) editor.onExtensionShortcut?.(data);
+      return;
+    }
+    if (editor.getMode() === "insert" && matchesKey(data, "ctrl+y")) {
+      const draft = prepareSend();
+      if (draft) confirm(draft.text, false);
+      tui.requestRender();
       return;
     }
     if (kb.matches(data, "app.message.followUp")) return review(true);

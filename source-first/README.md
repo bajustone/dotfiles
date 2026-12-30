@@ -139,8 +139,9 @@ Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prom
 | `Esc` / `i`, `a`, `A` | Dismiss suggestions first, then Normal / Insert. Repeated Esc does not interrupt a run. |
 | `h j k l`, `w b`, `ciw`, `dd`, `u`, `v`, `y`, `p` | Vim motions, changes, undo, selection and the prompt-local register. No OS clipboard mirroring. Paste terminal text in Insert. |
 | Insert `Enter` / native `Ctrl-J` | New line. With suggestions, Enter accepts a completion without sending. If a pane is below, `Ctrl-J` moves there; use `Ctrl-S Ctrl-J` to send the native key. |
-| `/`, `@` | Commands and paths. Keep typing to filter; Enter completes the choice. Nothing runs before a preview. |
-| `Shift-Enter` or Normal `Enter` | Preview the expanded draft, including slash input and shell commands. During a run, a regular prompt steers. |
+| `/`, `@` | Commands and paths. Keep typing to filter; Enter completes the choice without submitting. |
+| Insert `Ctrl-Y` | Send the draft and any staged source now, without preview or accepting a suggestion. During a run, this steers. |
+| `Shift-Enter` or Normal `Enter` | Preview the expanded draft, including slash input and shell commands. |
 | `Alt-Enter` | Review a follow-up during a run; regular submission when idle. |
 | Preview `j/k`, `Ctrl-Y`, `Esc` | Scroll, send once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
 | `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
@@ -183,7 +184,7 @@ Use a **new task or project window** after installing the current adapter. Both 
 Try `V j j` → `Space pa`. The cursor, selection, registers and disk file stay put. Pi shows a staged count beside the untouched draft. **No message is sent.** Check the task and session suffix in Neovim's acknowledgement against Pi's review screen. In Pi:
 
 1. Use `F6` to inspect the list, `j/k` to select, `d` to remove one, `Esc` to close.
-2. Type a question. `Shift-Enter` reviews the combined text, or `Alt-Enter` reviews a follow-up. Scroll with `j/k`; cancel with `Esc`. Only `Ctrl-Y` confirms.
+2. Type a question. `Shift-Enter` previews the combined text, or `Alt-Enter` previews a follow-up. Scroll with `j/k`; cancel with `Esc`; send with `Ctrl-Y`. If you already know what is staged, Insert `Ctrl-Y` sends without preview.
 3. Unsubmitted snapshots are independent of the prompt text. Clearing or changing the prompt doesn't clear them. Remove them before running slash or shell commands. Once confirmed, the combined text belongs to Pi's normal history or queue. Removing a staged item cannot recall a sent message.
 
 Snapshots are frozen at capture time, not linked to later buffer changes. Path and line references describe the file on disk, which can differ from the buffer. Review sensitive content before sharing. Up to eight distinct items, 32 KiB per selection and 64 KiB total. Only named buffers inside the paired checkout are supported. Attachments are in memory only until confirmed; switching Pi sessions, navigating its conversation tree, reloading or exiting clears them. Switching **tmux** tasks leaves each live conversation intact.

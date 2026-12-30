@@ -26,6 +26,7 @@ SECTIONS = (
         ('Enter / Esc', 'Open here / restore your place'),
     )),
     ('Pi conversation', (
+        ('Insert Ctrl-Y', 'Send now; Shift-Enter previews'),
         ('Esc, Space c', 'Leave the prompt and read the chat'),
         ('hjkl · [[/]]', 'Move / jump between messages'),
         ('/ · n/N', 'Find text / repeat the search'),

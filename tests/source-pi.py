@@ -159,7 +159,7 @@ export default function(pi) {
         # The badge leads its own row, the empty box says what it is for, and the
         # bottom bar names the recipient instead of tokens and cost.
         badge, _ = shown('INSERT')
-        assert rows[badge].split() == 'INSERT Esc normal · Enter newline'.split(), screen()
+        assert rows[badge].split() == 'INSERT Ctrl-Y submit · Enter newline · Esc normal'.split(), screen()
         assert rows[badge + 1].strip().replace('▔', '') == '🭽🭾' and rows[badge + 5].strip().replace('▁', '') == '🭼🭿', screen()
         assert '▏Ask Pi…   / commands   @ paths' in rows[badge + 2] and 'Preview ⇧↵' in rows[badge + 6], screen()
         assert len({rows[badge + n].index(edge) for n, edge in enumerate('🭽▏▏▏🭼', 1)} | {rows[badge].index('INSERT') - 1}) == 1, screen()
@@ -168,6 +168,8 @@ export default function(pi) {
         assert rows[bar].split() == 'To pi:main loopback · /session'.split() and bar == int(mx('display-message', '-pt', pane, '#{pane_height}')) - 2, screen()
         assert ' NORMAL ' in mx('capture-pane', '-pt', source).split('\n')[bar], mx('capture-pane', '-pt', source)
         assert 'Tools · 0 calls' in rows[badge - 2] and 'Ctrl-O expand' in rows[badge - 2], screen()
+        keys('C-y')  # An empty prompt cannot submit.
+        assert not requests and 'Ask Pi…' in screen(), screen()
         keys('C-o')
         wait('Ctrl-O collapse')
         keys('C-o')
@@ -313,7 +315,7 @@ export default function(pi) {
         keys('d', 'Escape')
         wait('2 staged')
         draft('!!echo forbidden')
-        keys('S-Enter')
+        keys('C-y')
         wait('Remove staged context')
         assert 'Shell →' not in screen()
         keys('C-c')
@@ -334,10 +336,17 @@ export default function(pi) {
         keys('Escape')
         wait('2 staged')
         assert 'edited' not in (project / 'sample.txt').read_text()
-        keys('S-Enter')
-        wait('Send → pi:main')
+        keys('Escape', 'C-y')  # It is not a send key from Normal mode.
+        assert not requests and 'exercise local read' in screen(), screen()
+        keys('A', 'F9')
+        wait('Code mentioned')
+        keys('C-y')  # Nor with a pop-up taking input above Insert.
+        assert not requests and 'Code mentioned' in screen(), screen()
+        keys('Escape')
+        gone('Code mentioned')
         keys('C-y')
         wait('LOOPBACK_WORKING')
+        assert 'Send → pi:main' not in screen()
         state('working')
         assert screen().split('\n')[0].split()[:3] == ['π', 'pi:main', 'working'], screen()
         wait('To pi:main  working · F8 stop')
@@ -356,7 +365,7 @@ export default function(pi) {
         assert '\n\tone ```\nlast line edited\n````' in text, repr(text)
         assert 'Reference: sample.txt (disk only; buffer modified)' in text
         assert 'never staged' not in text and 'staged ·' not in screen()
-        print('PASS: staged Visual snapshot, references, duplicate, removal, focus, exact confirmed payload')
+        print('PASS: Insert Ctrl-Y sends staged context directly; Normal and pop-ups do not submit')
         keys('C-o')
         wait('local-fixture')
         keys('C-M-w')
@@ -433,7 +442,7 @@ export default function(pi) {
         wait('[paste #1 +60 lines]')
         mx('resize-window', '-t', pane, '-x', '100', '-y', '16')
         mx('resize-pane', '-t', source, '-x', '59')
-        wait('Esc normal · ⇧↵ preview')
+        wait('Ctrl-Y submit · ⇧↵ preview')
         assert mx('display-message', '-pt', pane, '#{pane_width}x#{pane_height}') == '40x16', mx('list-panes', '-t', pane, '-F', '#{pane_width}x#{pane_height}')
         assert 'To pi:main' in screen() and '[paste #1' in screen(), screen()
         # One row for the title and the model; the effort gives way first.
@@ -497,8 +506,11 @@ export default function(pi) {
         gone('Ctrl-Y send')
         wait('▏/reload ')
         assert len(requests) == 3 and mx('display-message', '-pt', pane, '#{alternate_on}') == '0'
+        keys('C-y')
+        wait('Reloaded keybindings')
+        assert len(requests) == 3 and 'Slash input →' not in screen()
         pane = main
-        print('PASS: pop-ups in Pi\'s regular screen mode')
+        print('PASS: preview and direct Ctrl-Y in Pi\'s regular screen mode')
 
         # Refuse a stale adapter before any new session or worktree is created.
         for adapter in (tmp / 'data/source-first').glob('pi-vim-*/profile-*/profile.ts'):
