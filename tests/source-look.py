@@ -25,6 +25,8 @@ export default function (pi) {
   const tool = (name, more) => pi.registerTool({ name, label: name, description: name, parameters,
     execute: async () => say(name + " result line one\nline two"), ...more });
   tool("plain");
+  tool("archive", { execute: async () => say("early record\n" + "previous entry\n".repeat(2200)
+    + "context before\nfound: \x1b[31mLateMarker\x1b[0m\u202e data\ncontext after\n" + "later entry\n".repeat(3000) + "outsidecap") });
   tool("dirty", { execute: async () => say("safe\u202egnp.exe \x1b]0;stolen title\x07end") });
   tool("picture", { renderResult: () => new Text("beside a picture\n\x1b_Ga=q,i=1;AAAA\x1b\\\x1b]0;stolen by a picture\x07\x1b[2J\x07", 0, 0) });
   tool("throws", {
@@ -75,6 +77,7 @@ TURNS = {
               '# Finished\n\nAll **done**.\n\n- a list\n\n```ts\nconst x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |'),
     'slow': ([('bash', dict(command='echo compiling; echo "step 7 of 9"; while [ ! -e go ]; do sleep .1; done; echo built')),
               ('worker', dict(query='trace callers'))], 'Slow work is over.'),
+    'Archive': ([('archive', dict(query='trace'))], 'Checked the archive.'),
     'Explain': ([], 'A long answer. ' * 12),
     'Look': ([], 'Seen it.'),
     'Headings': ([], '### Small title\n\n````md\n```\n### kept in code\n```\n````\n\n1. Run:\n   ```sh\n   ### kept in a list\n   ```\n\n#### Smaller title\n\n    ### kept when indented\n\n#hash'
@@ -392,6 +395,27 @@ def exercise(s):
            '### kept in HTML', '### kept after a false end')
     assert '# Small' not in s.screen(), s.screen()
     print('PASS: headings without their marks, code untouched')
+    # A match beyond the normal detail excerpt opens at the hit, not the first page of output.
+    s.send('Archive please')
+    s.wait('Checked the archive.')
+    s.keys('C-M-t')
+    s.wait('Filter calls, recorded results')
+    s.mx('send-keys', '-t', s.pane, '-l', 'latemarker')
+    s.wait('Partial results', 'first 64k per call', 'Result · found: LateMarker', 'archive trace')
+    s.keys('Enter')
+    s.wait('Result match · excerpt', 'context before', 'found: LateMarker', 'context after')
+    assert '\u202e' not in s.screen() and 'early record' not in s.screen(), s.screen()
+    assert re.search(r'\x1b\[7m(?:\x1b\[[\d;]*m)*LateMarker', s.screen('-e')), s.screen()
+    s.keys('PageDown')
+    s.gone('LateMarker')
+    s.keys('PageUp')
+    s.wait('LateMarker')
+    s.keys('Escape', 'C-u')
+    s.mx('send-keys', '-t', s.pane, '-l', 'outsidecap')
+    s.wait('Partial results', 'No match in searched text.')
+    s.keys('Escape')
+    s.gone('LateMarker')
+    print('PASS: bounded recorded output search, match context, scrolling and partial labels')
     s.send('/new')
     s.wait('Ask about the code.')
     assert s.listeners() == listeners, 'a closed session still listens'

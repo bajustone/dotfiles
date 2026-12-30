@@ -25,6 +25,7 @@ CODE = ('const receipt = await loadReceipt("acme/42");\nif (receipt === null) {\
 QUOTE = 'A quote that is long enough to wrap in this pane as well, because it goes on until it has said what it had to say.'
 COMMAND = 'cd src && printf "%s\\n" one two three | sort --reverse | head -2 && echo "a command that does not fit on one row"\necho done'
 ADDED = 'two, and this line is long enough to wrap in the pane because it goes on and on for a while, does it not'
+look.FILE = look.FILE.replace('line 8', 'audit: folded-only-47 missing record')
 look.TURNS['Read'] = ([
     ('read', dict(path='src/pay.ts')),
     ('edit', dict(path='src/pay.ts', edits=[dict(oldText='line 2\nline 3\n', newText=ADDED + '\n')])),
@@ -204,6 +205,26 @@ def exercise(s):
     s.gone('xyz')
     print('PASS: search as you type, both directions, across rows, capitals, not found, cancel')
 
+    # The read stays folded. Carry a search into recorded results without losing it or the selection.
+    assert 'folded-only-47' not in s.screen(), s.screen()
+    s.keys('g', 'g', 'v', 'e', '/')
+    s.mx('send-keys', '-t', s.pane, '-l', 'folded-only-47')
+    s.wait('shown text · not found', 'Ctrl-Alt-T results')
+    s.keys('C-M-t')
+    s.wait('› folded-only-47', 'read src/pay.ts', 'Result · audit: folded-only-47', 'Ctrl-U clear')
+    s.keys('Enter')
+    s.wait('Tool call  /  read', 'Result match', 'audit: folded-only-47 missing record')
+    s.keys('Escape', 'C-u')
+    s.wait('Filter calls, recorded results')
+    s.mx('send-keys', '-t', s.pane, '-l', 'read FOLDED-ONLY-47')
+    s.wait('Result · audit: folded-only-47', '1/1')
+    s.keys('Escape')
+    s.wait('/folded-only-47', 'shown text · not found', 'my draft')
+    s.keys('Escape')
+    s.wait('CHAT VISUAL', '4 characters')
+    assert 'folded-only-47' not in s.screen() and s.yank('y') == 'Read'
+    print('PASS: folded read result via Ctrl-Alt-T, mixed filter, search, selection and draft restored')
+
     # Moving through a page that is longer than the pane.
     s.size(80, 30)
     s.keys('g', 'g')
@@ -254,9 +275,9 @@ def exercise(s):
     s.gone('Code mentioned')
     assert s.badge().startswith('CHAT') and 'bash cd' in s.rows()[s.cursor()[0]], s.screen()
     s.keys('C-M-t')
-    s.wait('Filter calls')
+    s.wait('› bash cd', 'Ctrl-U clear')
     s.keys('Escape')
-    s.gone('Filter calls')
+    s.gone('Ctrl-U clear')
     s.focus(False)
     assert '48;2;64;53;84' not in s.screen('-e') and s.badge().startswith('CHAT')
     s.focus(True)

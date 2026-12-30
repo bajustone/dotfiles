@@ -24,6 +24,7 @@ type Hit = Array<{ row: number; from: number; to: number }>;
 type Box = { scrollView?: unknown; rect: { y: number; height: number }; children: Box[] };
 
 const FAR = 4000; // cells: only tables and rules still depend on the width
+const HIT_LIMIT = 5000;
 const image = (row: string) => /\x1b_G|\x1b\]1337;/.test(row);
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));
 const same = (a: readonly string[], b: readonly string[]) => a === b || a.length === b.length && a.every((row, i) => row === b[i]);
@@ -200,6 +201,7 @@ export class Reader {
     insert: () => void;
     /** Keep a yank for p in the prompt. */
     keep: (text: string) => void;
+    results: (query: string) => void;
     visit: (text: string, at: number) => void;
   }) {}
 
@@ -540,7 +542,7 @@ export class Reader {
       rows.forEach((row, i) => { starts.push(all.length); all += row.slice(leads[i]) + " "; });
       const fold = wanted === wanted.toLowerCase();
       if (fold) all = all.toLowerCase();
-      for (let row = 0, at = all.indexOf(wanted); at >= 0 && hits.length < 5000; at = all.indexOf(wanted, at + wanted.length)) {
+      for (let row = 0, at = all.indexOf(wanted); at >= 0 && hits.length < HIT_LIMIT; at = all.indexOf(wanted, at + wanted.length)) {
         while (starts[row + 1] <= at) row++;
         const hit: Hit = [];
         for (let r = row; r < rows.length && starts[r] < at + wanted.length; r++) {
@@ -571,7 +573,7 @@ export class Reader {
     }
     if (matchesKey(data, "enter")) {
       this.typing = undefined;
-      if (!this.hits.length) this.say(this.query ? "Not found: " + this.query : "Nothing to search for", "warning");
+      if (!this.hits.length) this.say(this.query ? "Not found: " + this.query + " (shown text)" : "Nothing to search for", "warning");
       return this.tui.requestRender();
     }
     if (matchesKey(data, "backspace")) this.query = this.query.slice(0, snap(this.query, this.query.length));
@@ -691,7 +693,8 @@ export class Reader {
   /** Whether the key was for the conversation. */
   input(data: string) {
     if (this.index()) this.fix();
-    if (this.typing) this.type(data);
+    if (matchesKey(data, "ctrl+alt+t")) this.host.results(this.query);
+    else if (this.typing) this.type(data);
     else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, "ctrl+[")) {
       if (this.prefix || this.count || this.yanking) {
         this.prefix = this.count = "";
@@ -717,6 +720,10 @@ export class Reader {
   /** Whether text arrived below what you have seen. */
   get news() { return this.open && this.content.length > this.seen; }
 
+  private position(at: number) {
+    return (at + 1) + " of " + this.hits.length + (this.hits.length === HIT_LIMIT ? "+" : "");
+  }
+
   /** The badge, what is being typed, and the keys that work now. */
   status(): { label: string; color: Color; says?: string; keys: string[] } {
     const { theme } = this.ctx.ui;
@@ -724,7 +731,7 @@ export class Reader {
       const { hits } = this, at = this.hit();
       return {
         label: " CHAT ", color: "border", says: theme.fg("text", (this.back ? "?" : "/") + this.query) + theme.inverse(" "),
-        keys: [!this.query ? "Type to search" : hits.length ? (at + 1) + " of " + hits.length : "not found", "Enter go", "Esc cancel"],
+        keys: ["shown text", ...(!this.query ? [] : [hits.length ? this.position(at) : "not found"]), "Ctrl-Alt-T results", "Enter go", "Esc cancel"],
       };
     }
     const pending = (this.times > 1 ? this.times : "") + (this.yanking ? "y" : "") + this.count + this.prefix;
@@ -739,9 +746,10 @@ export class Reader {
     return {
       label: " CHAT ", color: "border", says,
       keys: [
-        ...(at >= 0 ? [(at + 1) + " of " + this.hits.length, "n N next"] : []),
+        ...(at >= 0 ? [this.position(at), "n N next"] : []),
         ...(call ? ["Enter " + ((self as unknown as { expanded: boolean }).expanded ? "close" : "open")] : []),
-        "Esc back", "v V select", "[[ ]] message", "/ search", "yy yank line",
+        ...(this.query ? ["Ctrl-Alt-T results"] : []),
+        "Esc back", "v V select", "[[ ]] message", "/ find shown text", "yy yank line",
       ],
     };
   }

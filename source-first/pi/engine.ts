@@ -96,7 +96,12 @@ export class Effort {
   }
 }
 
-type Call = { name: string; args?: Record<string, unknown>; status: "running" | "done" | "failed" | "no result"; via?: string; result?: string };
+type Call = {
+  name: string; args?: Record<string, unknown>; status: "running" | "done" | "failed" | "no result"; via?: string; result?: string;
+  output?: { text: string; folded: string };
+};
+type Entry = Row & { more: () => View };
+type Match = { text: string; at: number; length: number; cut: boolean };
 const looks: Record<Call["status"], [string, Color]> = {
   done: ["✓ done", "success"], failed: ["failed", "error"], running: ["running", "warning"], "no result": ["no result", "muted"],
 };
@@ -106,6 +111,9 @@ const reach: Record<string, string> = {
 };
 
 const LIMIT = 20000;
+const PER_RESULT = 64_000, TOTAL = 4_000_000;
+// Keep match offsets in the original text: lowercase İ would otherwise take up two characters.
+const fold = (text: string) => text.replaceAll("İ", "i").toLowerCase();
 const excerpt = (text: string) => cleanLines(text.slice(0, LIMIT)) + (text.length > LIMIT ? "\n… cut short here" : "");
 
 /** Recorded calls and the tool inventory. Read only: it never turns a tool on or off. */
@@ -115,6 +123,7 @@ export class Tools {
   private selected = 0;
   private detail?: View;
   private seen?: { leaf: string | null; calls: Call[] };
+  private filtered?: { idle: boolean; lead: string; query: string; rows: Entry[]; partial: boolean };
 
   constructor(private pi: ExtensionAPI, private ctx: ExtensionContext, private redraw: () => void) {}
 
@@ -146,6 +155,7 @@ export class Tools {
         })));
       }
     }
+    this.filtered = undefined;
     this.seen = { leaf, calls };
     return calls;
   }
@@ -162,29 +172,85 @@ export class Tools {
     this.detail = undefined;
   }
 
-  private entries(): Array<Row & { more: () => View }> {
-    const { theme } = this.ctx.ui;
-    const fg = theme.fg.bind(theme);
-    const { lead } = route(this.ctx);
-    const calls = this.calls;
-    const back = { hint: fg("muted", "Read only"), keys: [], leave: "Esc back" };
-    const recorded = calls.map(call => {
+  /** Only index output on demand. The prompt also counts calls on every turn, even with Tools closed. */
+  private recorded(words: string[]) {
+    const calls = this.calls, idle = this.ctx.isIdle(), { lead } = route(this.ctx), { query } = this;
+    const cached = this.filtered;
+    if (cached?.idle === idle && cached.lead === lead && cached.query === query) return cached;
+    const phrase = words.join(" ");
+    const rows: Entry[] = [];
+    let left = TOTAL, partial = false;
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const call = calls[i];
       const args = Object.entries(call.args ?? {});
       const subject = ["path", "command", "query", "pattern", "url", "agent"].map(key => call.args?.[key]).find(v => typeof v === "string")
         ?? args.find(([, value]) => typeof value === "string")?.[1] ?? "";
-      const [status, color] = looks[call.status === "no result" && !this.ctx.isIdle() ? "running" : call.status];
+      const title = call.name + " " + String(subject).slice(0, 300);
+      const [status, color] = looks[call.status === "no result" && !idle ? "running" : call.status];
       const detail = (call.via ? "Called by " + call.via : "Recorded call") + " · " + lead;
-      return {
-        title: call.name + " " + String(subject).slice(0, 300), detail, status, color,
-        more: (): View => ({
-          ...back, title: "Tool call", about: call.name, head: [fg("muted", detail + " · ") + fg(color, status)], scroll: { offset: 0 },
-          text: width => [
-            ...args.map(([key, value]) => fg("muted", clean(key) + "  ") + fg("text", excerpt(typeof value === "string" ? value : JSON.stringify(value) ?? ""))),
-            ...(call.result ? ["", fg("muted", excerpt(call.result))] : []),
-          ].flatMap(line => wrapTextWithAnsi(line, width)),
-        }),
-      };
-    }).reverse();
+      let match: Match | undefined, snippet: string | undefined;
+      if (words.length) {
+        const result = call.result ?? "";
+        const size = Math.min(result.length, PER_RESULT, left);
+        left -= size;
+        if (size < result.length) partial = true;
+        if (size && !call.output) {
+          const text = cleanLines(result.slice(0, size));
+          call.output = { text, folded: fold(text) };
+        }
+        const label = fold(clean([title, detail, status].join(" ")));
+        const missing = words.filter(word => !label.includes(word));
+        const { text = "", folded = "" } = call.output ?? {};
+        if (!missing.every(word => folded.includes(word))) continue;
+        // Prefer the whole phrase. A mixed filter such as "read timeout" may name the call as well.
+        const target = folded.includes(phrase) ? phrase : missing[0];
+        if (target) {
+          const at = folded.indexOf(target);
+          match = { text, at, length: target.length, cut: size < result.length };
+          const start = Math.max(at - 10, text.lastIndexOf("\n", at - 1) + 1);
+          snippet = "Result · " + (start && text[start - 1] !== "\n" ? "…" : "") + text.slice(start, at + 100).split("\n", 1)[0];
+        }
+      }
+      rows.push({ title, detail: snippet ?? detail, status, color, more: () => this.callView(call, detail, color, status, match) });
+    }
+    return this.filtered = { idle, lead, query, rows, partial };
+  }
+
+  private callView(call: Call, detail: string, color: Color, status: string, match?: Match): View {
+    const { theme } = this.ctx.ui;
+    const fg = theme.fg.bind(theme);
+    const scroll = { offset: 0 };
+    const hint = match ? "Result match" + (match.cut || match.text.length > LIMIT ? " · excerpt" : "") : "Read only";
+    let drawn: { width: number; rows: string[] } | undefined;
+    return {
+      title: "Tool call", about: call.name, head: [fg("muted", detail + " · ") + fg(color, status)], scroll,
+      hint: fg("muted", hint), keys: [], leave: "Esc back",
+      text: width => {
+        if (drawn?.width === width) return drawn.rows;
+        const rows = Object.entries(call.args ?? {}).flatMap(([key, value]) => wrapTextWithAnsi(
+          fg("muted", clean(key) + "  ") + fg("text", excerpt(typeof value === "string" ? value : JSON.stringify(value) ?? "")), width));
+        if (match) {
+          const { text, at, length, cut } = match;
+          const start = Math.max(0, Math.min(at - LIMIT / 2, text.length - LIMIT));
+          const before = (start ? "… earlier output omitted\n" : "") + text.slice(start, at);
+          const after = text.slice(at + length, start + LIMIT) + (cut || start + LIMIT < text.length ? "\n… cut short here" : "");
+          rows.push("");
+          scroll.offset = rows.length + wrapTextWithAnsi(before, width).length - 2;
+          rows.push(...wrapTextWithAnsi(fg("muted", before) + theme.inverse(fg("warning", text.slice(at, at + length))) + fg("muted", after), width));
+        } else if (call.result) rows.push("", ...wrapTextWithAnsi(fg("muted", excerpt(call.result)), width));
+        drawn = { width, rows };
+        return rows;
+      },
+    };
+  }
+
+  private entries() {
+    const { theme } = this.ctx.ui;
+    const fg = theme.fg.bind(theme);
+    const calls = this.calls;
+    const back = { hint: fg("muted", "Read only"), keys: [], leave: "Esc back" };
+    const words = fold(this.query).trim().split(/\s+/).filter(Boolean);
+    const recorded = this.recorded(words);
     const active = new Set(this.pi.getActiveTools());
     const inventory = this.pi.getAllTools().map(tool => {
       const on = active.has(tool.name);
@@ -209,11 +275,11 @@ export class Tools {
         }),
       };
     }).sort((a, b) => Number(b.status === "active") - Number(a.status === "active") || a.title.localeCompare(b.title));
-    const words = this.query.toLowerCase().split(/\s+/);
-    return [...recorded, ...inventory].filter(row => {
-      const text = [row.title, row.detail, row.status].join(" ").toLowerCase();
+    const tools = inventory.filter(row => {
+      const text = fold([row.title, row.detail, row.status].join(" "));
       return words.every(word => text.includes(word));
     });
+    return { rows: [...recorded.rows, ...tools], partial: recorded.partial };
   }
 
   input(data: string) {
@@ -224,8 +290,8 @@ export class Tools {
       const step = matchesKey(data, "down") || matchesKey(data, "ctrl+n") ? 1 : matchesKey(data, "up") || matchesKey(data, "ctrl+p") ? -1
         : matchesKey(data, "pageDown") ? 5 : matchesKey(data, "pageUp") ? -5 : 0;
       if (this.detail) this.detail.scroll!.offset += step || (data === "j" ? 1 : data === "k" ? -1 : 0);
-      else if (step) this.selected = Math.max(0, Math.min(this.entries().length - 1, this.selected + step));
-      else if (matchesKey(data, "enter")) this.detail = this.entries()[this.selected]?.more();
+      else if (step) this.selected = Math.max(0, Math.min(this.entries().rows.length - 1, this.selected + step));
+      else if (matchesKey(data, "enter")) this.detail = this.entries().rows[this.selected]?.more();
       else {
         const typed = decodePrintableKey(data) ?? (/^[^\x00-\x1f\x7f-\x9f]+$/.test(data) ? data : "");
         if (matchesKey(data, "backspace")) this.query = this.query.slice(0, -1);
@@ -242,12 +308,14 @@ export class Tools {
   view(): View {
     if (this.detail) return this.detail;
     const fg = this.ctx.ui.theme.fg.bind(this.ctx.ui.theme);
+    const { rows, partial } = this.entries();
     return {
-      title: "Tools", about: "calls and inventory", brief: "calls",
-      query: { text: this.query, ghost: "Filter calls or inventory…" },
-      rows: this.entries(), selected: this.selected, empty: "No match. Try another name.",
+      title: "Tools", about: "calls, results and inventory", brief: "calls",
+      query: { text: this.query, ghost: "Filter calls, recorded results or inventory…" },
+      head: partial ? [fg("warning", "Partial results · first 64k per call · 4M total, newest first")] : [],
+      rows, selected: this.selected, empty: partial ? "No match in searched text." : "No matching calls, results or tools.",
       pick: index => { this.selected = index; this.input("\r"); },
-      hint: fg("muted", "Not a permission list"), keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ details")],
+      hint: fg("muted", this.query ? "Ctrl-U clear" : "Not a permission list"), keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ details")],
     };
   }
 }

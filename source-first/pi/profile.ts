@@ -201,6 +201,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     focused: () => head()?.focused !== false,
     insert: () => handle("i"),
     keep: text => editor.setRegister(text),
+    results: query => tools.show(query),
     visit: (text, at) => {
       const place = named(ctx, text, at);
       if (place) show(place, lost);
