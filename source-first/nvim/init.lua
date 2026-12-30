@@ -11,7 +11,8 @@ vim.opt.smartcase = true
 vim.opt.undofile = true
 vim.opt.confirm = true
 vim.opt.laststatus = 3
-local config = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
+-- Resolve the link that makes this the default Neovim: siblings are found from here.
+local config = vim.uv.fs_realpath(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h'))
 dofile(config .. '/ui.lua')
 SourceFirstSymbols = dofile(config .. '/symbol.lua')
 dofile(config .. '/keys.lua')

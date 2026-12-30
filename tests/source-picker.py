@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -39,15 +40,15 @@ def unit():
     with patch('picker.shutil.which', return_value='/bin/fzf'), \
          patch('picker.subprocess.run', return_value=result) as run:
         env = dict(PATH='/bin', FZF_DEFAULT_OPTS='--select-1', FZF_DEFAULT_OPTS_FILE='/bad')
-        assert picker.choose({root: 'open'}, agents, env, sessions=True) == root
+        assert picker.choose({root: 'open'}, agents, env, sessions=True)[0] == root
         args, kwargs = run.call_args
         assert '--highlight-line' in args[0] and '--read0' in args[0]
-        assert '--accept-nth=1' in args[0] and '--bind=double-click:ignore,ctrl-j:down,ctrl-k:up' in args[0]
+        assert any(arg.startswith('--bind=double-click:ignore,') for arg in args[0])
         assert kwargs['env'] == dict(PATH='/bin')
         assert 'Ghostty  /  tmux sessions' in ' '.join(args[0])
         for cols in (96, 60):
             with patch('picker.columns', return_value=cols):
-                assert picker.choose({root: 'open'}, agents, env) == root
+                assert picker.choose({root: 'open'}, agents, env)[0] == root
             footer = next(arg for arg in run.call_args.args[0] if arg.startswith('--footer='))
             assert 'Ctrl-E' in footer and 'Ctrl-S p' not in footer
         for value in ('99\0', '0\0junk', '0\n', '/tmp/billing-api\0'):
@@ -62,8 +63,26 @@ def unit():
         found = SimpleNamespace(returncode=0, stdout='1\0', check_returncode=lambda: None)
         result.stdout = 'web\0' + '0\0'
         run.side_effect = [result, found]
-        assert picker.choose(roots, agents, env) == Path('/tmp/web-app')
-        assert '--filter=web' in run.call_args[0][0] and '--with-nth=2..' in run.call_args[0][0]
+        assert picker.choose(roots, agents, env)[0] == Path('/tmp/web-app')
+        assert '--filter=web' in run.call_args[0][0] and '--nth=2..' in run.call_args[0][0]
+        # A row you moved to is respected; typing again afterwards is not a move.
+        result.stdout = 'web\0typed\0moved\0' + '0\0'
+        run.side_effect = [result]
+        assert picker.choose(roots, agents, env)[0] == root
+        result.stdout = 'web\0moved\0typed\0' + '0\0'
+        run.side_effect = [result, found]
+        assert picker.choose(roots, agents, env)[0] == Path('/tmp/web-app')
+        # Ctrl-X follows the same rule about what was typed, and is only for sessions.
+        result.stdout = 'web\0typed\0close\0' + '0\0'
+        run.side_effect = [result, found]
+        assert picker.choose(roots, agents, env, sessions=True) == (Path('/tmp/web-app'), True)
+        result.stdout = 'web\0typed\0moved\0open\0' + '0\0'
+        run.side_effect = [result]
+        assert picker.choose(roots, agents, env, sessions=True) == (root, False)
+        assert 'ctrl-x' in str(run.call_args[0][0])
+        result.stdout = '\0' + '0\0'
+        run.side_effect = [result]
+        assert picker.choose(roots, agents, env) == (root, False) and 'ctrl-x' not in str(run.call_args[0][0])
         run.side_effect = None
         for code in (1, 130):
             result.returncode = code
@@ -73,6 +92,36 @@ def unit():
             except SystemExit as error:
                 assert error.code == 0
     print('PASS: row hierarchy, real telemetry, safe labels, cell widths, IDs and cancellation')
+
+
+def versions(tmp):
+    """A new window may find another fzf than this shell. All of them must agree."""
+    found = {}
+    for folder in os.environ['PATH'].split(':') + ['/opt/homebrew/bin', '/usr/local/bin']:
+        path = Path(folder or '.') / 'fzf'
+        if os.access(path, os.X_OK):
+            found.setdefault(subprocess.check_output([path, '--version'], text=True).split()[0], path)
+    rows = {Path('/x/information_and_network_security'): 'git', Path('/x/web-app'): 'open', Path('/x/ngome'): 'git',
+            Path('/x/ngome-lane-a'): 'git'}
+    code = ('import sys; sys.path.insert(0, sys.argv[1]); import picker; from pathlib import Path; import os\n'
+            f"rows = {[(str(k), v) for k, v in rows.items()]!r}\n"
+            'print("GOT", picker.choose({Path(k): v for k, v in rows}, [], dict(os.environ))[0])')
+    for version, path in found.items():
+        folder = tmp / ('fzf-' + version)
+        folder.mkdir()
+        (folder / 'fzf').symlink_to(path)
+        for keys, want in ((['ngome\r'], 'ngome'), (['\r'], 'information_and_network_security'), (['\x1b[B', '\r'], 'web-app'),
+                           ([*'ngome', '\x1b[B', '\r'], 'ngome-lane-a'), (['\x1b[B', *'inf', '\r'], 'information_and_network_security')):
+            client = Client([sys.executable, '-c', code, ROOT / 'source-first'],
+                            dict(os.environ, PATH=f'{folder}:/usr/bin:/bin', TERM='xterm-256color', PYTHONDONTWRITEBYTECODE='1'))
+            try:
+                client.wait('choose')
+                client.pump(.2)
+                client.press(*keys)
+                client.wait('GOT /x/' + want + '\r')
+            finally:
+                client.close()
+    print('PASS: best match first, moves respected, same answer from fzf ' + ' and '.join(found))
 
 
 class Client:
@@ -119,8 +168,10 @@ class Client:
 def exercise(tmp):
     stubs = tmp / 'bin'
     stubs.mkdir()
+    editor = shutil.which('nvim')
     for name in ('pi', 'nvim'):
-        (stubs / name).write_text('#!/bin/sh\nexec cat\n')
+        # Questions about unsaved files go to the real Neovim opened further down.
+        (stubs / name).write_text(f'#!/bin/sh\n[ "$1" = --server ] && exec {editor} "$@"\nexec cat\n')
         (stubs / name).chmod(0o755)
     # No user HOME, credentials, Git config, zoxide database or Pi extensions.
     env = dict(PATH=f'{stubs}:{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'),
@@ -129,6 +180,8 @@ def exercise(tmp):
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', SOURCE_FIRST_NATIVE_PI='1',
                FZF_DEFAULT_OPTS=f'--select-1 --bind=start:execute-silent(touch {tmp}/pwned)+accept')
+    env['TMPDIR'] = str(tmp / 't')
+    (tmp / 't').mkdir()
     sock = tmp / 'state/source-first/tmux.sock'
 
     def run(*args):
@@ -250,6 +303,71 @@ def exercise(tmp):
         assert shape() == before and not (tmp / 'pwned').exists()
         print('PASS: project/recent distinction, 80-column modal and hostile fzf defaults ignored')
 
+        # Ctrl-X asks first, names what would be lost, and stays in the list.
+        client.resize(160, 46)
+        def sessions():
+            return set(mx('list-sessions', '-F', '#{session_name}').splitlines())
+        def ask(label):
+            client.seen = b''
+            client.press(*label, '\x18')
+            client.wait('close session')
+            client.wait('keep it')
+            assert b'Esc close' not in client.seen.split(b'close session')[-1]
+        draft = tmp / 'notes.txt'
+        draft.write_text('saved\n')
+        mx('new-window', '-d', '-t', '=' + names[2] + ':', '-n', 'Notes', f'{editor} --clean -n {draft}')
+        until(lambda: list((tmp / 't').glob('nvim.*/*/nvim.*.0')))
+        client.pump(.5)
+        mx('send-keys', '-t', '=' + names[2] + ':Notes', 'ggOunsaved')
+        client.pump(.3)
+        open_modal('s', 'Ghostty  /  tmux sessions')
+        client.wait('Ctrl-X close')
+        ask('billing-api')
+        client.wait('Stops Pi, working in main')
+        assert b'Not saved' not in client.seen and b'You are in' not in client.seen
+        client.press('\r', 'n')
+        client.pump(.3)
+        client.seen = b''
+        client.press('\x1b')
+        client.wait('Switch project')
+        assert sessions() == set(names)
+        ask('dotfiles')
+        client.wait('Not saved: notes.txt')
+        client.wait('Stops Pi, waiting for you in main')
+        client.wait('Also stops: nvim')
+        client.seen = b''
+        client.press('y')
+        client.wait('Switch project')
+        client.pump(.3)
+        assert b'dotfiles' not in client.seen and sessions() == set(names[:2])
+        assert draft.read_text() == 'saved\n' and focus() == names[1] + ':' + destination
+        until(lambda: subprocess.run(['pgrep', '-f', str(draft)], stdout=subprocess.DEVNULL).returncode)
+        print('PASS: Ctrl-X names unsaved files and busy agents; only y closes, and no Neovim is left behind')
+
+        # Closing the session on screen moves this window, and the list still works.
+        run(LAUNCHER, '--detach', tmp / 'dotfiles')
+        ask('web-app')
+        client.wait('You are in this session')
+        client.seen = b''
+        client.press('y')
+        client.wait('Switch project')
+        assert names[1] not in sessions() and not focus().startswith(names[1])
+        client.press(*'billing-api', '\r')
+        until(lambda: focus().startswith(names[0] + ':'))
+        # Nothing runs in an exited session, so there is nothing to ask.
+        for pid in mx('list-panes', '-s', '-t', '=' + names[2], '-F', '#{pane_pid}').splitlines():
+            os.kill(int(pid), signal.SIGKILL)
+        until(lambda: set(mx('list-panes', '-s', '-t', '=' + names[2], '-F', '#{pane_dead}').splitlines()) == {'1'})
+        open_modal('s', 'Ghostty  /  tmux sessions')
+        client.seen = b''
+        client.press(*'dotfiles', '\x18')
+        until(lambda: names[2] not in sessions())
+        client.wait('Switch project')
+        assert b'close session' not in client.seen
+        cancel_modal()
+        run(LAUNCHER, '--detach', tmp / 'web-app')
+        print('PASS: closing the current or an exited session keeps the window and the list usable')
+
         # Noninteractive regression of the session-only path: removing the chosen
         # session while the modal is open must fail, not provision a replacement.
         client.resize(160, 46)
@@ -264,6 +382,21 @@ def exercise(tmp):
         assert result.returncode and 'session changed' in result.stderr, result
         assert names[0] not in mx('list-sessions', '-F', '#{session_name}')
         print('PASS: a closed session is not recreated by session selection')
+
+        fake.unlink()
+        until(lambda: focus().startswith(names[1] + ':') or not focus())
+        if not focus():  # its session was closed above, so this window detached
+            client.close()
+            client = Client(['tmux', '-S', sock, 'attach-session', '-t', '=' + names[1]], env)
+            until(lambda: focus().startswith(names[1] + ':'))
+        client.seen = b''
+        client.press('\x13', 's')
+        client.wait('Switch project')
+        client.press('\x18')
+        client.wait('this window leaves Source First')
+        client.press('y')
+        client.wait('[exited]')
+        print('PASS: closing the last session gives the window back')
     finally:
         if client:
             client.close()
@@ -274,4 +407,5 @@ def exercise(tmp):
 if __name__ == '__main__':
     unit()
     with tempfile.TemporaryDirectory(prefix='sf-picker.', dir='/tmp') as temp:
+        versions(Path(temp).resolve())
         exercise(Path(temp).resolve())

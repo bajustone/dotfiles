@@ -2,7 +2,7 @@
 
 **Start here:** [Try it, verify it and go back safely](MIGRATION.md). The two panes share one task. Neovim owns the source and review; Pi owns the conversation. Switching tasks is not the same as sending a message.
 
-An opt-in terminal workspace, not a replacement for the normal profiles. Run from a trusted checkout:
+A terminal workspace that can run beside your normal setup or [be the default](#make-it-the-default). Run from a trusted checkout:
 
 ```sh
 source-first --doctor
@@ -18,6 +18,25 @@ source-first --task main .  # return to the original checkout
 ```
 
 The executable lives in `scripts/.local/bin/source-first` (the `scripts` Stow package). Run it in place or via a symlink, not a standalone copy. Use `~/.local/bin/source-first` if your shell hasn't refreshed its command cache. Requires Python 3.9+, Git, tmux 3.5+ with `tmux-256color` terminfo, Neovim and Pi. The tested stack uses tmux 3.6a, Neovim 0.11.6 and Pi 1.12.0. The Ghostty config was validated with 1.4.0. Normal launches never install or update packages.
+
+## Make it the default
+
+```sh
+source-first --default on       # then reload Ghostty with Cmd-Shift-, and open a new shell
+source-first --default status
+source-first --default off      # puts everything back
+```
+
+| You do | What happens |
+| --- | --- |
+| Open a Ghostty window | Your last workspace. If one is already on screen, the project picker, so two windows never mirror each other. |
+| Press `Esc` in that picker, or detach with `Ctrl-S d` | A normal shell in the same window |
+| `nvim`, `vi`, `vim`, `git commit` | The Source First editor. `nvim-old` starts your previous one. |
+| `jt NAME` | That project in Source First |
+
+It adds one line to your own Ghostty config and two links, `~/.config/nvim-source-first` and `~/.zsh/90-source-first.zsh`. It does not edit your zsh, tmux or Neovim files, and it stops before changing anything if something of yours is in the way. If Source First cannot start, the window says so and gives you a normal shell. Plain `tmux` still starts your normal tmux, and sessions already running there are not affected. Undo history and recent files are kept separately from your previous Neovim.
+
+On another machine, run it once after `--setup-editor` and `--setup-pi`.
 
 ## Visual profile
 
@@ -256,7 +275,11 @@ Evidence is for **disk only**, not unsaved buffers or Pi's reported tests. Expli
 
 ## Projects and tasks
 
-Run `source-first --doctor` to see the discovered binaries. Both project/session pickers use fzf (tested with 0.70.0; multiline entries, ghost text and footer support required). `Ctrl-E` includes recent Git roots; `Ctrl-S s` lists only open sessions and never creates one. Both use the reference's mauve-bordered modal, title strip, search field, two-line rows, activity column and keyboard footer. Rows show real task names and checkout paths; waiting/working/done labels reflect verified Pi telemetry, not review approval. Unavailable telemetry is explicit. The live list is a snapshot taken when opened. Escape cancels, Enter chooses; switching preserves the destination's active task and pane. `Ctrl-S w` remains the native tmux-tree fallback without fzf. If zoxide is installed, it includes existing Git roots from `zoxide query -l`, deduplicating visits to subdirectories. Nothing is cloned or launched until you select a project. Use the full path on the command line for a project not listed. The popup bindings require `source-first` on the private tmux server's PATH.
+Run `source-first --doctor` to see the discovered binaries. Both project/session pickers use fzf (tested with 0.67 and 0.70; older than 0.63 lacks the footer). The best match comes first and Enter opens it, unless you moved to another row. `Ctrl-E` includes recent Git roots; `Ctrl-S s` lists only open sessions and never creates one. Both use the reference's mauve-bordered modal, title strip, search field, two-line rows, activity column and keyboard footer. Rows show real task names and checkout paths; waiting/working/done labels reflect verified Pi telemetry, not review approval. Unavailable telemetry is explicit. The live list is a snapshot taken when opened. Escape cancels, Enter chooses; switching preserves the destination's active task and pane.
+
+**`Ctrl-X` in the session list closes the selected session** and stays in the list. If anything is still running there, it first names the unsaved files, busy agents and other programs that would stop, and only `y` goes ahead. An exited session closes at once. Closing the session you are in moves its windows to another open one. Conversations, task branches and saved files stay, so opening the project again continues them; unsent Pi drafts are lost. Neovim leaves its usual recovery file for unsaved edits (`:recover`).
+
+`Ctrl-S w` remains the native tmux-tree fallback without fzf. If zoxide is installed, it includes existing Git roots from `zoxide query -l`, deduplicating visits to subdirectories. Nothing is cloned or launched until you select a project. Use the full path on the command line for a project not listed. The popup bindings require `source-first` on the private tmux server's PATH.
 
 Each project is one tmux session. A task is one persistent window with its own Neovim and Pi processes and optional utility panes. The project can also have standalone shell, Lazygit or Command windows, created through `Ctrl-S o`. Switching back restores its active pane and live draft while those processes are running. Multiple clients attached to the same tmux session share its active window. A project launch without a task resumes the current window. If the first launch specifies a task, only that task starts. Request `main` to open the original directory.
 

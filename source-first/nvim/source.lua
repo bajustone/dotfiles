@@ -45,7 +45,8 @@ require('lazy').setup(specs, {
   dev = { path = runtime, patterns = { 'github.com' }, fallback = false },
   install = { missing = false }, checker = { enabled = false }, change_detection = { enabled = false },
   pkg = { enabled = false }, rocks = { enabled = false }, readme = { enabled = false },
-  performance = { rtp = { paths = { here } } },
+  -- As the default Neovim, this directory is already on the path under its link.
+  performance = { rtp = { paths = vim.uv.fs_realpath(vim.fn.stdpath('config')) == here and {} or { here } } },
   ui = { border = 'rounded' },
 })
 vim.api.nvim_create_autocmd('VimEnter', {

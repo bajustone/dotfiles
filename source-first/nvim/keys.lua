@@ -48,6 +48,23 @@ for key, side in pairs({ h = 'left', j = 'down', k = 'up', l = 'right' }) do
   end, { desc = 'Go ' .. side .. ' (split, then pane)' })
 end
 
+-- Outside Source First nothing translates the keys, so take them directly: splits
+-- first, then the panes of whatever tmux this is.
+local function outside()
+  for key, flag in pairs({ h = 'L', j = 'D', k = 'U', l = 'R' }) do
+    vim.keymap.set('n', '<C-' .. key .. '>', function()
+      if vim.fn.winnr() ~= vim.fn.winnr(key) then vim.cmd.wincmd(key)
+      elseif vim.env.TMUX then vim.system({ 'tmux', 'select-pane', '-' .. flag }) end
+    end, { desc = 'Go to the split or pane' })
+  end
+end
+if not vim.env.TMUX then outside()
+else -- ask this server; a tmux started inside a workspace inherits its variables
+  vim.system({ 'tmux', 'show-options', '-gqv', '@source-first-profile' }, { text = true }, vim.schedule_wrap(function(result)
+    if vim.trim(result.stdout or '') ~= '1' then outside() end
+  end))
+end
+
 if vim.env.TMUX_PANE and vim.env.NVIM_APPNAME == 'nvim-source-first' then
   vim.system({ 'tmux', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-nav', '1',
     ';', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-server', vim.v.servername,

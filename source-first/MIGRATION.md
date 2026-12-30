@@ -4,7 +4,7 @@ A reversible checklist. Source First runs beside your normal Ghostty, tmux, Neov
 
 **What adoption never does**
 
-- Change your default shell, shell startup files, default terminal, editor or global tmux, Ghostty, Neovim or Pi settings.
+- Change your default shell, shell startup files, default terminal, editor or global tmux, Ghostty, Neovim or Pi settings, unless you turn on [`--default`](#make-it-the-default).
 - Run `install.sh`. That bootstraps a whole machine: it installs packages, pulls this repository and restows every profile.
 - Upgrade, restart or close a task that is already open.
 - Start an agent for you beyond the lead Pi in each task you explicitly open.
@@ -121,7 +121,7 @@ To restore a **closed Pi pane**, return to its task window, press `Ctrl-S v`, th
 | Action | What it does |
 | --- | --- |
 | `Ctrl-E` | Search open projects and recently visited Git roots. Needs fzf. |
-| `Ctrl-S s` | Search open project sessions only; never starts one. Needs fzf. |
+| `Ctrl-S s` | Search open project sessions only; never starts one. `Ctrl-X` closes the selected one, asking first if anything is running. Needs fzf. |
 | `source-first --fleet` | Lists open tasks and their Pi state. Read-only: it does not start, stop, message or change anything. |
 | `Ctrl-S f` | Pick a task from that list and switch to it. Needs fzf. |
 | `F7` in the lead Pi | Inspect that Pi's agents. |
@@ -169,6 +169,10 @@ Start with the smallest step. None of these discard work.
 | A normal setting has changed | Compare that one file with the preflight copy and restore only the lines you want. Don't copy the backup over newer work. |
 
 Do not use `git reset --hard`, `git clean`, `git worktree remove --force`, or a bare `tmux kill-server` as a recovery step.
+
+## Make it the default
+
+Once the checks above pass: `source-first --default on`. See [the README](README.md#make-it-the-default) for what changes. `source-first --default off` is the first step of going back.
 
 ## Go back
 

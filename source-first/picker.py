@@ -111,36 +111,48 @@ def rgb(color):
     return ';'.join(str(int(color[index:index + 2], 16)) for index in (1, 3, 5))
 
 
-def search(options, matching, rows, env, end='\n'):
-    """Run fzf and return the row meant by the final query, or exit quietly.
+MATCHING = ['--read0', '--print0', '--ansi', '--delimiter=\t', '--tiebreak=begin,index']
+
+
+def search(options, rows, env, *, close=False, at=0):
+    """Show the rows in fzf and return the index of the one meant, or exit quietly.
+
+    The second value says whether Ctrl-X, offered with close, chose it.
 
     Enter accepts whatever is highlighted, even before the last keys have been
-    searched for. Typing a name and Enter in one go could then open another row.
+    searched for. Typing a name and Enter in one go could then open another row, so
+    unless you moved to a row yourself, the best match for the final text wins.
     """
-    choice = subprocess.run(['fzf', '--print-query', *matching, *options], input=end.join(rows) + end,
-                            stdout=subprocess.PIPE, env=env, encoding='utf-8')
-    if choice.returncode in (1, 130):
-        sys.exit(0)
-    choice.check_returncode()
-    query, _, selected = choice.stdout.partition(end)
-    selected = selected.removesuffix(end)
-    if not query:
-        return selected
-    # The same matching rules without a screen, so there is nothing to race with.
-    result = subprocess.run(['fzf', *matching, '--filter=' + query], input=end.join(rows) + end,
-                            stdout=subprocess.PIPE, env=env, encoding='utf-8')
-    if result.returncode == 1:
-        sys.exit(0)
-    result.check_returncode()
-    matches = result.stdout.removesuffix(end).split(end)
-    return selected if selected in matches else matches[0]
+    lines = '\0'.join(f'{index}\t{row}' for index, row in enumerate(rows)) + '\0'
+
+    def fzf(*args):
+        result = subprocess.run(['fzf', *MATCHING, *args], input=lines, stdout=subprocess.PIPE, env=env, encoding='utf-8')
+        if result.returncode in (1, 130):
+            sys.exit(0)
+        result.check_returncode()
+        return result.stdout.removesuffix('\0').split('\0')
+
+    moves = {'up': 'up ctrl-k ctrl-p scroll-up', 'down': 'down ctrl-j ctrl-n scroll-down', 'page-up': 'page-up',
+             'page-down': 'page-down', 'ignore': 'left-click'}
+    binds = ['change:first+print(typed)'] + [
+        f'{key}:{action}+print(moved)' for action, keys in moves.items() for key in keys.split()]
+    if close:
+        binds += ['enter:print(open)+accept', 'ctrl-x:print(close)+accept-non-empty', f'load:pos({at + 1})']
+    query, *events, selected = fzf('--print-query', '--with-nth=2..', '--bind=double-click:ignore,' + ','.join(binds), *options)
+    steps = [event for event in events if event in ('typed', 'moved')]
+    if query and steps[-1:] != ['moved']:
+        # The same rules without a screen, so there is nothing to race with. Old
+        # versions print only the searched part unless it is chosen with --nth.
+        selected = fzf('--nth=2..', '--filter=' + query)[0]
+    index = selected.split('\t')[0]
+    return int(index) if index in map(str, range(len(rows))) else None, events[-1:] == ['close']
 
 
-def modal(title, hint, action, ghost, env):
+def modal(title, hint, action, ghost, env, escape='Esc close'):
     """The one popup design: title strip, search line, two-line rows and a footer."""
     # Leave room for fzf's pointer and gutter inside the tmux popup border.
     cells = max(12, columns() - 5)
-    close = fit('Esc close', cells // 2)
+    close = fit(escape, cells // 2)
     header = sides('Ghostty  /  ' + title, close, cells).removesuffix(close)
     header = f'\n\x1b[1;38;2;203;166;247m{header}\x1b[0;38;2;186;194;222m{close}{RESET}\n'
     # Ignore global defaults, including executable bindings, auto-accept and a
@@ -154,17 +166,15 @@ def modal(title, hint, action, ghost, env):
         '--header-first', '--header=' + header, '--header-border=none',
         '--prompt=› ', '--ghost=' + ghost, '--input-border=bottom',
         '--footer=' + sides(hint, action, cells), '--footer-border=top', '--pointer=▎',
-        '--bind=double-click:ignore,ctrl-j:down,ctrl-k:up', '--color=' + COLORS,
+        '--color=' + COLORS,
     ]
     return options, clean
 
 
-def pick(title, hint, ghost, rows, env):
-    """Return the index of the chosen row. fzf only ever sees generated numbers."""
-    options, clean = modal(title, hint, '↑ ↓ move · ↵ choose', ghost, env)
-    selected = search(options, ['--read0', '--print0', '--ansi', '--no-sort', '--delimiter=\t', '--with-nth=2..',
-                                '--accept-nth=1'], [f'{i}\t{row}' for i, row in enumerate(rows)], clean, '\0')
-    return int(selected) if selected in map(str, range(len(rows))) else None
+def pick(title, hint, ghost, rows, env, *, action='↑ ↓ move · ↵ choose', **how):
+    """Return the index of the chosen row, or None for an answer that is not one."""
+    options, clean = modal(title, hint, action, ghost, env)
+    return search(options, rows, clean, **how)
 
 
 def ask(title, note, hint, ghost, env):
@@ -177,14 +187,30 @@ def ask(title, note, hint, ghost, env):
     return answer.stdout.rstrip('\n')
 
 
-def choose(roots, agents, env, *, sessions=False):
+def confirm(title, name, place, lines, env):
+    """Ask in the same popup. Only y agrees; Enter does nothing, in case it was meant for the list."""
+    cells = max(12, columns() - 5)
+    options, clean = modal(title, 'y close it', 'Esc keep it', '', env, 'Esc back')
+    note = [f'\x1b[1m{fit(name, cells)}{RESET}\n\x1b[38;2;186;194;222m{fit(place, cells)}{RESET}', ' ']
+    note += [f'\x1b[38;2;{rgb(color)}m{fit(line, cells)}{RESET}' for color, line in lines]
+    answer = subprocess.run(['fzf', '--no-input', '--read0', '--ansi', *options, '--gap=0', '--pointer= ',
+                             '--color=bg+:#181825', '--bind=y:accept,enter:ignore,double-click:ignore'],
+                            input='\0'.join(note), stdout=subprocess.PIPE, env=clean, encoding='utf-8')
+    return answer.returncode == 0
+
+
+def choose(roots, agents, env, *, sessions=False, at=0):
+    """Return the chosen checkout and whether to close its session instead of opening it."""
     if not shutil.which('fzf'):
         sys.exit('source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree')
     cells = max(12, columns() - 5)
     hint = 'Ctrl-S s · restores source, draft and recipient' if sessions else 'Ctrl-E · open or resume a project'
-    if cells < 76:
+    if cells < (84 if sessions else 76):
         hint = 'Ctrl-S s · resume project' if sessions else 'Ctrl-E · open project'
-    chosen = pick('tmux sessions' if sessions else 'projects', hint, 'Switch project…', entries(roots, agents, cells), env)
+    more = {}
+    if sessions:
+        more = dict(action=('↑ ↓ move · ' if cells >= 76 else '') + '↵ choose · Ctrl-X close', close=True, at=at)
+    chosen, close = pick('tmux sessions' if sessions else 'projects', hint, 'Switch project…', entries(roots, agents, cells), env, **more)
     if chosen is None:
         sys.exit('source-first: unknown project selection')
-    return list(roots)[chosen]
+    return list(roots)[chosen], close

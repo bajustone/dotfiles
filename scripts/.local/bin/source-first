@@ -20,9 +20,11 @@ APP = 'nvim-source-first'
 THEME = PROFILE / 'source-first-mocha.json'
 WORKTREES = STATE / 'worktrees'
 sys.path.insert(0, str(PROFILE))
+import closing
 import fleet
 import projects
 import pi_profile
+import entrypoints
 
 
 def output(*cmd):
@@ -48,8 +50,9 @@ def check_tools(doctor):
                  'nvim/editor-lock.json', 'nvim/source.lua', 'nvim/lsp.lua', 'nvim/context.lua',
                  'nvim/review.lua', 'nvim/changes.lua', 'nvim/checks.lua', 'nvim/keys.lua',
                  'nvim/plugins.lua', 'nvim/explorer.lua', 'nvim/follow.lua', 'nvim/places.lua',
-                 'nvim/symbol.lua', 'nvim/drawer.lua', 'nvim/references.lua', 'nvim/results.lua', 'context.py', 'evidence.py',
-                 'projects.py', 'picker.py']:
+                 'nvim/symbol.lua', 'nvim/drawer.lua', 'nvim/references.lua', 'nvim/results.lua',
+                 'context.py', 'evidence.py', 'entrypoints.py', 'default/start', 'default/shell.zsh', 'default/ghostty.conf',
+                 'projects.py', 'picker.py', 'closing.py']:
         if not (PROFILE / name).is_file():
             sys.exit(f'source-first: missing {PROFILE / name}; keep the launcher in the dotfiles tree')
     if doctor:
@@ -264,11 +267,13 @@ def main():
     mode.add_argument('--setup-pi', action='store_true', help='install the pinned Vim prompt package for this profile')
     mode.add_argument('--setup-editor', action='store_true', help='install the pinned source runtime from the local cache')
     mode.add_argument('--doctor', action='store_true', help='check the toolchain without starting a workspace')
+    mode.add_argument('--default', choices=('on', 'off', 'status'), help='what Ghostty, nvim and jt open')
     mode.add_argument('--detach', action='store_true', help='prepare without changing focus')
     mode.add_argument('--ghostty', action='store_true', help='open a new isolated Ghostty instance')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--task', help='open or create a named task; main uses the original checkout')
     action.add_argument('--new-task', action='store_true', help='prompt for a task name')
+    action.add_argument('--home', action='store_true', help='reopen the last workspace; if it is already on screen, pick a project')
     action.add_argument('--pick', action='store_true', help='search open projects and recent Git roots')
     action.add_argument('--pick-session', action='store_true', help='switch to an open project session; never creates one')
     action.add_argument('--fleet', action='store_true', help='list live tasks and their Pi state; changes nothing')
@@ -282,6 +287,9 @@ def main():
         parser.error('--fleet only lists tasks')
     if args.setup_pi:
         pi_profile.install()
+        return
+    if args.default:
+        {'on': entrypoints.on, 'off': entrypoints.off, 'status': entrypoints.show}[args.default]()
         return
     if args.setup_editor:
         subprocess.run([sys.executable, PROFILE / 'setup-editor.py'], check=True)
@@ -317,13 +325,38 @@ def main():
             args.origin = current_origin(tmux)
         agent = fleet.pick(fleet.agents(tmux, WORKTREES, env) if socket_present() else [], env)
     session = None
+    if args.home:
+        # A second window on the same session would only mirror the first.
+        available = server(tmux, env)
+        rows = output(*tmux, 'list-sessions', '-F', '#{session_name}\t#{session_attached}\t0#{session_last_attached}') if available else ''
+        recent = [row for row in (line.split('\t') for line in rows.splitlines()) if row[0] in available]
+        if recent and all(attached == '0' for _, attached, _ in recent):
+            session = available[max(recent, key=lambda row: int(row[2]))[0]]
+            args.directory = session[1]
+        else:
+            args.pick = True
     if args.pick or args.pick_session:
         if private and not (args.origin or args.detach or args.ghostty):
             args.origin = current_origin(tmux)
-        available = server(tmux, env)
-        active = [path for _, path in available.values() if path.is_dir()]
-        agents = fleet.agents(tmux, WORKTREES, env) if socket_present() else []
-        args.directory = projects.pick_project(active, WORKTREES, env, agents, sessions=args.pick_session)
+        at = 0
+        while True:
+            available = server(tmux, env)
+            active = [path for _, path in available.values() if path.is_dir()]
+            agents = fleet.agents(tmux, WORKTREES, env) if socket_present() else []
+            args.directory, close = projects.pick_project(active, WORKTREES, env, agents, sessions=args.pick_session, at=at)
+            if not close:
+                break
+            # Ctrl-X: close it and stay in the list.
+            at = active.index(args.directory)
+            name = projects.identity(args.directory)
+            sid = available[name][0]
+            here, last = bool(args.origin) and args.origin.split('|')[1] == sid, len(available) == 1
+            if closing.close(tmux, tools, sid, args.directory, WORKTREES, env, name=name, here=here, last=last):
+                if last:
+                    return
+                if here:  # tmux moved this client; the next choice starts from there
+                    client = args.origin.split('|')[0]
+                    args.origin = next((row for row in clients(tmux) if row.split('|')[0] == client), args.origin)
         if args.pick_session:
             session = available.get(projects.identity(args.directory))
             if not session or session[1] != args.directory:

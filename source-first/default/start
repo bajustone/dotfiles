@@ -1,0 +1,11 @@
+#!/bin/sh
+# What a new Ghostty window runs when Source First is the default. The interactive
+# login shell loads your PATH. Whatever happens, you end up in a normal shell.
+# Oh My Zsh may ask about updates before anything else runs; let it ask there instead.
+DISABLE_AUTO_UPDATE=true exec /bin/zsh -lic '
+unset DISABLE_AUTO_UPDATE
+# mise puts your tool versions first only when a prompt appears. None has yet.
+for hook in _mise_hook_precmd _mise_hook; do (( $+functions[$hook] )) && { $hook; break }; done
+source-first --home ||
+  print -P "%F{yellow}Source First could not open. This is your normal shell; to undo the default: source-first --default off%f"
+exec zsh -l'

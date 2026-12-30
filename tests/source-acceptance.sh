@@ -4,7 +4,7 @@
 # Exit codes: 0 accepted, 1 suite failure, 2 usage or preflight failure.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-suites='jt-tmux.sh source-evidence.py source-first.sh source-editor.sh source-review.sh
+suites='jt-tmux.sh source-evidence.py source-first.sh source-default.py source-editor.sh source-review.sh
   source-pi.py source-context.py source-loop.py source-e2e.py source-open.py source-picker.py source-fleet.py source-agents.py'
 helpers='source-first.lua source-editor.lua source-review.lua source-follow.lua source-results.lua'
 

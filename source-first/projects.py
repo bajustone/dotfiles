@@ -83,7 +83,7 @@ def checkout(root, task, store, env, *, create):
     return checkout(root, task, store, env, create=False)
 
 
-def pick_project(active, store, env, agents=(), *, sessions=False):
+def pick_project(active, store, env, agents=(), *, sessions=False, at=0):
     roots = dict.fromkeys(active, 'open')
     if not sessions and shutil.which('zoxide'):
         result = subprocess.run(['zoxide', 'query', '-l'], env=env, text=True,
@@ -102,7 +102,7 @@ def pick_project(active, store, env, agents=(), *, sessions=False):
     if not roots:
         sys.exit('source-first: no open sessions; open a project first' if sessions else
                  'source-first: no open or recent projects; supply a directory instead')
-    selected = picker.choose(roots, agents, env, sessions=sessions)
+    selected, close = picker.choose(roots, agents, env, sessions=sessions, at=at)
     if not selected.is_dir() or (roots[selected] == 'git' and not (selected / '.git').exists()):
         sys.exit('source-first: stale project selection')
-    return selected
+    return selected, close

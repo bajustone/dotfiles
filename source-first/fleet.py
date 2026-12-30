@@ -147,8 +147,8 @@ def pick(found, env):
             status += f' · {agent.children} active'
         lines.append(picker.row(f'{agent.task} · {picker.safe(agent.root.name)}', status, color,
                                 f'{agent.project[-4:]} · {picker.path_label(agent.root)}', cells))
-    chosen = picker.pick('agent fleet', 'Ctrl-S f · switches task, sends nothing' if cells >= 76 else 'Ctrl-S f · switch task',
-                         'Switch task…', lines, env)
+    chosen, _ = picker.pick('agent fleet', 'Ctrl-S f · switches task, sends nothing' if cells >= 76 else 'Ctrl-S f · switch task',
+                            'Switch task…', lines, env)
     if chosen is None:
         sys.exit('source-first: unknown task selection')
     agent = found[chosen]
