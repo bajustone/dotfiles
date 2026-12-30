@@ -172,6 +172,10 @@ wait_for('untracked mark', function()
 end)
 assert(fn.maparg('s', 'n') == '' and vim.g.loaded_netrwPlugin == 1)
 assert(vim.bo[vim.api.nvim_win_get_buf(SourceFirstWindow())].filetype ~= 'NvimTree')
+-- A file opened with :e from the tree must not keep the tree's colours.
+vim.cmd.edit('tsconfig.json')
+wait_for('source window', function() return vim.fn.expand('%:t') == 'tsconfig.json' and tree.tree.winid() ~= vim.api.nvim_get_current_win() end)
+assert(vim.wo.winhl == '' and vim.wo[tree.tree.winid()].winhl:find('NvimTree', 1, true), vim.wo.winhl)
 print('ok: file tree follows the buffer; pickers open beside it')
 
 -- Every plugin must load from the pinned copy without an error.

@@ -48,22 +48,16 @@ return function(drawer, root)
       drawer.paint(d, { ' ' .. last.message }, nil, { hints = 'r refresh · Tab next' })
       return
     end
-    local wide, middle, labels = 0, 0, {}
+    local middle, rows = 0, {}
+    for _, item in ipairs(last.items) do middle = math.max(middle, fn.strdisplaywidth(item.symbol)) end
     for i, item in ipairs(last.items) do
       local path = vim.startswith(item.filename, root .. '/') and item.filename:sub(#root + 2) or fn.fnamemodify(item.filename, ':~')
-      labels[i] = fn.strtrans(path) .. ':' .. item.lnum
-      wide = math.max(wide, fn.strdisplaywidth(labels[i]))
-      middle = math.max(middle, fn.strdisplaywidth(item.symbol))
+      local symbol = item.symbol .. (' '):rep(middle - fn.strdisplaywidth(item.symbol) + (middle > 0 and 3 or 0))
+      rows[i] = { fn.strtrans(path) .. ':' .. item.lnum, symbol .. item.text, item.import and 'import' or '', 'SfNote' }
     end
-    local lines, spans = {}, {}
-    for i, item in ipairs(last.items) do
-      local a = ' ' .. labels[i] .. (' '):rep(wide - fn.strdisplaywidth(labels[i]) + 3)
-      local b = item.symbol .. (' '):rep(middle - fn.strdisplaywidth(item.symbol) + (middle > 0 and 3 or 0))
-      lines[i] = a .. b .. item.text
-      table.insert(spans, { i, 0, #a, 'SfPath' })
-      table.insert(spans, { i, #a + #b, #lines[i], 'SfNote' })
-    end
-    drawer.paint(d, lines, nil, { hints = hints, spans = spans, line = last.row, note = 'Uses of ' .. last.word })
+    local lines, spans, states = drawer.columns(rows)
+    for i, item in ipairs(last.items) do table.insert(spans, { i, #lines[i] - #item.text, #lines[i], 'SfNote' }) end
+    drawer.paint(d, lines, nil, { hints = hints, spans = spans, states = states, line = last.row, note = { { 'Uses of ' .. last.word } } })
   end
 
   local function go(d, keep)

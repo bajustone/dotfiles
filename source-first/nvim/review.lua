@@ -16,29 +16,44 @@ local function selected(d)
   return d.rows and d.rows[api.nvim_win_get_cursor(d.win)[1]]
 end
 
+-- One word for what happened to the file, and where the change is so far.
+local function describe(row)
+  local x, y = row.xy:sub(1, 1), row.xy:sub(2, 2)
+  local buf = changes.drafts[row.path]
+  local where = row.xy == '??' and 'untracked' or row.xy == '  ' and '' or y == ' ' and 'staged' or x == ' ' and 'not staged' or 'partly staged'
+  if buf and vim.b[buf].sf_conflict == 1 then return where, 'disk changed', 'SfAsk' end
+  if row.xy:find('U') or row.xy == 'AA' or row.xy == 'DD' then return 'unmerged', 'conflict', 'SfAsk' end
+  if buf then return where, 'unsaved', 'SfAsk' end
+  if row.xy:find('D') then return where, 'deleted', 'SfGone' end
+  if row.xy:find('[?A]') then return where, 'new', 'SfNew' end
+  if row.old then return where, row.xy:find('C') and 'copied' or 'renamed', 'SfPath' end
+  return where, 'modified', 'SfChanged'
+end
+
 local function list(d)
   if not alive(d) then return end
   local prev = selected(d) or d.row
   local path = prev and prev.path or d.path
-  local lines, hl, pos, exact = {}, {}, 1, nil
+  local rows, notes, pos, exact = {}, {}, 1, nil
   d.rows = changes.entries()
   for i, row in ipairs(d.rows) do
     if row.path == path then
       pos = i
       if prev and prev.xy == row.xy then exact = i end
     end
-    local buf = changes.drafts[row.path]
-    local flag = buf and (vim.b[buf].sf_conflict == 1 and '!' or '+') or ' '
-    local file = row.old and row.old .. ' → ' .. row.path or row.path
-    lines[i] = ' ' .. row.xy .. ' ' .. flag .. '  ' .. fn.strtrans(file)
-    if flag == '!' or row.xy:find('U') then hl[i] = 'SfReviewWarn' end
+    local where, state, group = describe(row)
+    rows[i] = { fn.strtrans(row.old and row.old .. ' → ' .. row.path or row.path), where, state, group }
+    if state == 'disk changed' then notes[i] = { { 'The file changed under your draft. b compares the two.', 'SfAsk' } }
+    elseif state == 'conflict' then notes[i] = { { 'Git needs you to resolve this file.', 'SfAsk' } } end
   end
+  local lines, spans, states = drawer.columns(rows)
   if #lines == 0 then
-    lines[1] = changes.error or (changes.ready and 'No changes in this checkout.' or 'No Git status available.')
+    lines[1] = ' ' .. (changes.error or (changes.ready and 'No changes in this checkout.' or 'No Git status available.'))
   end
   drawer.counts.changes = #d.rows
-  paint(d, lines, hl, {
-    line = exact or pos, note = 'XY index/disk   + draft   ! conflict',
+  paint(d, lines, nil, {
+    line = exact or pos, spans = spans, states = states, notes = notes,
+    note = #rows > 0 and { { 'Enter opens the file. v shows its patch.' } } or nil,
     hints = 'Enter open · v patch · s staged · w disk · b draft · Tab next',
   })
 end
@@ -167,11 +182,33 @@ local function share_path(d)
   })
 end
 
+-- The lead answers with four lines about itself, then a blank line, a title and
+-- indented details for each child.
+local ages = { active = 'SfAgent', complete = 'SfNew', failed = 'SfGone', rejected = 'SfGone' }
+local function children(lines)
+  local rows, notes = {}, {}
+  for i = 5, #lines do
+    local line = tostring(lines[i])
+    if line ~= '' and line:sub(1, 2) ~= '  ' then
+      local name, number = line:match('^(.*)( · #%d+)$')
+      local who, state = (name or line):match('^(.*) · (%a+)$')
+      table.insert(rows, { fn.strtrans((who or line) .. (number or '')), '', state or '', ages[state] or 'SfAsk' })
+      notes[#rows] = {}
+    elseif #rows > 0 and line ~= '' then
+      local text = fn.strtrans(vim.trim(line))
+      local row = rows[#rows]
+      if row[2] == '' or text:match('^Goal: ') then row[2] = text:gsub('^Goal: ', '') end
+      table.insert(notes[#rows], { text })
+    end
+  end
+  return rows, notes
+end
+
 local function inspect(d)
   d.revision = d.revision + 1
   local revision = d.revision
-  local look = { hints = 'read only · r refresh · F7 in Pi for live details · Tab next', wrap = true, tall = true }
-  paint(d, { 'Reading the paired lead…' }, nil, look)
+  local look = { hints = 'read only · r refresh · F7 in Pi for live details · Tab next', wrap = true }
+  paint(d, { ' Reading the paired lead…' }, nil, look)
   local request = { kind = 'inspect', pid = fn.getpid(), parent = vim.uv.os_getppid() }
   vim.system({ 'python3', '-B', here .. '/../context.py' }, {
     stdin = vim.json.encode(request), text = true, timeout = 5500,
@@ -180,10 +217,23 @@ local function inspect(d)
     local ok, lines = pcall(vim.json.decode, result.stdout or '')
     if result.code ~= 0 or not ok or type(lines) ~= 'table' or #lines == 0 then
       local message = vim.trim(result.stderr or '')
-      lines = { message ~= '' and fn.strtrans(message) or 'No response from the paired lead.' }
+      drawer.counts.agents = '?'
+      return paint(d, { ' ' .. (message ~= '' and fn.strtrans(message) or 'No response from the paired lead.') }, nil, look)
     end
-    drawer.counts.agents = tostring(lines[4] or ''):match('^(%d+) active') or '?'
-    paint(d, lines, { 'SfReviewHead' }, look)
+    local summary = fn.strtrans(tostring(lines[4] or ''))
+    drawer.counts.agents = summary:match('^(%d+) active') or '?'
+    local state, id = tostring(lines[1]):match('^Agents · (.-) · lead (.+)$')
+    local lead = { fn.strtrans('Lead ' .. (id or '?') .. ' · ' .. (state or 'unknown') .. ' · ' .. tostring(lines[3] or '')) }
+    local rows, notes = children(lines)
+    if #rows == 0 then
+      look.note = { lead }
+      return paint(d, { ' ' .. (summary:match('^0 active') and 'No agents are running for this conversation.' or summary) }, nil, look)
+    end
+    for _, note in ipairs(notes) do table.insert(note, { summary .. ' · ' .. lead[1] }) end
+    look.wrap, look.notes = false, notes
+    local text
+    text, look.spans, look.states = drawer.columns(rows)
+    paint(d, text, nil, look)
   end))
 end
 
@@ -235,11 +285,11 @@ local function review(mode)
   show_changes(path, mode)
 end
 
-checks = dofile(here .. '/checks.lua')(changes, function(d, state, lines, hl, spans, line)
+checks = dofile(here .. '/checks.lua')(changes, drawer.columns, function(d, state, lines, hl, spans, line, states)
   drawer.counts.checks = state
   if line == 'keep' and alive(d) then line = api.nvim_win_get_cursor(d.win)[1] end
   paint(d, lines, hl, {
-    hints = 'Enter open · R run again · c command · r compare · Tab next', tall = #lines > 6, spans = spans, line = line,
+    hints = 'Enter open · R run again · c command · r compare · Tab next', tall = #lines > 6, spans = spans, line = line, states = states,
   })
 end)
 dofile(here .. '/references.lua')(drawer, changes.root)
