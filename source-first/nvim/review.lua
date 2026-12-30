@@ -313,7 +313,7 @@ end
 vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Inspect paired lead and children' })
 _G.SourceFirstReview = function() review() end
 -- Called by the paired Pi through this editor's own socket: Space gd works there too.
-function _G.SourceFirstShow(pair, pane)
+function _G.SourceFirstShow(pair)
   if pair ~= vim.env.SOURCE_FIRST_PAIR then return 'not the paired editor' end
   if fn.getcmdtype() ~= '' then return 'finish the command line in Neovim first' end
   vim.cmd.stopinsert()

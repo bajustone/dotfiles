@@ -172,11 +172,7 @@ local panels = {
 local function current() return tostring(vim.api.nvim_get_current_win()) == vim.g.actual_curwin end
 function _G.SourceFirstEdge() return focused and current() and '%#SfEdge#▎%*' or ' ' end
 function _G.SourceFirstKind()
-  if panels[vim.bo.filetype] then return panels[vim.bo.filetype] end
-  if vim.bo.buftype ~= '' then return vim.bo.filetype end
-  local width = vim.api.nvim_win_get_width(0)
-  if not current() or (vim.b.sf_landed or '') ~= '' or width <= 60 then return '' end
-  return 'Ctrl-O back' .. (width > 90 and vim.env.TMUX_PANE and '   Ctrl-S m zoom' or '')
+  return panels[vim.bo.filetype] or vim.bo.buftype ~= '' and vim.bo.filetype or ''
 end
 
 function _G.SourceFirstPath()

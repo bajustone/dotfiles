@@ -74,8 +74,8 @@ mx capture-pane -pet "$agent_pane" | grep -F '38;2;155;161;186m' >/dev/null
 bar() { mx display-message -p -t "${2:-=$first:main}" "#{T:status-$1}"; }
 tab() { mx display-message -p -t "=$first:main" '#{T:window-status-current-format}'; }
 edge() { mx display-message -p -t "$1" '#{E:pane-active-border-style}'; }
-[[ "$(bar right)" = *'Ctrl-E projects   Ctrl-S | open'* ]] || die $LINENO
-[[ "$(bar right)" != *SOURCE* && "$(bar right)" != *'Ctrl-HJKL'* ]] || die $LINENO
+# Nothing needs you, so there is nothing to read there, and never a key.
+[[ -z "$(bar right)" ]] || die $LINENO
 # One project of this name is open, so its checkout fingerprint stays out of the bar.
 [[ "$(bar left)" = *'▾ '* && "$(bar left)" != *"${first: -4}"* ]] || die $LINENO
 # Pi and Neovim title their own panes, so tmux adds no row. Only a pane without a title marks its border.
@@ -96,12 +96,11 @@ mx set-option -p -t "$agent_pane" @sf-owner stale
 [[ "$(tab)" != *working* ]] || die $LINENO
 for option in context owner pid window state; do mx set-option -pu -t "$agent_pane" "@sf-$option"; done
 mx resize-window -t "$agent_pane" -x 100 -y 36
-[[ "$(bar right)" = *'Ctrl-S | open'* && "$(bar right)" != *'Ctrl-E projects'* ]] || die $LINENO
 mx resize-pane -Z -t "$agent_pane"
-[[ "$(bar right)" = *'m restore'*ZOOM* ]] || die $LINENO
+[[ "$(bar right)" = *ZOOM* && "$(bar right)" != *Ctrl-* ]] || die $LINENO
 mx resize-pane -Z -t "$agent_pane"
+[[ -z "$(bar right)" ]] || die $LINENO
 mx resize-window -t "$agent_pane" -x 80 -y 30
-[[ "$(bar right)" != *Ctrl-* ]] || die $LINENO
 mx resize-window -t "$agent_pane" -x 160 -y 46
 mx select-pane -t "$source_pane"
 echo 'ok: shared palette, focus, zoom and compact status at 80/100/160 columns'

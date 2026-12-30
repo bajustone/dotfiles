@@ -220,7 +220,7 @@ def find(rows, pattern):
 def exercise(s):
     # Opening: who this is, the model row, two hints, and none of Pi's logo or key list.
     first = s.rows()
-    assert re.fullmatch(r'[▎ ]π pi:main +Ctrl-S m zoom', first[0]) and len(first[0]) == 79, first[:3]
+    assert re.fullmatch(r'[▎ ]π pi:main', first[0]), first[:3]
     assert re.fullmatch(r' claude-sonnet-5-6 ▾   medium ▾ +0% ctx', first[1]) and len(first[1]) == 79, first[:3]
     assert first[2] == '─' * 80, first[2]
     s.wait('Ask about the code.', 'Ctrl-O tool output')

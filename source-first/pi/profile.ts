@@ -1,19 +1,22 @@
 /** Loaded explicitly for the Source First lead. No settings writes or tool toggles. */
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type AutocompleteItem, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type AutocompleteItem, decodePrintableKey, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ModalEditor } from "../package/index.ts";
 import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
-import { mentioned, Places } from "./places.ts";
+import { mentioned, Places, visit } from "./places.ts";
 import { Engine, Tools } from "./engine.ts";
 import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
 import { Turns } from "./turns.ts";
+import { Reader } from "./reader.ts";
+import { execFile } from "node:child_process";
 
 // What the prompt needs from Pi 1.12 and pi-vim 0.16 beyond their public types.
 type Host = {
   submitValue(): void;
   getModeLabel(): string;
+  isRepeatRecordingInProgress?(): boolean;
   autocompleteState: string | null;
   autocompletePrefix: string;
   autocompleteList?: {
@@ -209,6 +212,29 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     return sides(left + " ".repeat(Math.max(0, at - visibleWidth(left))) + middle, right, width);
   }
 
+  // Space starts the same keys as in Neovim, wherever it would do nothing else: in Normal mode, unless it is
+  // what a command such as f or r waits for.
+  const reader = new Reader();
+  const chords: Record<string, { says: string; go: () => void }> = {
+    c: { says: "chat", go: () => reader.enter() },
+    gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`,
+      problem => { if (problem) ctx.ui.notify("Neovim: " + problem, "warning"); }) },
+    "?": { says: "keys", go: () => { execFile("tmux", ["sf-keys"], { timeout: 1000 }, () => {}); } },
+  };
+  let typed: string | undefined;
+  function chord(data: string) {
+    if (typed === undefined) {
+      if (data !== " " || editor.getMode() !== "normal" || host.getModeLabel().startsWith(" EX") || host.isRepeatRecordingInProgress?.()) return false;
+      typed = "";
+    } else {
+      const now = typed + (decodePrintableKey(data) ?? data);
+      typed = !chords[now] && Object.keys(chords).some(keys => keys.startsWith(now)) ? now : undefined;
+      chords[now]?.go();
+    }
+    tui.requestRender();
+    return true;
+  }
+
   let boxTop = 0;
   editor.render = total => {
     // One cell of air on each side, like Pi's own messages.
@@ -227,15 +253,22 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const label = host.getModeLabel();
     const [color, hint]: [Color, string] = label.startsWith(" INSERT") ? ["success", "Esc normal · Enter newline"]
       : label.startsWith(" EX") ? ["warning", "Esc cancel · Enter run"]
-      : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"] : ["accent", "i insert · Enter preview"];
+      : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"]
+      : ["accent", typed === undefined ? "i insert · Enter preview · Space c chat · Space gd changes · Space ? keys"
+        : "Space " + typed + "…  " + Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says).join(" · ")];
     const badge = fg(color, "\x1b[7m" + theme.bold(truncateToWidth(label, width, "… ")) + "\x1b[27m");
     // Short panes keep the badge, the box and the recipient; the rest returns with the space.
     const roomy = rows >= 18;
     const out: string[] = [];
     if (roomy) out.push(summary(width));
     if (rows >= 24) out.push(fg(DIVIDER, "─".repeat(width)));
-    const [leave] = hint.split(" · ");
-    const help = [roomy ? hint : leave + " · ⇧↵ preview", leave, ""].find(text => visibleWidth(badge + text) < width) ?? "";
+    // Whole items only, the most useful first.
+    const items = hint.split(" · ");
+    let help = "";
+    for (let n = items.length; n > 0 && !help; n--) {
+      const some = (roomy ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(" · ");
+      if (visibleWidth(badge + some) < width) help = some;
+    }
     out.push(sides(badge, open ? "" : fg("muted", help), width));
     out.push(...tray.rows(ctx, width, roomy ? 3 : 1));
 
@@ -315,6 +348,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       if (matchesKey(data, "enter")) return handle("\t");
     }
     if (editor.getMode() === "insert" && matchesKey(data, "enter")) return handle("\n");
+    if (chord(data)) return;
     handle(data);
   };
   return () => !preview && !agents.open && !places.open && !tools.open && editor.focused;
@@ -342,18 +376,10 @@ export default function sourceFirst(pi: ExtensionAPI) {
   let panel: Agents | undefined;
   let tools: Tools | undefined;
   let turns: Turns | undefined;
-  let running = false;
-  // A follow-up starts again before the run has settled. That is still the same turn.
-  pi.on("agent_start", async () => {
-    if (running) return;
-    running = true;
-    await turns?.mark();
-  });
-  pi.on("agent_settled", () => {
-    running = false;
-    void turns?.compare();
-  });
-  const head = look(pi, () => panel?.status ?? "idle");
+  // Not agent_start: background agents that report back start runs too, and those belong to what you asked before.
+  pi.on("before_agent_start", async event => { if (event.messageType === "user") await turns?.mark(); });
+  pi.on("agent_settled", () => { void turns?.compare(); });
+  const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "");
   observe(pi, () => panel);
   pi.on("session_shutdown", async () => {
     panel?.close();

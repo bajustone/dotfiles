@@ -102,6 +102,30 @@ export function mentioned(ctx: ExtensionContext): Place[] {
   return places;
 }
 
+/** Call into the Neovim of this exact window, found by its role, and go there once it says ok. The called function
+    checks the pair itself. */
+export function visit(call: (pair: string) => string, done: (problem?: string) => void) {
+  const { SOURCE_FIRST_PAIR: pair, TMUX_PANE: pane } = process.env;
+  if (!pair || !/^[0-9a-f]{32}$/.test(pair) || !pane || !/^%\d+$/.test(pane)) return done("no paired editor");
+  const fmt = "#{pane_id}|#{@sf-role}|#{pane_dead}|#{@sf-server}";
+  execFile("tmux", ["list-panes", "-t", pane, "-F", fmt], { encoding: "utf8", timeout: 1000 }, (error, out) => {
+    const editors = (out ?? "").trimEnd().split("\n").map(row => row.split("|")).filter(p => p[1] === "SOURCE" && p[2] === "0");
+    if (error || editors.length !== 1) return done("no paired editor here; Ctrl-S | then e opens it");
+    const [id, , , server] = editors[0];
+    if (!server?.startsWith("/")) return done("restart it with :qa, then Ctrl-S r, to open files from Pi");
+    execFile("nvim", ["--server", server, "--remote-expr", call(pair)],
+      { encoding: "utf8", timeout: 3000 }, (problem, answer, stderr) => {
+        const said = (answer || stderr || "").trim();
+        if (/SourceFirst\w+' \(a nil value\)/.test(said)) return done("it runs an older version; :qa, then Ctrl-S r");
+        if (problem || said !== "ok") return done(said && !problem ? said : "not answering; check it for a prompt");
+        done();
+        // Follow only if the reader is still here.
+        const here = "#{&&:#{window_active},#{pane_active}}";
+        execFile("tmux", ["if-shell", "-F", "-t", pane, here, "select-pane -t " + id], { timeout: 1000 }, () => {});
+      });
+  });
+}
+
 export class Places {
   open = false;
   private rows: Place[] = [];
@@ -129,34 +153,15 @@ export class Places {
     return true;
   }
 
-  // Find the editor by role in this exact window, then let it check the pair.
   private show(place: Place) {
-    const { SOURCE_FIRST_PAIR: pair, TMUX_PANE: pane } = process.env;
-    const fail = (why: string) => {
-      this.busy = false;
-      this.ctx.ui.notify("Neovim: " + clean(why).slice(0, 160), "warning");
-    };
     if (this.busy) return;
-    if (!pair || !/^[0-9a-f]{32}$/.test(pair) || !pane || !/^%\d+$/.test(pane)) return fail("no paired editor");
     this.busy = true;
-    const fmt = "#{pane_id}|#{@sf-role}|#{pane_dead}|#{@sf-server}";
-    execFile("tmux", ["list-panes", "-t", pane, "-F", fmt], { encoding: "utf8", timeout: 1000 }, (error, out) => {
-      const editors = (out ?? "").trimEnd().split("\n").map(row => row.split("|")).filter(p => p[1] === "SOURCE" && p[2] === "0");
-      if (error || editors.length !== 1) return fail("no paired editor here; Ctrl-S | then e opens it");
-      const [id, , , server] = editors[0];
-      if (!server?.startsWith("/")) return fail("restart it with :qa, then Ctrl-S r, to open files from Pi");
-      const body = Buffer.from(JSON.stringify({ path: place.path, line: place.line })).toString("base64");
-      execFile("nvim", ["--server", server, "--remote-expr", `v:lua.SourceFirstOpen('${pair}', '${body}')`],
-        { encoding: "utf8", timeout: 3000 }, (problem, answer, stderr) => {
-          const said = (answer || stderr || "").trim();
-          if (problem || said !== "ok") return fail(said && !problem ? said : "not answering; check it for a prompt");
-          this.busy = false;
-          this.open = false;
-          this.redraw();
-          // Follow only if the reader is still here.
-          const here = "#{&&:#{window_active},#{pane_active}}";
-          execFile("tmux", ["if-shell", "-F", "-t", pane, here, "select-pane -t " + id], { timeout: 1000 }, () => {});
-        });
+    const body = Buffer.from(JSON.stringify({ path: place.path, line: place.line })).toString("base64");
+    visit(pair => `v:lua.SourceFirstOpen('${pair}', '${body}')`, problem => {
+      this.busy = false;
+      if (problem) return this.ctx.ui.notify("Neovim: " + clean(problem).slice(0, 160), "warning");
+      this.open = false;
+      this.redraw();
     });
   }
 

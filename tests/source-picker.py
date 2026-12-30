@@ -252,7 +252,7 @@ def exercise(tmp):
         def bar(session):
             mx('switch-client', '-c', mx('list-clients', '-F', '#{client_name}'), '-t', '=' + session)
             return mx('display-message', '-pt', '=' + session + ':', '#{T:status-right}')
-        assert 'needs you' not in bar(names[0]) and 'Ctrl-E projects' in bar(names[0])
+        assert 'needs you' not in bar(names[0]) and 'Ctrl-' not in bar(names[0])
         leads = [mx('display-message', '-pt', '=' + name + ':main.2', '#{pane_id}') for name in names]
         for pane in leads:
             for field, form in dict(window='#{window_id}', pid='#{pane_pid}').items():

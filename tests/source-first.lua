@@ -22,10 +22,9 @@ vim.api.nvim_exec_autocmds('CursorHold', { group = 'SourceFirstCheck' })
 assert(vim.api.nvim_get_current_line() == 'changed on disk', 'clean buffer did not refresh')
 
 local kind = SourceFirstKind()
-assert(kind == '', 'the bar offers a hint beside the note about new changes: ' .. kind)
+assert(kind == '', 'the title of a source window offers keys: ' .. kind)
 vim.b.sf_landed = ''
 vim.g.actual_curwin = tostring(vim.api.nvim_get_current_win())
-assert(SourceFirstKind() == 'Ctrl-O back')
 vim.api.nvim_set_current_line('unsaved local edit')
 local bar = vim.api.nvim_eval_statusline(vim.o.winbar, { use_winbar = true, maxwidth = 120 })
 assert(bar.str:find('[+]', 1, true), 'missing unsaved indicator')

@@ -155,7 +155,7 @@ export default function(pi) {
         # The first row names the lead, level with the file header beside it. Its model comes next.
         wait('fixture-a ▾   low ▾')
         rows = screen().split('\n')
-        assert rows[0].split() == 'π pi:main Ctrl-S m zoom'.split() and 'fixture-a ▾   low ▾' in rows[1], screen()
+        assert rows[0].split() == 'π pi:main'.split() and 'fixture-a ▾   low ▾' in rows[1], screen()
         # The badge leads its own row, the empty box says what it is for, and the
         # bottom bar names the recipient instead of tokens and cost.
         badge, _ = shown('INSERT')

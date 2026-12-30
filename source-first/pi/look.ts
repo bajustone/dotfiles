@@ -564,7 +564,7 @@ class Head {
   private roomy = true;
   private heard?: Set<unknown>;
 
-  constructor(private ctx: ExtensionContext, private mood: () => string) {}
+  constructor(private ctx: ExtensionContext, private mood: () => string, private news: () => string) {}
 
   update(pi: ExtensionAPI, ctx: ExtensionContext) {
     this.ctx = ctx;
@@ -650,8 +650,8 @@ class Head {
       const [colour, word] = moods[this.mood()] ?? [];
       const left = (this.focused ? t.fg("accent", "▎") : " ") + t.fg("accent", t.bold("π " + route(this.ctx).lead)) + (colour ? "  " + t.fg(colour, word) : "");
       const room = width - visibleWidth(left) - 3;
-      const keys = process.env.TMUX?.includes("/source-first/tmux.sock,") ? "Ctrl-S m zoom" : "";
-      const right = this.roomy ? keys.length <= room ? t.fg("muted", keys) : "" : this.brief(room);
+      const news = this.news();
+      const right = this.roomy ? news.length <= room ? t.fg("text", news) : "" : this.brief(room);
       return [fill(this.focused ? "head" : "mantle", sides(left, right + " ", width), width)];
     },
   };
@@ -702,8 +702,8 @@ class Opening implements Component {
   }
 }
 
-/** Returns the pane's head, once a session has one. mood names what the lead is doing. */
-export function look(pi: ExtensionAPI, mood: () => string) {
+/** Returns the pane's head, once a session has one. mood names what the lead is doing, news what it leaves to look at. */
+export function look(pi: ExtensionAPI, mood: () => string, news: () => string) {
   tools(pi);
   messages();
   let head: Head | undefined;
@@ -714,7 +714,7 @@ export function look(pi: ExtensionAPI, mood: () => string) {
   pi.on("session_start", (_event, ctx) => {
     head?.close();
     if (ctx.mode !== "tui") return;
-    const current = head = new Head(ctx, mood);
+    const current = head = new Head(ctx, mood, news);
     current.pad = pi.getSettings().outputPad ?? 1;
     empty = !spoken(ctx);
     host.expanded = () => ctx.ui.getToolsExpanded();
