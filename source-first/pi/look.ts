@@ -92,6 +92,8 @@ class Row implements Component {
   result?: Result;
   partial = true;
   broken = false;
+  /** Where the subject ends on the first line; facts follow it. */
+  edge = 0;
   private above = 0; // blank rows dropped from the top of the extension's drawing
   private version = 0;
   private drawn?: { key: string; lines: string[] };
@@ -159,6 +161,12 @@ class Row implements Component {
       if (label && !about.includes(label)) about += " · " + label;
     }
     return this.named = { args: this.args, name: flat(name), about: flat(about), more };
+  }
+
+  /** What the first line may have to cut short: the command as it was typed, or the whole path. */
+  get subject() {
+    const { name, about } = this.title();
+    return own[this.name] ? clean(own[this.name](this.args)).trim() : name + " " + about;
   }
 
   private diff() {
@@ -287,6 +295,7 @@ class Row implements Component {
     const cut = visibleWidth(about) > room;
     const subject = files.includes(this.name) ? tail(about, room) : truncateToWidth(about, room, "…");
     const left = mark + " " + fg("toolTitle", title) + " " + fg("text", subject);
+    this.edge = pad + Math.min(inner, visibleWidth(left));
     const lines = [" ".repeat(pad) + truncateToWidth(left + " ".repeat(Math.max(1, inner - visibleWidth(left) - visibleWidth(right))) + right, inner, "")];
     if (expanded) {
       let call: string[] = [];
@@ -359,7 +368,7 @@ type Wrapped = (self: any, original: (...args: any[]) => any, args: any[]) => an
 const host = ((globalThis as any)[Symbol.for("source-first.look")] ??= { wrapped: {} }) as {
   wrapped: Record<string, Wrapped>; chat?: Container; expanded?: () => boolean;
 };
-function wrap(type: { prototype: any }, key: string, mine: Wrapped) {
+export function wrap(type: { prototype: any }, key: string, mine: Wrapped) {
   const method = key.split(".")[1];
   const original = type.prototype?.[method];
   if (typeof original !== "function") return;
@@ -398,6 +407,9 @@ function attached(text: string): { said: string; items: Attachment[] } | undefin
 }
 
 class You implements Component {
+  /** Cells before the text, and where it ends on a first line with a fold mark. */
+  margin = 0;
+  edge = 0;
   private drawn?: { width: number; lines: string[] };
   private readonly parts;
   private readonly said: Component;
@@ -453,8 +465,10 @@ class You implements Component {
     // Beside the label while that leaves a readable column, else below it.
     let lines = body(room - label.length);
     const beside = room >= 56 || lines.length <= 3;
+    this.margin = this.pad + 2 + (beside ? label.length : 0);
     if (beside) lines = lines.map((line, i) => (i ? " ".repeat(label.length) : t.bold(fg("border", "YOU")) + "   ") + line);
     else lines = [t.bold(fg("border", "YOU")), ...body(room)];
+    this.edge = this.parts ? this.pad + 2 + visibleWidth(lines[0]) : 0;
     if (this.parts) lines[0] += " ".repeat(Math.max(1, room + 1 - visibleWidth(lines[0]))) + fg("muted", this.open ? "–" : "+");
     const bar = fg("border", "▎"), bg = t.getBgAnsi("userMessageBg");
     return ["", ...lines, ""].map(line => strip(bar, line, width, this.pad, bg));
@@ -541,6 +555,39 @@ function messages() {
   wrap(ToolExecutionComponent, "tool.handleMouse", (self, original, [event]) =>
     original(cut.has(self) ? { ...event, y: event.y + 1, height: event.height + 1 } : event));
 }
+
+/** A first line's subject, never cut short, what to call it, and where in that line it starts. */
+export type Whole = { text: string; name: string; at: number };
+/** Something drawn in the conversation, for whoever looks for its text under the marks and margins added here. */
+export type Part = {
+  draw: (width: number) => readonly string[];
+  margin?: () => number; // cells before the text of every row; without it, whatever the rows have in common
+  end?: () => number; // where the text ends on the first line, when something follows it
+  whole?: () => Whole;
+  label?: string; // a first line that is no text at all
+  gutter?: RegExp; // a diff's line numbers
+  markdown?: boolean;
+};
+export function parts(block: Component): Part[] {
+  const { outputPad: pad = 1, contentContainer, children, rendererState, toolName } = block as any;
+  const draw = (width: number) => block.render(width);
+  if (block instanceof AssistantMessageComponent && contentContainer) return contentContainer.children.map((child: Component): Part => (
+    { draw: width => child.render(width), margin: () => child instanceof Reply ? pad + 2 : pad, markdown: true }));
+  const you = block instanceof UserMessageComponent && children[0];
+  if (you instanceof You) return [{ draw, margin: () => you.margin, end: () => you.edge, label: "YOU", markdown: true }];
+  const row = block instanceof ToolExecutionComponent && rendererState?.[ROW];
+  if (row instanceof Row && !row.broken) return [{
+    draw, margin: () => pad + 2, end: () => row.edge, gutter: toolName === "edit" ? /^[+\- ] *\d+ / : undefined,
+    whole: () => ({
+      text: row.subject, at: own[toolName] ? toolName.length + 1 : 0,
+      name: shells.includes(toolName) ? "the command" : files.includes(toolName) ? "the path" : "the call",
+    }),
+  }];
+  return [{ draw }];
+}
+/** Whether it has words of yours or Pi's, rather than what a tool or Pi's own notices say. */
+export const speaks = (block: Component) => block instanceof UserMessageComponent
+  || block instanceof AssistantMessageComponent && (block as any).markdownSlots?.some((slot: { kind: string }) => slot.kind === "text");
 
 // The same words and colours as the task's tab.
 const moods: Record<string, [Color, string]> = {

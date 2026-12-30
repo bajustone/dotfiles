@@ -7,7 +7,8 @@ export type Color = Parameters<Theme["fg"]>[0];
 // Surfaces of source-first-mocha.json. Pi's theme has no background token for most of them.
 const surfaces = {
   base: "30;30;46", mantle: "24;24;37", panel: "39;39;59", surface: "49;50;68", selection: "57;48;78",
-  head: "41;37;60", // a pane title where the keys go, as in Neovim
+  // As in Neovim: a pane title where the keys go, and the line with the cursor.
+  head: "41;37;60", line: "64;53;84",
 };
 // The theme's quiet boundary color.
 export const DIVIDER: Color = "scrollbarTrack";

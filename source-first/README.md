@@ -118,6 +118,18 @@ Install once with `source-first --setup-pi`, then check `source-first --doctor`.
 
 **Reading the conversation:** each tool call is one line, `✓ edit src/pay.ts  +7  +`. `Ctrl-O` or a click opens its output, and a failed call shows its error at once. Attached source folds to one line per item and opens the same way.
 
+**Vim in chat:** press `Esc` to leave Insert mode, then `Space c` to read the conversation. This keeps your draft and undo history intact, even while Pi is working.
+
+| In chat | Action |
+| --- | --- |
+| `hjkl`, `w/b/e`, `gg/G`, `[[/]]` | Move, jump to the start/end, or jump between messages |
+| `/`, then Enter, `n/N` | Search the visible transcript, then repeat forward/backward |
+| `v/V`, then `y` (or `yy`) | Select characters/whole lines and yank; `yy` yanks the current line |
+| Enter on a tool call | Open or close its output |
+| `Esc` / `i` | Cancel a selection, go back to Normal, or go straight to Insert |
+
+Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prompt Normal mode). **↓ New below** means new output arrived without moving your cursor or selection. `G` jumps to it. This reader needs Pi's full-screen mode. In regular mode, use the tmux copy mode (`Ctrl-S [`, with Vi keys).
+
 **Pop-ups:** the preview, `/` commands, `@` paths, agents, tools, mentioned code and staged source open over the conversation. They only draw: your draft and undo history stay in the prompt.
 
 | Keys in the lead Pi prompt | Action |

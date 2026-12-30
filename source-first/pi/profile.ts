@@ -4,7 +4,7 @@ import { type AutocompleteItem, decodePrintableKey, matchesKey, stripTerminalSeq
 import { ModalEditor } from "../package/index.ts";
 import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
-import { mentioned, Places, visit } from "./places.ts";
+import { mentioned, named, Places, show, visit } from "./places.ts";
 import { Engine, Tools } from "./engine.ts";
 import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
@@ -190,8 +190,22 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     },
   });
 
-  // Page keys scroll the open pop-up, not the conversation behind it.
-  Object.defineProperty(editor, "capturesViewportInput", { get: () => !!inspected() || editor.isShowingAutocomplete() });
+  const lost = (problem?: string) => { if (problem) ctx.ui.notify("Neovim: " + cleanRow(problem).slice(0, 160), "warning"); };
+  // It reads the conversation; the editor keeps the focus, the draft and its undo.
+  const reader = new Reader(ctx, tui, {
+    ready: () => editor.focused && !inspected(),
+    focused: () => head()?.focused !== false,
+    insert: () => handle("i"),
+    keep: text => editor.setRegister(text),
+    visit: (text, at) => {
+      const place = named(ctx, text, at);
+      if (place) show(place, lost);
+      else ctx.ui.notify("No file of this checkout is named here.", "warning");
+    },
+  });
+
+  // Page keys move in the open pop-up or with the cursor in the conversation, not behind them.
+  Object.defineProperty(editor, "capturesViewportInput", { get: () => !!inspected() || editor.isShowingAutocomplete() || reader.open });
 
   /** One row: agents left, tools in the middle, tool output right. Keys go first when it is narrow. */
   function summary(width: number) {
@@ -200,7 +214,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const calls = tools.calls.length;
     const who = total ? fg("toolTitle", total + (total === 1 ? " agent ↗" : " agents ↗")) : fg("muted", total === 0 ? "no agents" : "agents");
     const count = calls + (calls === 1 ? " call" : " calls");
-    const right = fg("muted", "Ctrl-O " + (ctx.ui.getToolsExpanded() ? "collapse" : "expand"));
+    const right = reader.news ? fg("syntaxType", "↓ New below") + fg("muted", " G")
+      : fg("muted", "Ctrl-O " + (ctx.ui.getToolsExpanded() ? "collapse" : "expand"));
     const layouts = [
       [who + fg("muted", " F7"), fg("border", "Tools · " + count) + fg("muted", " Ctrl-Alt-T")],
       [who + fg("muted", " F7"), fg("border", "Tools · " + count)],
@@ -214,17 +229,22 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 
   // Space starts the same keys as in Neovim, wherever it would do nothing else: in Normal mode, unless it is
   // what a command such as f or r waits for.
-  const reader = new Reader();
   const chords: Record<string, { says: string; go: () => void }> = {
-    c: { says: "chat", go: () => reader.enter() },
-    gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`,
-      problem => { if (problem) ctx.ui.notify("Neovim: " + problem, "warning"); }) },
-    "?": { says: "keys", go: () => { execFile("tmux", ["sf-keys"], { timeout: 1000 }, () => {}); } },
+    c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
+    gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
+    "?": { says: "keys", go: () => {
+      if (!process.env.TMUX) return ctx.ui.notify("The key guide is available in a Source First workspace.", "info");
+      execFile("tmux", ["sf-keys"], { timeout: 1000 }, error => {
+        if (error) ctx.ui.notify("Could not open the Source First key guide. Try Ctrl-S ?.", "warning");
+      });
+    } },
   };
   let typed: string | undefined;
+  const waiting = () => reader.open ? reader.waiting
+    : editor.getMode() !== "normal" || host.getModeLabel().startsWith(" EX") || !!host.isRepeatRecordingInProgress?.();
   function chord(data: string) {
     if (typed === undefined) {
-      if (data !== " " || editor.getMode() !== "normal" || host.getModeLabel().startsWith(" EX") || host.isRepeatRecordingInProgress?.()) return false;
+      if (data !== " " || waiting()) return false;
       typed = "";
     } else {
       const now = typed + (decodePrintableKey(data) ?? data);
@@ -250,13 +270,18 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const [above, ...text] = render(inner);
     const below = text.pop() ?? "";
 
-    const label = host.getModeLabel();
-    const [color, hint]: [Color, string] = label.startsWith(" INSERT") ? ["success", "Esc normal · Enter newline"]
+    const reading = reader.open ? reader.status() : undefined;
+    const label = reading?.label ?? host.getModeLabel();
+    const [color, hint]: [Color, string] = typed !== undefined ? [reading?.color ?? "accent",
+      "Space " + typed + "…  " + Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says).join(" · ")]
+      : reading ? [reading.color, reading.keys.join(" · ")]
+      : label.startsWith(" INSERT") ? ["success", "Esc normal · Enter newline"]
       : label.startsWith(" EX") ? ["warning", "Esc cancel · Enter run"]
       : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"]
-      : ["accent", typed === undefined ? "i insert · Enter preview · Space c chat · Space gd changes · Space ? keys"
-        : "Space " + typed + "…  " + Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says).join(" · ")];
-    const badge = fg(color, "\x1b[7m" + theme.bold(truncateToWidth(label, width, "… ")) + "\x1b[27m");
+      : ["accent", "Space c chat · Space gd changes · i insert · Enter preview · Space ? keys"];
+    const away = head()?.focused === false;
+    const name = theme.bold(truncateToWidth(label, width, "… "));
+    const badge = (away ? fill("surface", fg("muted", name), visibleWidth(name)) : theme.inverse(fg(color, name))) + (reading?.says ? " " + reading.says : "");
     // Short panes keep the badge, the box and the recipient; the rest returns with the space.
     const roomy = rows >= 18;
     const out: string[] = [];
@@ -266,32 +291,39 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const items = hint.split(" · ");
     let help = "";
     for (let n = items.length; n > 0 && !help; n--) {
-      const some = (roomy ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(" · ");
+      const some = (roomy || reading || typed !== undefined || color === "accent"
+        ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(" · ");
       if (visibleWidth(badge + some) < width) help = some;
     }
     out.push(sides(badge, open ? "" : fg("muted", help), width));
     out.push(...tray.rows(ctx, width, roomy ? 3 : 1));
 
-    // The box takes the mode's color only while typing lands in it.
-    const blind = open || !editor.focused;
-    const tone = blind || head()?.focused === false ? DIVIDER : color;
+    // The box takes the mode's color only while typing lands in it, and steps back while you read.
+    const blind = open || !editor.focused || !!reading;
+    const tone = blind || away ? DIVIDER : color;
+    const paper = reading ? "mantle" : "panel";
     const rule = ([left, line, right]: readonly string[], drawn: string) => {
       const hidden = stripTerminalSequences(drawn).match(/[↑↓] \d+ more/)?.[0];
       const start = left + (hidden ? line + " " + hidden + " " : "");
-      return fill("panel", fg(tone, truncateToWidth(start + line.repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right), width);
+      return fill(paper, fg(tone, truncateToWidth(start + line.repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right), width);
     };
-    if (!editor.getText()) {
+    if (!editor.getText() && !reading) {
       const ghost = "Ask Pi…   / commands   @ paths";
       // The first space is the cell under the cursor.
       text[0] = fg("muted", text[0].replace(" ", ghost[0]).trimEnd() + truncateToWidth(ghost.slice(1), inner - 1, "…", true));
     }
     // An open pop-up reads the keys, so no cursor may suggest that typing lands here.
-    const lines = blind ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
+    const lines = reading ? text.map(line => fg("muted", stripTerminalSequences(line)))
+      : blind ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
     while (lines.length < (rows >= 24 ? 3 : roomy ? 2 : 1)) lines.push("");
-    const [left, right] = EDGES.side.map(line => fill("panel", fg(tone, line), 1));
+    const [left, right] = EDGES.side.map(line => fill(paper, fg(tone, line), 1));
     boxTop = out.length;
-    out.push(rule(EDGES.top, above ?? ""), ...lines.map(line => left + fill("panel", line, inner) + right), rule(EDGES.bottom, below));
-    if (roomy) out.push(sides(fg("border", "@ path") + fg("muted", "   / commands" + (width >= 40 ? "   F9 code" : "")), fg("accent", "Preview ⇧↵"), width));
+    out.push(rule(EDGES.top, above ?? ""), ...lines.map(line => left + fill(paper, line, inner) + right), rule(EDGES.bottom, below));
+    if (reading && (roomy || reader.news)) {
+      const right = !roomy && reader.news ? fg("syntaxType", "↓ New below") + fg("muted", " G") : fg("muted", "Space ? keys");
+      out.push(sides(fg("muted", editor.getText() ? "Draft · not sent" : ""), right, width));
+    }
+    else if (roomy) out.push(sides(fg("border", "@ path") + fg("muted", "   / commands" + (width >= 40 ? "   F9 code" : "")), fg("accent", "Preview ⇧↵"), width));
     height = out.length;
     popup.sync();
     return air ? out.map(line => " " + line + " ") : out;
@@ -339,6 +371,13 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (tools.input(data)) return;
     if (tray.input(data)) {
       tui.requestRender();
+      return;
+    }
+    if (reader.open) {
+      if (chord(data)) return;
+      // What unfolds the conversation works here too, and so do other extensions' shortcuts.
+      if (kb.matches(data, "app.tools.expand") || kb.matches(data, "app.thinking.toggle")) return handle(data);
+      if (!reader.input(data)) editor.onExtensionShortcut?.(data);
       return;
     }
     if (kb.matches(data, "app.message.followUp")) return review(true);

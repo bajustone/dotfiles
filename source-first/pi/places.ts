@@ -52,6 +52,16 @@ function finder(cwd: string) {
   };
 }
 
+/** The file named at a character of a line, or the next one after it. */
+export function named(ctx: ExtensionContext, text: string, at: number): Place | undefined {
+  const find = finder(ctx.cwd);
+  for (const m of text.matchAll(TOKEN)) {
+    const name = m[1] ?? m[3];
+    const path = m.index + m[0].length > at && /[./]/.test(name) && find(name);
+    if (path) return { path, line: Number(m[2] ?? m[4] ?? m[5]) || undefined, text: "" };
+  }
+}
+
 export function mentioned(ctx: ExtensionContext): Place[] {
   const find = finder(ctx.cwd);
   const places: Place[] = [];
@@ -126,6 +136,11 @@ export function visit(call: (pair: string) => string, done: (problem?: string) =
   });
 }
 
+export function show(place: Place, done: (problem?: string) => void) {
+  const body = Buffer.from(JSON.stringify({ path: place.path, line: place.line })).toString("base64");
+  visit(pair => `v:lua.SourceFirstOpen('${pair}', '${body}')`, done);
+}
+
 export class Places {
   open = false;
   private rows: Place[] = [];
@@ -156,8 +171,7 @@ export class Places {
   private show(place: Place) {
     if (this.busy) return;
     this.busy = true;
-    const body = Buffer.from(JSON.stringify({ path: place.path, line: place.line })).toString("base64");
-    visit(pair => `v:lua.SourceFirstOpen('${pair}', '${body}')`, problem => {
+    show(place, problem => {
       this.busy = false;
       if (problem) return this.ctx.ui.notify("Neovim: " + clean(problem).slice(0, 160), "warning");
       this.open = false;
