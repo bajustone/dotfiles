@@ -274,6 +274,25 @@ def exercise(tmp):
         assert bar(names[0]) and focus().startswith(names[0] + ':')
         print('PASS: the bar names the projects that need you')
 
+        here = focus()
+        client.seen = b''
+        client.press('\x13', '?')
+        client.wait('Source First keys')
+        client.wait('Ctrl-E')
+        client.wait('Space gd')
+        client.wait('Esc close')
+        assert focus() == here and shape() == before
+        client.resize(50, 16)
+        client.seen = b''
+        client.press('f', 'f', 'f', 'f', 'f', 'f', 'f', 'f')
+        client.wait('Pi conversation')
+        client.press('\x1b')
+        until(lambda: subprocess.run(['pgrep', '-f', str(LAUNCHER) + ' --keys$'],
+                                     stdout=subprocess.DEVNULL).returncode != 0)
+        client.resize(160, 46)
+        assert focus() == here and shape() == before
+        print('PASS: keyboard guide opens, scrolls in a small popup, and leaves panes in place')
+
         open_modal('s', 'Ghostty  /  tmux sessions')
         client.wait('1 task')
         client.wait('working')

@@ -362,6 +362,7 @@ def main():
     action.add_argument('--home', action='store_true', help='reopen the last workspace; if it is already on screen, pick a project')
     action.add_argument('--pick', action='store_true', help='search open projects and recent Git roots')
     action.add_argument('--pick-session', action='store_true', help='switch to an open project session; never creates one')
+    action.add_argument('--keys', action='store_true', help='show the Source First keyboard guide')
     action.add_argument('--fleet', action='store_true', help='list live tasks and their Pi state; changes nothing')
     action.add_argument('--pick-agent', action='store_true', help='search live tasks and switch; never creates one')
     action.add_argument('--open', choices=('pi', 'nvim'), help=argparse.SUPPRESS)
@@ -379,6 +380,10 @@ def main():
         return
     if args.setup_editor:
         subprocess.run([sys.executable, PROFILE / 'setup-editor.py'], check=True)
+        return
+    if args.keys:
+        import key_guide
+        key_guide.show()
         return
     tools = check_tools(args.doctor)
     if args.doctor:
