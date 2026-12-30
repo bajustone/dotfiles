@@ -169,6 +169,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
   const stop = () => {
     if (!active) return;
     active = false;
+    agents.stopActivity();
     try {
       tmux("if-shell", "-F", "-t", pane, "#{==:#{@sf-context}," + token + "}",
         "set-option -pu -t " + pane + " @sf-context");
@@ -212,6 +213,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
           previous = key;
         } catch { /* a disconnected server must never interfere with Pi */ }
       });
+      agents.startActivity();
     } catch { failed(); }
   });
   return stop;

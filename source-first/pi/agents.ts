@@ -2,9 +2,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { ActivityObserver, isTerminalState, type LeadState as State } from "./activity.ts";
 import { type Color, route, type View } from "./modal.ts";
 
-type State = "idle" | "working" | "waiting" | "done" | "error" | "stopped";
 // The title and detail lines also go to Neovim; the rest is for the pop-up.
 type Row = {
   key: string; title: string; detail: string[];
@@ -44,14 +44,15 @@ function project(data: Data) {
   }
   const omitted = fleet.totalActive - rows.length;
   const recent = data.asyncSnapshot;
-  let partial = false;
+  let partial = false, recentComplete = false;
   if (object(recent) && recent.version === 1 && Array.isArray(recent.runs)) {
     const limits = recent.omitted;
     partial = recent.runs.length > 12 ||
       (object(limits) && !!(limits.runs || limits.children || limits.byteLimitExceeded));
+    recentComplete = !partial && recent.runs.every(r => object(r) && typeof r.id === "string" && !!r.id && typeof r.state === "string") &&
+      new Set(recent.runs.map(r => r.id)).size === recent.runs.length;
     for (const r of recent.runs.slice(0, 12)) {
-      if (!object(r) || typeof r.id !== "string" ||
-          !["complete", "failed", "partial", "paused", "stopped", "rejected"].includes(String(r.state))) continue;
+      if (!object(r) || typeof r.id !== "string" || !isTerminalState(String(r.state))) continue;
       const name = clean(r.agent) || clean(r.label) || "Background run";
       rows.push({
         key: "recent:" + r.id,
@@ -68,7 +69,7 @@ function project(data: Data) {
     row.title += " · #" + (i + 1);
     row.name += " · #" + (i + 1);
   }
-  return { rows, total: fleet.totalActive, omitted, partial };
+  return { rows, total: fleet.totalActive, omitted, partial, recentComplete };
 }
 
 export class Agents {
@@ -90,6 +91,8 @@ export class Agents {
   private cancel?: () => void;
   private off: Array<() => void> = [];
   private report?: (state: State, children: number | undefined) => void;
+  private activity?: ActivityObserver;
+  private sampled = false;
   private readonly id: string;
   // A confirmation names this particular adapter and lead run, even across a
   // /reload of the same session. Never store or automatically replay a hold.
@@ -108,6 +111,7 @@ export class Agents {
     this.hold = held;
     this.invalidateTicket();
     this.update();
+    this.activity?.tools(held);
   }
 
   constructor(private pi: ExtensionAPI, private ctx: ExtensionContext, private redraw: () => void) {
@@ -124,6 +128,7 @@ export class Agents {
 
   close() {
     this.stopped = true;
+    this.stopActivity();
     clearTimeout(this.timer);
     clearTimeout(this.reconcile);
     this.cancel?.();
@@ -136,10 +141,26 @@ export class Agents {
     this.update();
   }
 
+  startActivity() {
+    if (this.stopped || this.activity || this.ctx.sessionManager.getSessionId() !== this.id) return;
+    this.activity = new ActivityObserver(this.ctx, this.status);
+    if (this.sampled) this.activity.fleet(this.summary);
+  }
+
+  stopActivity() {
+    this.activity?.close();
+    this.activity = undefined;
+  }
+
+  recordTool(message: Parameters<ActivityObserver["tool"]>[0], ctx: ExtensionContext) {
+    if (this.activity && ctx.sessionManager.getSessionId() === this.id) this.activity.tool(message);
+  }
+
   get status(): State { return this.waiting && this.state === "working" ? "waiting" : this.state; }
 
   update() {
     if (this.stopped) return;
+    this.activity?.lead(this.status);
     this.report?.(this.status, this.summary?.total);
     this.redraw(); // The title and the prompt show them even while the list is closed.
   }
@@ -201,6 +222,8 @@ export class Agents {
     if (this.stopped || this.ctx.sessionManager.getSessionId() !== this.id) return;
     const previous = this.summary?.rows[this.selected]?.key;
     this.summary = data && project(data);
+    this.sampled = true;
+    this.activity?.fleet(this.summary);
     this.note = this.summary ? "" : "Child status unavailable · r retry";
     const index = this.summary?.rows.findIndex(row => row.key === previous) ?? -1;
     this.selected = Math.max(0, index);
@@ -347,4 +370,7 @@ export function observe(pi: ExtensionAPI, current: () => Agents | undefined) {
   pi.on("tool_execution_start", refresh);
   pi.on("tool_execution_update", refresh);
   pi.on("tool_execution_end", refresh);
+  pi.on("message_end", ({ message }, ctx) => {
+    if (message.role === "toolResult") current()?.recordTool(message, ctx);
+  });
 }
