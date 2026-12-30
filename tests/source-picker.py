@@ -1,9 +1,11 @@
 """Project/session modal regression: real fzf + attached tmux, stub apps, no network."""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -13,95 +15,17 @@ import sys
 import tempfile
 import termios
 import time
-from types import SimpleNamespace
-from unittest.mock import patch
+sys.dont_write_bytecode = True
+from source_runtime import MISE_DATA
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'scripts/.local/bin/source-first'
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / 'source-first'))
-import picker
-import projects
+BUN = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
 
 
 def unit():
-    root = Path('/tmp/billing-api')
-    agents = [SimpleNamespace(root=root, task='receipts', state='working', children='0'),
-              SimpleNamespace(root=root, task='retries', state='waiting', children='0')]
-    row = picker.entries({root: 'open'}, agents, 86)[0]
-    assert 'billing-api' in row and '1 working' in row and '1 waiting for you' in row
-    assert '2 tasks · receipts / retries · /tmp/billing-api' in row
-    assert picker.activity([])[0] == 'status unavailable'
-    stopped = SimpleNamespace(root=root, task='receipts', state='stopped', children='1')
-    done = SimpleNamespace(root=root, task='retries', state='done', children='2')
-    assert '1 active · lead stopped' in picker.entries({root: 'open'}, [stopped], 60)[0]
-    assert picker.activity([stopped, done])[0] == '3 active · 1 lead stopped · 1 lead done'
-    assert picker.activity([stopped, agents[1]]) == ('1 waiting for you · 1 active · 1 lead stopped', '#fab387')
-    done.children = '-'
-    assert picker.activity([stopped, done])[0].startswith('1+ active')
-    assert picker.activity([done])[0] == '? active · lead done'
-    done.children = '0'
-    assert picker.activity([done])[0] == 'done'
-    assert 'not open' in picker.entries({root: 'git'}, [], 86)[0]
-    assert picker.safe('a\x1b[31m\n\t\u202eb') == 'a\\x1b[31m\\n\\t\\u202eb'
-    assert picker.width(picker.fit('项目名字abcdefgh', 9)) <= 9
-    assert picker.width(picker.sides('项目' * 20, 'working', 50)) == 50
-    result = SimpleNamespace(returncode=0, stdout='\0' + '0\0', check_returncode=lambda: None)
-    with patch('picker.shutil.which', return_value='/bin/fzf'), \
-         patch('picker.subprocess.run', return_value=result) as run:
-        env = dict(PATH='/bin', FZF_DEFAULT_OPTS='--select-1', FZF_DEFAULT_OPTS_FILE='/bad')
-        assert picker.choose({root: 'open'}, agents, env, sessions=True)[0] == root
-        args, kwargs = run.call_args
-        assert '--highlight-line' in args[0] and '--read0' in args[0]
-        assert any(arg.startswith('--bind=double-click:ignore,') for arg in args[0])
-        assert kwargs['env'] == dict(PATH='/bin')
-        assert 'Ghostty  /  tmux sessions' in ' '.join(args[0])
-        for cols in (96, 60):
-            with patch('picker.columns', return_value=cols):
-                assert picker.choose({root: 'open'}, agents, env)[0] == root
-            footer = next(arg for arg in run.call_args.args[0] if arg.startswith('--footer='))
-            assert 'Ctrl-E' in footer and 'Ctrl-S p' not in footer
-        for value in ('99\0', '0\0junk', '0\n', '/tmp/billing-api\0'):
-            result.stdout = '\0' + value
-            try:
-                picker.choose({root: 'open'}, agents, env)
-                raise AssertionError('accepted an unknown selection')
-            except SystemExit as error:
-                assert 'unknown project selection' in str(error)
-        # Enter overtook the search: the highlighted 0 does not match, 1 does.
-        roots = {root: 'open', Path('/tmp/web-app'): 'open'}
-        found = SimpleNamespace(returncode=0, stdout='1\0', check_returncode=lambda: None)
-        result.stdout = 'web\0' + '0\0'
-        run.side_effect = [result, found]
-        assert picker.choose(roots, agents, env)[0] == Path('/tmp/web-app')
-        assert '--filter=web' in run.call_args[0][0] and '--nth=2..' in run.call_args[0][0]
-        # A row you moved to is respected; typing again afterwards is not a move.
-        result.stdout = 'web\0typed\0moved\0' + '0\0'
-        run.side_effect = [result]
-        assert picker.choose(roots, agents, env)[0] == root
-        result.stdout = 'web\0moved\0typed\0' + '0\0'
-        run.side_effect = [result, found]
-        assert picker.choose(roots, agents, env)[0] == Path('/tmp/web-app')
-        # Ctrl-X follows the same rule about what was typed, and is only for sessions.
-        result.stdout = 'web\0typed\0close\0' + '0\0'
-        run.side_effect = [result, found]
-        assert picker.choose(roots, agents, env, sessions=True) == (Path('/tmp/web-app'), True)
-        result.stdout = 'web\0typed\0moved\0open\0' + '0\0'
-        run.side_effect = [result]
-        assert picker.choose(roots, agents, env, sessions=True) == (root, False)
-        assert 'ctrl-x' in str(run.call_args[0][0])
-        result.stdout = '\0' + '0\0'
-        run.side_effect = [result]
-        assert picker.choose(roots, agents, env) == (root, False) and 'ctrl-x' not in str(run.call_args[0][0])
-        run.side_effect = None
-        for code in (1, 130):
-            result.returncode = code
-            try:
-                picker.choose({root: 'open'}, agents, env)
-                raise AssertionError('cancellation did not stop launch')
-            except SystemExit as error:
-                assert error.code == 0
-    print('PASS: row hierarchy, real telemetry, safe labels, cell widths, IDs and cancellation')
+    subprocess.run([BUN, 'test', 'core/picker.test.ts', 'core/closing.test.ts', 'core/key-guide.test.ts'],
+                   cwd=ROOT / 'source-first', check=True)
 
 
 def versions(tmp):
@@ -113,17 +37,17 @@ def versions(tmp):
             found.setdefault(subprocess.check_output([path, '--version'], text=True).split()[0], path)
     rows = {Path('/x/information_and_network_security'): 'git', Path('/x/web-app'): 'open', Path('/x/ngome'): 'git',
             Path('/x/ngome-lane-a'): 'git'}
-    code = ('import sys; sys.path.insert(0, sys.argv[1]); import picker; from pathlib import Path; import os\n'
-            f"rows = {[(str(k), v) for k, v in rows.items()]!r}\n"
-            'print("GOT", picker.choose({Path(k): v for k, v in rows}, [], dict(os.environ))[0])')
+    code = (f"import * as picker from {str(ROOT / 'source-first/core/picker.ts')!r};"
+            f"const rows = new Map({json.dumps([(str(k), v) for k, v in rows.items()])});"
+            'console.log("GOT", picker.choose(rows, [], process.env)[0]);')
     for version, path in found.items():
         folder = tmp / ('fzf-' + version)
         folder.mkdir()
         (folder / 'fzf').symlink_to(path)
         for keys, want in ((['ngome\r'], 'ngome'), (['\r'], 'information_and_network_security'), (['\x1b[B', '\r'], 'web-app'),
                            ([*'ngome', '\x1b[B', '\r'], 'ngome-lane-a'), (['\x1b[B', *'inf', '\r'], 'information_and_network_security')):
-            client = Client([sys.executable, '-c', code, ROOT / 'source-first'],
-                            dict(os.environ, PATH=f'{folder}:/usr/bin:/bin', TERM='xterm-256color', PYTHONDONTWRITEBYTECODE='1'))
+            client = Client([str(BUN), '--no-install', '--no-env-file', '-e', code],
+                            dict(os.environ, PATH=f'{folder}:/usr/bin:/bin', TERM='xterm-256color', PYTHONDONTWRITEBYTECODE='1', HOME=str(tmp / 'home'), MISE_DATA_DIR=MISE_DATA))
             try:
                 client.wait('choose')
                 client.pump(.2)
@@ -176,6 +100,47 @@ class Client:
         os.waitpid(self.pid, 0)
 
 
+def terminal(tmp):
+    """The tty, not redirected stdout, controls size; the guide restores modes."""
+    output = tmp / 'columns'
+    env = dict(os.environ, HOME=str(tmp / 'home'), MISE_DATA_DIR=MISE_DATA,
+               TERM='xterm-256color', SF_COLUMNS=str(output))
+    code = (f"import {{ columns, room }} from {str(ROOT / 'source-first/core/picker.ts')!r};"
+            'console.log(columns(), room());')
+    client = Client(['/bin/sh', '-c', 'stty cols 80 rows 24; "$@" > "$SF_COLUMNS"; echo MEASURED; sleep 1',
+                     'columns', str(BUN), '--no-install', '--no-env-file', '-e', code], env)
+    try:
+        client.wait('MEASURED')
+        assert output.read_text().strip() == '80 71', output.read_text()
+    finally:
+        client.close()
+    code = f"import {{ show }} from {str(ROOT / 'source-first/core/key-guide.ts')!r}; show();"
+    for cancel in ('\x1b', '\x03'):
+        client = Client(['/bin/sh', '-c', 'echo READY; read ignored; "$@"; echo GUIDE_STATUS=$?; sleep 1',
+                         'keys', str(BUN), '--no-install', '--no-env-file', '-e', code], env)
+        try:
+            client.wait('READY')
+            before = termios.tcgetattr(client.fd)
+            client.press('\r')
+            client.wait('Source First keys')
+            client.wait('Space gd')
+            client.resize(50, 16)
+            client.seen = b''
+            client.press(*['f'] * 8)
+            client.wait('Pi conversation')
+            client.press(cancel)
+            client.wait('GUIDE_STATUS=0')
+            after = termios.tcgetattr(client.fd)
+            # Darwin sets this transient state bit whenever tcsetattr is used.
+            before[3] &= ~getattr(termios, 'PENDIN', 0)
+            after[3] &= ~getattr(termios, 'PENDIN', 0)
+            assert before == after, (before, after)
+            assert b'\x1b[?25h\x1b[?1049l' in client.seen
+        finally:
+            client.close()
+    print('PASS: redirected-stdout tty width, guide resize/scroll, Esc/Ctrl-C and restored terminal modes')
+
+
 def exercise(tmp):
     stubs = tmp / 'bin'
     stubs.mkdir()
@@ -189,7 +154,7 @@ def exercise(tmp):
                LANG='en_US.UTF-8', TERM='xterm-256color', COLORTERM='truecolor', SHELL='/bin/sh',
                XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
-               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', SOURCE_FIRST_NATIVE_PI='1',
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', SOURCE_FIRST_NATIVE_PI='1', MISE_DATA_DIR=MISE_DATA,
                FZF_DEFAULT_OPTS=f'--select-1 --bind=start:execute-silent(touch {tmp}/pwned)+accept')
     env['TMPDIR'] = str(tmp / 't')
     (tmp / 't').mkdir()
@@ -228,7 +193,7 @@ def exercise(tmp):
         client.press('\x1b')
         ttys = '|'.join(mx('list-clients', '-F', '#{client_name}').splitlines())
         until(lambda: subprocess.run(
-            ['pgrep', '-f', f'source-first --pick(-session)? --origin ({ttys})[|]'],
+            ['pgrep', '-f', re.escape(str(ROOT / 'source-first/bootstrap.ts')) + f' .* cli --pick(-session)? --origin ({ttys})[|]'],
             stdout=subprocess.DEVNULL).returncode != 0)
         client.pump(.2)
 
@@ -319,7 +284,7 @@ def exercise(tmp):
         client.press('f', 'f', 'f', 'f', 'f', 'f', 'f', 'f')
         client.wait('Pi conversation')
         client.press('\x1b')
-        until(lambda: subprocess.run(['pgrep', '-f', str(LAUNCHER) + ' --keys$'],
+        until(lambda: subprocess.run(['pgrep', '-f', re.escape(str(ROOT / 'source-first/bootstrap.ts')) + ' .* cli --keys$'],
                                      stdout=subprocess.DEVNULL).returncode != 0)
         client.resize(160, 46)
         assert focus() == here and shape() == before
@@ -462,4 +427,5 @@ if __name__ == '__main__':
     unit()
     with tempfile.TemporaryDirectory(prefix='sf-picker.', dir='/tmp') as temp:
         versions(Path(temp).resolve())
+        terminal(Path(temp).resolve())
         exercise(Path(temp).resolve())

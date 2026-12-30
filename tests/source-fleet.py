@@ -1,6 +1,7 @@
 """Drive the task fleet on a disposable server with stub applications; no network."""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
@@ -17,8 +18,8 @@ import time
 repo = Path(__file__).resolve().parents[1]
 launcher = repo / 'scripts/.local/bin/source-first'
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(repo / 'source-first'))
-import fleet as module
+from source_runtime import MISE_DATA
+BUN = Path(MISE_DATA) / 'installs/bun/1.4.2/bin/bun'
 PAIR = 'ab' * 16
 
 
@@ -68,8 +69,9 @@ def exercise(tmp):
         script = 'exec cat' if name in ('pi', 'nvim') else f'printf "%s\\n" "$@" > {tmp}/gui'
         (stubs / name).write_text(f'#!/bin/sh\n{script}\n')
         (stubs / name).chmod(0o755)
-    env = {k: os.environ[k] for k in ('PATH', 'HOME', 'LANG', 'SHELL', 'TMPDIR') if k in os.environ}
+    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'SHELL', 'TMPDIR') if k in os.environ}
     env.update(PATH=f'{stubs}:{launcher.parent}:{env["PATH"]}', TERM='xterm-256color',
+               HOME=str(tmp / 'home'), MISE_DATA_DIR=MISE_DATA,
                XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'),
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
@@ -277,20 +279,26 @@ def exercise(tmp):
             wait_focus(home)
             print('PASS: unnamed or moved clients refused')
 
-            # The last check runs inside tmux, after every Python check has passed.
+            # The last check runs inside tmux, after every TypeScript check has passed.
             direct = ['tmux', '-S', str(sock)]
-            agent = next(a for a in module.agents(direct, sock.parent / 'worktrees', env) if a.task == 'retry')
+            def bun(code):
+                return json.loads(run(str(BUN), '--no-install', '--no-env-file', '-e',
+                                      f"import * as fleet from {str(repo / 'source-first/core/fleet.ts')!r};" + code))
+            agent = bun(f'console.log(JSON.stringify(fleet.agents({json.dumps(direct)}, '
+                        f'{json.dumps(str(sock.parent / "worktrees"))}, process.env).find(a => a.task === "retry")));')
             tty = tty.split('|')[0]
             for change in ({'pid': '1'}, {'pane': '%99'}, {'task': 'main'}, {'window': '@99'}, {'dead': '1'},
-                           {'context': agent.context[:-1] + '0'}):
-                try:
-                    module.switch(direct, agent._replace(**change), tty, env)
-                except SystemExit as error:
-                    assert 'changed; reopen' in str(error)
-                else:
-                    raise AssertionError(change)
+                           {'context': agent['context'][:-1] + '0'}):
+                changed = {**agent, **change}
+                error = bun(f'try {{ fleet.switchAgent({json.dumps(direct)}, '
+                            f'Object.setPrototypeOf({json.dumps(changed)}, fleet.Agent.prototype), '
+                            f'{json.dumps(tty)}, process.env); console.log(JSON.stringify("accepted")); }} '
+                            'catch (error) { console.log(JSON.stringify(error.message)); }')
+                assert 'changed; reopen' in error, (change, error)
                 assert focus() == home
-            module.switch(direct, agent, tty, env)
+            bun(f'fleet.switchAgent({json.dumps(direct)}, '
+                f'Object.setPrototypeOf({json.dumps(agent)}, fleet.Agent.prototype), '
+                f'{json.dumps(tty)}, process.env); console.log("null");')
             wait_focus('retry ' + retry)
             mx('select-window', '-t', main)
             print('PASS: stale switches refused in the tmux command queue')
@@ -343,6 +351,8 @@ def exercise(tmp):
     assert not list(tmp.rglob('pwned'))
     print('PASS: stopped and unrelated servers')
 
+
+subprocess.run([BUN, 'test', 'core/fleet.test.ts'], cwd=repo / 'source-first', check=True)
 
 with tempfile.TemporaryDirectory(prefix='sf-fleet.', dir='/tmp') as temp:
     exercise(Path(temp).resolve())

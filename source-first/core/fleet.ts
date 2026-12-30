@@ -1,0 +1,107 @@
+// Read live task leads without creating a server or sending input.
+import subprocess from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
+import * as picker from './picker.ts';
+import * as projects from './projects.ts';
+
+export const STATES = ['idle', 'working', 'waiting', 'done', 'error', 'stopped'];
+export const FIELDS = ['session_id', 'window_id', 'session_name', '@sf-project', '@sf-task', '@sf-root', '@sf-role', 'pane_id', 'pane_pid', 'pane_dead', 'pane_start_path', '@sf-context', '@sf-owner', '@sf-window', '@sf-pid', '@sf-state', '@sf-children', '@sf-plain'];
+export class Agent {
+  constructor(public session: string, public window: string, public project: string, public task: string, public root: string, public pane = '', public pid = '', public dead = '', public context = '', public state = 'missing', public children = '-') {}
+  get target(): string { return `${this.session}:${this.window}`; }
+  get identity(): Agent { return new Agent(this.session, this.window, this.project, this.task, this.root, this.pane, this.pid, this.dead, this.context, '', ''); }
+}
+export function validContext(token: string, pid: string): boolean { return /^[0-9a-f]{32}:([0-9]+):[a-zA-Z0-9]{6}$(?![\s\S])/.exec(token)?.[1] === pid; }
+export function panes(tmux: string[], env: NodeJS.ProcessEnv): Map<string, string>[] {
+  const nonce = randomBytes(16).toString('hex');
+  const fmt = [nonce, ...FIELDS.map(field => '#{' + field + '}'), nonce].join('\t');
+  const result = subprocess.spawnSync(tmux[0], [...tmux.slice(1), '-N', '-u', 'show-options', '-gqv', '@source-first-profile', ';', 'list-panes', '-a', '-F', fmt], { env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  if (result.error) throw new Error(`source-first: cannot read the task server: ${result.error.message}`);
+  if (result.status !== 0) {
+    if (result.stderr.startsWith('no server running')) return [];
+    throw new Error('source-first: cannot read the task server: ' + picker.repr(result.stderr.trim()));
+  }
+  const [profile, ...rows] = result.stdout.split('\n');
+  if (profile !== '1') throw new Error('source-first: refusing to read an unrelated or incompatible server');
+  return rows.flatMap(row => {
+    const [first, ...values] = row.split('\t');
+    return first === nonce && values.length === FIELDS.length + 1 && values.at(-1) === nonce ? [new Map(FIELDS.map((field, i) => [field, values[i]]))] : [];
+  });
+}
+export function lead(agent: Agent, records: Map<string, string>[], store: string): Agent {
+  const leads = records.filter(pane => pane.get('@sf-role') === 'PI');
+  if (leads.length !== 1) return Object.assign(new Agent(agent.session, agent.window, agent.project, agent.task, agent.root), agent, leads.length ? { state: 'ambiguous' } : {});
+  const pane = leads[0], get = (key: string) => pane.get(key) ?? '';
+  agent = Object.assign(new Agent(agent.session, agent.window, agent.project, agent.task, agent.root), agent, { pane: get('pane_id'), pid: get('pane_pid'), dead: get('pane_dead'), context: get('@sf-context'), state: 'unavailable' });
+  const checkout = agent.task === 'main' ? agent.root : join(store, agent.project, agent.task);
+  if (get('pane_start_path') !== checkout) { agent.state = 'ambiguous'; return agent; }
+  if (agent.dead !== '0') { agent.state = 'exited'; return agent; }
+  if (get('@sf-owner') === agent.context && validContext(agent.context, agent.pid) && ['', agent.window].includes(get('@sf-window')) && ['', agent.pid].includes(get('@sf-pid')) && STATES.includes(get('@sf-state'))) {
+    agent.state = get('@sf-state');
+    agent.children = /^(0|[1-9][0-9]{0,3})$(?![\s\S])/.test(get('@sf-children')) ? get('@sf-children') : '-';
+  }
+  return agent;
+}
+export function agents(tmux: string[], store: string, env: NodeJS.ProcessEnv, warn = false): Agent[] {
+  const windows = new Map<string, [Agent, Map<string, string>[]]>(), skipped = new Set<string>();
+  for (const pane of panes(tmux, env)) {
+    const get = (key: string) => pane.get(key) ?? '';
+    const root = get('@sf-root'), project = get('@sf-project'), task = get('@sf-task');
+    if (isAbsolute(root) && projects.identity(root) === project && project === get('session_name') && /^[a-z][a-z0-9_-]{0,31}$(?![\s\S])/.test(task)) {
+      const agent = new Agent(get('session_id'), get('window_id'), project, task, root);
+      const key = JSON.stringify(agent);
+      if (!windows.has(key)) windows.set(key, [agent, []]);
+      windows.get(key)![1].push(pane);
+    } else if (get('@sf-plain') !== '1') skipped.add(get('window_id'));
+  }
+  if (warn && skipped.size) console.error(`source-first: ${skipped.size} older or unrecognised window(s) not shown; inspect with Ctrl-S w`);
+  const found = Array.from(windows.values(), ([agent, records]) => lead(agent, records, store));
+  const counts = new Map<string, number>();
+  for (const agent of found) { const key = JSON.stringify([agent.project, agent.task]); counts.set(key, (counts.get(key) ?? 0) + 1); }
+  return found.map(agent => { if (counts.get(JSON.stringify([agent.project, agent.task])) !== 1) { agent.state = 'ambiguous'; agent.children = '-'; } return agent; });
+}
+export function rows(found: Agent[]): string[] {
+  const width = Math.max(...found.map(agent => Array.from(agent.task).length));
+  return found.map(agent => `${agent.state.padEnd(11)}  ${agent.children.padStart(6)}  ${agent.task.padEnd(width)}  ${agent.project.slice(-4)}  ${picker.repr(agent.root)}`);
+}
+export function show(found: Agent[]): void {
+  if (!found.length) { console.log('No live Source First tasks.'); return; }
+  console.log('LEAD         ACTIVE  TASK · CHECKOUT · PROJECT'); console.log(rows(found).join('\n'));
+}
+export function pick(found: Agent[], env: NodeJS.ProcessEnv): Agent {
+  if (!Bun.which('fzf', { PATH: env.PATH })) throw new Error('source-first: task search needs fzf; use --fleet to list tasks');
+  if (!found.length) throw new Error('source-first: no live tasks; open a project first');
+  found = [...found].sort((a, b) => Number(!['waiting', 'error'].includes(a.state)) - Number(!['waiting', 'error'].includes(b.state)));
+  const cells = picker.room();
+  const lines = found.map(agent => {
+    let [status, color] = picker.activity([agent]);
+    if (['ambiguous', 'missing'].includes(agent.state)) status = agent.state + ' Pi pane';
+    return picker.row(`${agent.task} · ${picker.safe(basename(agent.root))}`, status, color, `${agent.project.slice(-4)} · ${picker.pathLabel(agent.root)}`, cells);
+  });
+  const [chosen] = picker.pick('agent fleet', cells >= 76 ? 'Ctrl-S f · switches task, sends nothing' : 'Ctrl-S f · switch task', 'Switch task…', lines, env);
+  if (chosen === null) throw new Error('source-first: unknown task selection');
+  const agent = found[chosen];
+  if (['ambiguous', 'missing'].includes(agent.state)) throw new Error(`source-first: ${agent.state} Pi pane for task ${agent.task}; inspect it with Ctrl-S w`);
+  return agent;
+}
+export function verify(tmux: string[], agent: Agent, store: string, env: NodeJS.ProcessEnv): void {
+  let directory = false; try { directory = statSync(agent.root).isDirectory(); } catch {}
+  if (!directory) throw new Error(`source-first: missing checkout for live task ${agent.task}`);
+  projects.checkout(agent.root, agent.task, store, env, false);
+  const current = agents(tmux, store, env).filter(other => other.window === agent.window);
+  if (current.length !== 1 || JSON.stringify(current[0].identity) !== JSON.stringify(agent.identity) || ['ambiguous', 'missing'].includes(current[0].state)) throw new Error('source-first: task or Pi pane changed; reopen the picker');
+}
+export function switchAgent(tmux: string[], agent: Agent, client: string, env: NodeJS.ProcessEnv): void {
+  if (!/^[a-zA-Z0-9/_.-]+$(?![\s\S])/.test(client)) throw new Error('source-first: unsupported tmux client name');
+  // Only generated IDs and validated metadata may enter a tmux format/command.
+  if (!/^\$[0-9]+$(?![\s\S])/.test(agent.session) || !/^@[0-9]+$(?![\s\S])/.test(agent.window) || !/^%[0-9]+$(?![\s\S])/.test(agent.pane) || !/^[0-9]+$(?![\s\S])/.test(agent.pid) || !/^[01]$(?![\s\S])/.test(agent.dead) || !/^[a-zA-Z0-9_-]+$(?![\s\S])/.test(agent.project) || !/^[a-z][a-z0-9_-]{0,31}$(?![\s\S])/.test(agent.task)) throw new Error('source-first: task or Pi pane changed; reopen the picker');
+  const expected = new Map([['session_id', agent.session], ['window_id', agent.window], ['pane_id', agent.pane], ['pane_pid', agent.pid], ['pane_dead', agent.dead], ['@sf-role', 'PI'], ['@sf-project', agent.project], ['@sf-task', agent.task]]);
+  if (validContext(agent.context, agent.pid)) expected.set('@sf-context', agent.context);
+  let condition = '1';
+  for (const [field, value] of expected) condition = '#{&&:' + condition + ',#{==:#{' + field + '},' + value + '}}';
+  const result = subprocess.spawnSync(tmux[0], [...tmux.slice(1), '-N', 'if-shell', '-F', '-t', `${agent.target}.${agent.pane}`, condition, `switch-client -c '${client}' -t '${agent.target}'`, 'display-message -p stale'], { env, encoding: 'utf8' });
+  if (result.error || result.status !== 0 || result.stdout) throw new Error('source-first: task or Pi pane changed; reopen the picker');
+}
+export { switchAgent as switch };
