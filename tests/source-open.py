@@ -57,9 +57,10 @@ class Client:
             self.pump(.05)
 
     def close(self):
+        # First, or macOS keeps the killed program until someone reads what it last drew.
+        os.close(self.fd)
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
-        os.close(self.fd)
 
 
 def default_shell(tmp):

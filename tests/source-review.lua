@@ -275,6 +275,15 @@ vim.wo.scrolloff = -1
 vim.cmd('normal! 5G')
 keys(' gd')
 shows('+line 5')
+-- The bar offers whole keys only, however little fits.
+local offered = vim.b.sf_hints
+for _, branch in ipairs({ 'main', ('long-'):rep(6), ('long-'):rep(30) }) do
+  vim.g.sf_branch = branch
+  local bar = SourceFirstState():gsub('%%<$', ''):match('.*%%#SfNote#(.*)$')
+  assert(offered:sub(1, #bar) == bar and (#bar == #offered or bar == '' or offered:sub(#bar + 1, #bar + 4) == ' · '), bar)
+  assert(#bar < #offered, 'the test window is too wide for this')
+end
+vim.g.sf_branch = 'main'
 keys('q')
 vim.cmd('normal! 50Gzz')
 vim.cmd('40vsplit')

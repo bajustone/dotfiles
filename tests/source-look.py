@@ -52,6 +52,10 @@ export default function (pi) {
       return say("scout answer");
     },
   });
+  // How many listeners Pi's current screen has, to notice any we leave behind.
+  let screen;
+  pi.on("session_start", (_, ctx) => { ctx.ui.setWidget("probe", tui => { screen = tui; return { invalidate() {}, render: () => [] }; }); });
+  pi.registerShortcut("ctrl+alt+l", { handler: ctx => { ctx.ui.notify("listeners " + screen.inputListeners.size + " end"); } });
   pi.registerShortcut("ctrl+alt+g", { handler: () => { globalThis.release = true; } });
   pi.registerShortcut("ctrl+alt+d", { handler: async ctx => { await ctx.ui.select("Pick one", ["Yes", "No"]); } });
 }
@@ -73,7 +77,8 @@ TURNS = {
               ('worker', dict(query='trace callers'))], 'Slow work is over.'),
     'Explain': ([], 'A long answer. ' * 12),
     'Look': ([], 'Seen it.'),
-    'Headings': ([], '### Small title\n\n````md\n```\n### kept in code\n```\n````\n\n1. Run:\n   ```sh\n   ### kept in a list\n   ```\n\n#### Smaller title\n\n    ### kept when indented\n\n#hash'),
+    'Headings': ([], '### Small title\n\n````md\n```\n### kept in code\n```\n````\n\n1. Run:\n   ```sh\n   ### kept in a list\n   ```\n\n#### Smaller title\n\n    ### kept when indented\n\n#hash'
+                 '\n\n<pre>\n### kept in HTML\n</pre>\n\n   ```text\n    ```\n### kept after a false end\n   ```'),
 }
 
 
@@ -165,6 +170,19 @@ class Stage:
             assert time.monotonic() < end, f'Still there: {text}\n{self.screen()}'
             time.sleep(.07)
 
+    def focus(self, on):
+        """What the terminal reports when the keys come to this pane, or leave it."""
+        self.mx('send-keys', '-t', self.pane, '-H', '1b', '5b', '49' if on else '4f')
+        end = time.monotonic() + 5
+        while self.rows()[0].startswith('▎') != on:
+            assert time.monotonic() < end, self.screen()
+            time.sleep(.07)
+
+    def listeners(self):
+        self.keys('C-M-l')
+        self.wait('listeners ')
+        return re.search(r'listeners (\d+) end', self.screen())[1]
+
     def keys(self, *keys):
         for key in keys:
             self.mx('send-keys', '-t', self.pane, key)
@@ -206,6 +224,11 @@ def exercise(s):
     assert re.fullmatch(r' claude-sonnet-5-6 ▾   medium ▾ +0% ctx', first[1]) and len(first[1]) == 79, first[:3]
     assert first[2] == '─' * 80, first[2]
     s.wait('Ask about the code.', 'Ctrl-O tool output')
+    for on in (False, True, False, True):
+        s.focus(on)
+        # The box is green only while typing lands in it.
+        assert re.findall(r'38;2;([\d;]+)m', s.screen('-e').split('🭽')[0])[-1] == ('166;227;161' if on else '69;71;90'), s.screen('-e')
+    listeners = s.listeners()
     assert 'full startup help' not in s.screen() and 'interrupt' not in s.screen(), s.screen()
     s.keys('BTab')
     s.wait('high ▾')
@@ -297,6 +320,9 @@ def exercise(s):
     assert re.fullmatch(r'[▎ ]π pi:main  done', s.rows()[0]) and re.fullmatch(r' claude-\S*… ▾ +23% ctx', s.rows()[1]), s.rows()[:2]
     s.size(80, 16)  # one row for all of it
     assert re.fullmatch(r'[▎ ]π pi:main  done +claude-sonnet-5-6 · medium · 23%', s.rows()[0]) and '▾' not in s.screen(), s.screen()
+    s.size(80, 7)  # no row to spare, so the bottom bar has the model
+    s.wait('claude-sonnet-5-6 · medium · 23%')
+    assert 'π pi:main' not in s.screen() and s.screen().count('claude-sonnet-5-6') == 1, s.screen()
     s.size(80, 100)
     s.wait('claude-sonnet-5-6 ▾')
     print('PASS: narrow and short panes')
@@ -337,7 +363,22 @@ def exercise(s):
     # No fixed rows there, so the bottom bar names the model.
     s.wait('Seen it.', 'claude-sonnet-5-6 · medium · 85%')
     assert '▾' not in s.screen() and 'π pi:main' not in s.screen(), s.screen()
-    print('PASS: reload, resume, prompt marks, regular screen mode')
+    # Changing the mode while running swaps the whole screen. Starting regular, then there and back.
+    s.size(80, 60)
+    for mode in ('fullscreen', 'regular', 'fullscreen'):
+        s.send('/settings')
+        s.wait('to search')
+        s.mx('send-keys', '-t', s.pane, '-l', 'tui mode')
+        s.wait('TUI mode')
+        s.keys('Enter', 'Escape')
+        if mode == 'regular':
+            s.wait('To pi:main', 'claude-sonnet-5-6 · medium · 85%')
+            assert '▾' not in s.screen(), s.screen()
+        else:
+            s.wait('▎π pi:main', 'claude-sonnet-5-6 ▾')
+            for on in (False, True):
+                s.focus(on)
+    print('PASS: reload, resume, prompt marks, regular screen mode, changing modes')
 
     s.restart('--continue')
     s.wait('Seen it.')
@@ -347,11 +388,13 @@ def exercise(s):
     s.wait('Ask about the code.', '0% ctx')
     assert s.screen().count('▾') == 2 and 'YOU' not in s.screen(), s.screen()
     s.send('Headings please')
-    s.wait('π Small title', '   Smaller title', '### kept in code', '### kept in a list', '### kept when indented', '#hash')
+    s.wait('π Small title', '   Smaller title', '### kept in code', '### kept in a list', '### kept when indented', '#hash',
+           '### kept in HTML', '### kept after a false end')
     assert '# Small' not in s.screen(), s.screen()
     print('PASS: headings without their marks, code untouched')
     s.send('/new')
     s.wait('Ask about the code.')
+    assert s.listeners() == listeners, 'a closed session still listens'
     # If our drawing breaks, Pi's own must appear, never a crash or an empty call.
     s.send('tools please')
     s.wait('✓ dirty', '│ 1 ')

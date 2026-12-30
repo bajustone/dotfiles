@@ -82,13 +82,14 @@ class Terminal:
         raise AssertionError('terminal client did not exit')
 
     def close(self):
+        # First, or macOS keeps the killed program until someone reads what it last drew.
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
         if self.pid:
             os.kill(self.pid, signal.SIGKILL)
             os.waitpid(self.pid, 0)
             self.pid = None
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
 
 
 def environment(tmp, launcher, port):

@@ -112,7 +112,7 @@ def color(number):
 
 
 # Ghostty draws these itself, to the pixel. Edges: left, top, right and bottom, in CSS pixels.
-EDGES = {'▏': (1, 0, 0, 0), '▎': (2, 0, 0, 0), '▕': (0, 0, 1, 0), '▔': (0, 2, 0, 0), '▁': (0, 0, 0, 2),
+EDGES = {'▏': (1, 0, 0, 0), '▎': (2, 0, 0, 0), '▍': (3, 0, 0, 0), '▕': (0, 0, 1, 0), '▔': (0, 2, 0, 0), '▁': (0, 0, 0, 2),
          '🭽': (1, 2, 0, 0), '🭾': (0, 2, 1, 0), '🭼': (1, 0, 0, 2), '🭿': (0, 0, 1, 2)}
 LINES = {'│': '1px 100%', '─': '100% 1px'}
 
@@ -219,12 +219,15 @@ def main():
                      ('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'base')):
             run('git', *argv)
         run(launcher, '--setup-pi')
-        run(launcher, '--detach', project)
         inner = ['tmux', '-S', tmp / 'state/source-first/tmux.sock']
         outer = ['tmux', '-S', tmp / 'outer.sock', '-f', '/dev/null']
         # A second tmux is the terminal, so the picture includes the bar, borders and pop-ups.
-        run(*outer, 'new-session', '-d', '-x', cols, '-y', lines, 'env', 'TERM=xterm-256color', *inner, 'attach')
-        run(*outer, 'set', '-g', 'status', 'off')
+        run(*outer, 'new-session', '-d', '-x', cols, '-y', lines, 'env', '-u', 'TMUX', '-u', 'TMUX_PANE',
+            'TERM=xterm-256color', launcher, project, ';', 'set', '-g', 'status', 'off')
+        end = time.monotonic() + 15
+        while not (inner[2].exists() and subprocess.run([*map(str, inner), 'list-clients'], env=env, capture_output=True).stdout):
+            assert time.monotonic() < end, run(*outer, 'capture-pane', '-p')
+            time.sleep(.1)
         try:
             panes = dict(reversed(row.split()) for row in run(*inner, 'list-panes', '-a', '-F', '#{pane_id} #{@sf-role}').split('\n'))
             pi, nvim = panes['PI'], panes['SOURCE']

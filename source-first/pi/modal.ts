@@ -168,7 +168,7 @@ export class Popup {
       shown.forEach((row, i) => {
         const index = this.first + i;
         const chosen = index === at;
-        const line = (text: string, mark = "  ") => put(pad + (arrow ? mark : "") + text, chosen ? "selection" : "mantle", index, chosen ? "▎" : undefined);
+        const line = (text: string, mark = "  ") => put(pad + (arrow ? mark : "") + text, chosen ? "selection" : "mantle", index, chosen ? "▍" : undefined);
         const status = row.status ? fg(row.color ?? "muted", clean(row.status)) : "";
         line(sides(fg("text", clean(row.title)), status, wide - arrow), chosen ? fg("accent", "› ") : "  ");
         if (unit > 1) line(fg("muted", truncateToWidth(clean(row.detail ?? ""), wide - arrow, "…")));

@@ -162,7 +162,19 @@ def conversation(tools, name, task, pair):
             '--theme', THEME, '--use-theme', THEME.stem, *pi_args]
 
 
-def prepare(tmux, tools, root, task, env):
+def screen(tmux, origin):
+    """Columns and rows for a new workspace. Laid out for another size, the split would drift when tmux stretches it."""
+    if origin:
+        rows = output(*tmux, 'list-clients', '-F', '#{client_name}|#{client_width}|#{client_height}').splitlines()
+        columns, lines = next(map(int, row.split('|')[1:]) for row in rows if row.startswith(origin.split('|')[0] + '|'))
+    elif sys.stdout.isatty():
+        columns, lines = os.get_terminal_size()
+    else:
+        return '160', '46'
+    return str(max(columns, 80)), str(max(lines - 1, 24))  # without the bar
+
+
+def prepare(tmux, tools, root, task, env, size=('160', '46')):
     name = projects.identity(root)
     existing = server(tmux, env).get(name)
     if existing:
@@ -189,7 +201,7 @@ def prepare(tmux, tools, root, task, env):
         create = ['new-window', '-d', '-t', sid + ':']
         window = sid + ':=' + task
     else:
-        create = ['new-session', '-d', '-s', name, '-x', '160', '-y', '46']
+        create = ['new-session', '-d', '-s', name, '-x', size[0], '-y', size[1]]
         window = '=' + name + ':=' + task
     cwd = str(path).replace('#', '##')
     result = subprocess.check_output([
@@ -475,7 +487,9 @@ def main():
         with (STATE / 'launch.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             check_origin(tmux, args.origin)
-            target = prepare(tmux, tools, root, task, env)
+            # A new Ghostty window has the default size, whatever this terminal is.
+            size = [] if gui or args.detach else [screen(tmux, args.origin)]
+            target = prepare(tmux, tools, root, task, env, *size)
     tmux = [tools['tmux'], '-S', str(SOCKET)]
     if args.detach:
         print(projects.identity(root) + (':' + task if task else ''))

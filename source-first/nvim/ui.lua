@@ -215,9 +215,21 @@ function _G.SourceFirstState()
   end
   add('SfText', 'g', 'sf_changes')
   add('SfAsk', 'g', 'sf_unsaved')
-  local help = (vim.b.sf_hints or '') ~= ''
-  if not help then add(vim.g.sf_check_group, 'g', 'sf_check') end
-  add('SfNote', 'b', help and 'sf_hints' or 'sf_lsp')
+  local help = vim.b.sf_hints or ''
+  if help ~= '' then
+    -- Only whole items: a key cut in half helps nobody. 22 cells hold the mode and the gaps.
+    local room, shown = vim.o.columns - 22, {}
+    for _, name in ipairs({ 'sf_branch', 'sf_changes', 'sf_unsaved' }) do room = room - vim.fn.strdisplaywidth(vim.g[name] or '') end
+    for _, item in ipairs(vim.split(help, ' · ', { plain = true })) do
+      room = room - vim.fn.strdisplaywidth(item) - 3
+      if room < 0 then break end
+      table.insert(shown, item)
+    end
+    table.insert(parts, '%#SfNote#' .. table.concat(shown, ' · '):gsub('%%', '%%%%'))
+  else
+    add(vim.g.sf_check_group, 'g', 'sf_check')
+    add('SfNote', 'b', 'sf_lsp')
+  end
   -- A narrow window cuts the end, which is the quietest part.
   return table.concat(parts, '   ') .. '%<'
 end

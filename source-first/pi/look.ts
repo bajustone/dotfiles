@@ -353,7 +353,7 @@ function tools(pi: ExtensionAPI) {
   });
 }
 
-// Pi has no hook for the frame of messages or the gap between calls, so its three components are wrapped once per
+// Pi has no hook for the frame of messages or the gap between calls, so its components are wrapped once per
 // process. A reload replaces what the wrapper calls. Whatever does not have the expected shape keeps Pi's look.
 type Wrapped = (self: any, original: (...args: any[]) => any, args: any[]) => any;
 const host = ((globalThis as any)[Symbol.for("source-first.look")] ??= { wrapped: {} }) as {
@@ -527,6 +527,10 @@ function messages() {
     }
   });
 
+  // Pi prints ### in front of smaller headings. Colour and weight say it already.
+  wrap(Markdown, "markdown.renderToken", (_self, original, [token, ...rest]) =>
+    original(token.type === "heading" && token.depth > 2 ? { ...token, depth: 2 } : token, ...rest));
+
   const cut = new WeakMap<object, { source: string[]; lines: string[] }>();
   wrap(ToolExecutionComponent, "tool.render", (self, original, args) => {
     const source: string[] = original(...args);
@@ -553,12 +557,12 @@ class Head {
   pad = 1;
   /** Whether the keys go to this pane. */
   focused = true;
-  /** Pi's regular screen has no fixed rows. */
+  /** Whether a row is on screen: not in a very short pane, nor in Pi's regular screen mode. */
   shown = false;
   private tui?: TUI;
   private root?: VStack;
   private roomy = true;
-  private told = false;
+  private heard?: Set<unknown>;
 
   constructor(private ctx: ExtensionContext, private mood: () => string) {}
 
@@ -572,57 +576,56 @@ class Head {
 
   // An overlay would hide the first lines, stop text selection from scrolling and block switching the screen mode.
   mount(tui: TUI) {
-    if (this.tui !== tui) {
-      this.unlisten();
-      this.tui = tui;
-      this.listen(tui);
-    }
+    this.tui = tui;
+    this.listen();
     const root = isViewportTUI(tui) ? (tui as unknown as { layoutRoot?: unknown }).layoutRoot : undefined;
-    this.shown = !!root && root === this.root;
-    if (this.shown) return;
+    if (!root) this.shown = false;
+    if (!root || root === this.root) return;
     const parts = root instanceof VStack && (root as unknown as { entries?: { component: Component }[] }).entries;
     if (!parts || parts.length !== 2 || !(parts[0].component instanceof ScrollView)) return;
     const rest = [...parts];
     this.root = root as VStack;
     this.root.clear();
-    this.root.addChild(this.title, { basis: 1, grow: 0, shrink: 0, visible: ({ height }) => height >= 8 });
+    this.root.addChild(this.title, { basis: 1, grow: 0, shrink: 0, visible: ({ height }) => this.shown = height >= 8 });
     this.root.addChild(this.engine, { basis: 2, grow: 0, shrink: 0, visible: ({ height }) => this.roomy = height >= 20 });
     for (const { component, ...options } of rest) this.root.addChild(component, options);
-    this.shown = true;
     tui.requestRender();
   }
 
   close() {
-    this.unlisten();
+    this.heard?.delete(this.hear);
+    this.heard = undefined;
     this.root?.removeChild(this.title);
     this.root?.removeChild(this.engine);
     this.root = this.tui = undefined;
     this.shown = false;
   }
 
-  /** Pi's screen swallows the terminal's focus reports, so read them on their way in. */
-  private listen(tui: TUI) {
-    const screen = tui as unknown as { handleViewportInput?: (data: string) => unknown };
-    const handle = screen.handleViewportInput;
-    if (typeof handle !== "function") return;
-    screen.handleViewportInput = data => {
-      if (data === "\x1b[I" || data === "\x1b[O") {
-        this.told = true;
-        this.focused = data === "\x1b[I";
-        tui.requestRender();
-      }
-      return handle.call(tui, data);
-    };
-    // Nothing is reported until the focus changes, and a pane can start without it.
+  private readonly hear = (data: string) => {
+    if (data !== "\x1b[I" && data !== "\x1b[O") return;
+    this.focused = data === "\x1b[I";
+    this.tui?.requestRender();
+  };
+
+  /** Pi's screen swallows the terminal's focus reports, so hear them before it does. Each screen mode has a
+      listener list of its own behind the same tui, so this looks again on every frame. */
+  private listen() {
+    const { inputListeners: all } = this.tui as unknown as { inputListeners?: unknown };
+    if (!(all instanceof Set) || all === this.heard) return;
+    this.heard?.delete(this.hear);
+    this.heard = all;
+    const rest = [...all];
+    all.clear();
+    for (const listener of [this.hear, ...rest]) all.add(listener);
+    // Nothing is reported until the focus changes, and never in the regular mode. You are typing here when you
+    // change the mode, but a pane can start while the keys go to another.
+    this.focused = true;
     const { TMUX, TMUX_PANE: pane } = process.env;
-    if (this.told || !TMUX || !pane) return;
+    if (!isViewportTUI(this.tui!) || !TMUX || !pane) return;
     try {
       this.focused = execFileSync("tmux", ["display-message", "-p", "-t", pane, "#{pane_active}"],
         { encoding: "utf8", timeout: 750, stdio: ["ignore", "pipe", "ignore"] }).trim() !== "0";
     } catch { /* no answer: assume it has them */ }
-  }
-  private unlisten() {
-    if (this.tui) delete (this.tui as unknown as { handleViewportInput?: unknown }).handleViewportInput;
   }
 
   private usage(prefix = "") {
@@ -699,24 +702,10 @@ class Opening implements Component {
   }
 }
 
-/** Pi prints ### in front of smaller headings. Colour and weight say it already. Code keeps every character. */
-function headings(markdown: string) {
-  if (!/^ {0,3}#{3}/m.test(markdown)) return markdown;
-  let fence: { mark: string; indent: number } | undefined;
-  return markdown.split("\n").map(line => {
-    const [, indent, mark, rest] = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-    if (!mark) return fence ? line : line.replace(/^( {0,3})#{3,6}(?=\s|$)/, "$1##");
-    if (!fence) fence = { mark, indent: indent.length };
-    else if (mark.startsWith(fence.mark) && indent.length <= fence.indent + 3 && !rest.trim()) fence = undefined;
-    return line;
-  }).join("\n");
-}
-
 /** Returns the pane's head, once a session has one. mood names what the lead is doing. */
 export function look(pi: ExtensionAPI, mood: () => string) {
   tools(pi);
   messages();
-  pi.registerMarkdownTransformer(headings, { messageTypes: ["assistant", "assistant-thinking", "custom", "summary"] });
   let head: Head | undefined;
   let empty = true;
   const spoken = (ctx: ExtensionContext) => ctx.sessionManager.getBranch()

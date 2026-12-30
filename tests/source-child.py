@@ -225,7 +225,7 @@ def exercise(tmp, port):
         for _ in range(2):
             keys('k')
         keys('j')
-        wait('▎  › lane · Map login flow')
+        wait('▍  › lane · Map login flow')
         keys('Enter')
         wait('Esc back')
         wait('loopback/fixture-back · low')

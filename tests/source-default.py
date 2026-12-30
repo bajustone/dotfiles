@@ -57,9 +57,10 @@ class Window:
         self.wait('42-zsh')
 
     def close(self):
+        # First, or macOS keeps the killed program until someone reads what it last drew.
+        os.close(self.fd)
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
-        os.close(self.fd)
 
 
 def exercise(tmp):
@@ -175,6 +176,9 @@ def exercise(tmp):
         third.press('web-app\r')
         third.wait('CHOSEN-NVIM')
         assert mx('list-panes', '-a', '-F', '#{session_name}').count('web-app-') == 2
+        # Laid out for this window, so Pi has its 36% although tmux never had to stretch anything.
+        sizes = [row for row in mx('list-panes', '-a', '-F', '#{session_name} #{@sf-role} #{pane_width}x#{pane_height}').splitlines() if 'web-app-' in row]
+        assert [row.split()[1:] for row in sizes] == [['SOURCE', '89x39'], ['PI', '50x39']], sizes
         third.close()
         windows.remove(third)
         print('PASS: a project opens by name, with your own tool versions')
