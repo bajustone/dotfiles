@@ -3,14 +3,13 @@ import { execFile, execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { basename, relative, resolve, sep } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey } from "@earendil-works/pi-tui";
+import { clean, type View } from "./modal.ts";
 
 export type Place = { path: string; line?: number; text: string };
 const LIMIT = 40;
 // `path with spaces.ts`:12, src/a.ts:12, src/a.ts#L12, app/(group)/[id]/page.tsx
 const TOKEN = /`([^`\n]{1,300})`(?::(\d+))?|([\w@.+~$()[\]\/-]{2,300})(?::(\d+)|#L(\d+))?/g;
-
-const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ").trim();
 
 function finder(cwd: string) {
   const root = realpathSync(cwd);
@@ -161,18 +160,15 @@ export class Places {
     });
   }
 
-  render(width: number, height: number) {
+  view(): View {
     const fg = this.ctx.ui.theme.fg.bind(this.ctx.ui.theme);
-    const capacity = Math.max(2, Math.min(12, height - 9));
-    const first = Math.max(0, this.selected - capacity + 1);
-    const lines = [fg("accent", "Code mentioned" + (this.rows.length ? " · " + this.rows.length : ""))];
-    if (!this.rows.length) lines.push(fg("muted", "No files from this checkout in the latest replies."));
-    this.rows.slice(first, first + capacity).forEach((place, i) => {
-      const name = clean(place.path) + (place.line ? ":" + place.line : "");
-      const chosen = first + i === this.selected;
-      lines.push((chosen ? fg("accent", "› ") : "  ") + fg(chosen ? "accent" : "border", name) + fg("muted", "  " + place.text));
-    });
-    lines.push(fg("muted", "Enter open in Neovim · j/k · Esc close"));
-    return lines.map(line => truncateToWidth(line, width));
+    return {
+      title: "Code mentioned", about: this.rows.length + (this.rows.length === 1 ? " place" : " places"),
+      rows: this.rows.map(place => ({ title: place.path + (place.line ? ":" + place.line : ""), detail: place.text })),
+      empty: "No files from this checkout in the latest replies.",
+      selected: this.selected,
+      pick: index => { this.selected = index; this.input("\r"); },
+      hint: fg("muted", "Your draft stays here"), keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ open in Neovim")],
+    };
   }
 }

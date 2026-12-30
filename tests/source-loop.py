@@ -88,6 +88,12 @@ def exercise(tmp, port):
     def active():
         return mx('list-panes', '-t', source, '-f', '#{pane_active}', '-F', '#{pane_id}')
 
+    def current():
+        return mx('display-message', '-pt', pi, '#{@sf-model} #{@sf-effort}')
+
+    def engine(expected):
+        until(lambda: current() == expected, f'Pi is not on {expected}')
+
     def cursor():
         """File and line, asked of the editor itself."""
         server = mx('display-message', '-pt', source, '#{@sf-server}')
@@ -109,16 +115,16 @@ def exercise(tmp, port):
         keys(pi, 'Escape')
         mx('send-keys', '-t', pi, '-l', 'where is the risk?')
         keys(pi, 'S-Enter')
-        wait(pi, 'Review · Send')
+        wait(pi, 'Send → pi:main')
         keys(pi, 'C-y')
         wait(pi, 'Too far')
         mx('send-keys', '-t', pi, '-l', 'half a thought')
         wait(pi, 'half a thought')
 
         keys(pi, 'F9')
-        wait(pi, '› src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
-             'src/api/charges.ts:9999', 'Code mentioned · 4')
-        wait(pi, '34  it creates a charge.')
+        wait(pi, '▎ src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
+             'src/api/charges.ts:9999', 'Code mentioned  /  4 places')
+        wait(pi, 'it creates a charge.')
         keys(pi, 'Enter')
         until(lambda: active() == source, 'focus did not follow')
         assert cursor() == 'src/api/charges.ts:34', cursor()
@@ -158,12 +164,12 @@ def exercise(tmp, port):
         rows = [row.split(':')[0].strip() for row in screen(source).splitlines() if 'thinker' in row]
         keys(source, rows[0], 'Enter')
         wait(source, 'thinker · low')
-        wait(pi, 'thinker • low')
+        engine('thinker low')
         keys(source, 'Space', 'p', 'e')
         wait(source, 'Effort for thinker', 'low  · current')
         high = [row.split(':')[0].strip() for row in screen(source).splitlines() if row.strip().endswith(': high')]
         keys(source, high[0], 'Enter')
-        wait(pi, 'thinker • high')
+        engine('thinker high')
         assert active() == source and 'half a thought' in screen(pi)
         keys(source, 'Space', 'p', 'm')
         wait(source, 'Model for this conversation')
@@ -172,7 +178,7 @@ def exercise(tmp, port):
         keys(source, 'Space', 'p', 'e')
         wait(source, 'Effort for thinker', 'high  · current')
         keys(pi, 'C-p')
-        until(lambda: 'thinker • high' not in screen(pi), 'Ctrl-P did not change the model')
+        until(lambda: 'thinker' not in current(), 'Ctrl-P did not change the model')
         keys(source, '1', 'Enter')
         wait(source, 'Model changed meanwhile')
         # A model without levels says so. An open review in Pi is not changed underneath.
@@ -184,11 +190,11 @@ def exercise(tmp, port):
         keys(source, 'Space', 'p', 'e')
         wait(source, 'plain has no effort levels')
         keys(pi, 'S-Enter')
-        wait(pi, 'Review · Send')
+        wait(pi, 'Send → pi:main')
         keys(source, 'Space', 'p', 'm')
         wait(source, '1: plain')
         keys(source, '2', 'Enter')
-        wait(source, 'Close the Pi menu or review first')
+        wait(source, 'Close the Pi pop-up or preview first')
         keys(pi, 'Escape')
         # Pi stamps its own changelog version at startup; nothing else may differ.
         saved = json.loads((agent / 'settings.json').read_text())
@@ -209,15 +215,15 @@ def exercise(tmp, port):
         wait(source, 'HEAD → disk', '+       retry()', 'Space pa to Pi')
         assert '^I' not in screen(source)
         keys(source, ']', 'h', 'j', 'Space', 'p', 'a')
-        wait(pi, '1 staged · main.go:2–8 (HEAD → disk)', 'half a thought')
+        wait(pi, 'CODE  main.go:2–8 (HEAD → disk)', '1 staged · F6', 'half a thought')
         keys(source, ']', 'h')
         mx('send-keys', '-t', source, '-l', '/done')
         keys(source, 'Enter', 'V', 'k', 'Space', 'p', 'a')
-        wait(pi, '2 staged · main.go:31 (HEAD → disk)')
+        wait(pi, 'CODE  main.go:31 (HEAD → disk)', '2 staged · F6')
         keys(source, 'Escape', 'g', 'g', 'Space', 'p', 'a')
-        wait(pi, '3 staged · main.go:2–34 (HEAD → disk)')
+        wait(pi, 'CODE  main.go:2–34 (HEAD → disk)', '3 staged · F6')
         keys(source, 'Space', 'p', 'b')
-        wait(pi, '4 staged · main.go')
+        wait(pi, 'PATH  main.go', '4 staged · F6', '… 2 more')
         assert active() == source and 'HEAD → disk' in screen(source)
         keys(source, 'q')
         # The list has a path to share, but no patch yet. A staged view says what it compares.
@@ -228,7 +234,7 @@ def exercise(tmp, port):
         keys(source, 'q')
         count = len(requests)
         keys(pi, 'S-Enter')
-        wait(pi, 'Review · Send')
+        wait(pi, 'Send → pi:main')
         keys(pi, 'C-y')
         until(lambda: len(requests) > count, 'nothing sent')
         sent = requests[-1]['messages'][-1]['content']

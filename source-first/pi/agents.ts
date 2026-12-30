@@ -1,10 +1,15 @@
 /** Local observation only. Never submit a prompt or call mutating subagent methods. */
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Color, route, type View } from "./modal.ts";
 
 type State = "idle" | "working" | "waiting" | "done" | "error" | "stopped";
-type Row = { key: string; title: string; detail: string[] };
+// The title and detail lines also go to Neovim; the rest is for the pop-up.
+type Row = {
+  key: string; title: string; detail: string[];
+  name: string; state: string; model?: string; goal?: string; now?: string;
+};
 type Data = Record<string, unknown>;
 const object = (v: unknown): v is Data => !!v && typeof v === "object" && !Array.isArray(v);
 const count = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 0;
@@ -27,6 +32,7 @@ function project(data: Data) {
     rows.push({
       key: "active:" + e.key,
       title: name + " · active",
+      name, state: "active", model, goal: clean(e.goal), now: clean(e.activity),
       detail: [
         model || "Model not reported",
         clean(e.goal) && "Goal: " + clean(e.goal),
@@ -47,9 +53,11 @@ function project(data: Data) {
     for (const r of recent.runs.slice(0, 12)) {
       if (!object(r) || typeof r.id !== "string" ||
           !["complete", "failed", "partial", "paused", "stopped", "rejected"].includes(String(r.state))) continue;
+      const name = clean(r.agent) || clean(r.label) || "Background run";
       rows.push({
         key: "recent:" + r.id,
-        title: (clean(r.agent) || clean(r.label) || "Background run") + " · " + clean(r.state),
+        title: name + " · " + clean(r.state),
+        name, state: clean(r.state), now: clean(r.progressText),
         detail: ["Recent run · " + clean(r.id), clean(r.progressText), "Outcome is not a check or approval."].filter(Boolean),
       });
     }
@@ -57,7 +65,9 @@ function project(data: Data) {
   // Give identical labels distinguishable numbers without exposing internal keys.
   const names = rows.map(row => row.title);
   for (const [i, row] of rows.entries()) {
-    if (names.indexOf(row.title) !== names.lastIndexOf(row.title)) row.title += " · #" + (i + 1);
+    if (names.indexOf(names[i]) === names.lastIndexOf(names[i])) continue;
+    row.title += " · #" + (i + 1);
+    row.name += " · #" + (i + 1);
   }
   return { rows, total: fleet.totalActive, omitted, partial };
 }
@@ -69,7 +79,7 @@ export class Agents {
   open = false;
   private selected = 0;
   private detail?: Row;
-  private scroll = 0;
+  private scroll = { offset: 0 };
   private summary?: ReturnType<typeof project>;
   private note = "Checking pi-subagents…";
   private stopped = false;
@@ -121,7 +131,7 @@ export class Agents {
       effort: model?.reasoning ? this.pi.getThinkingLevel() : "",
       usage: typeof used === "number" && used >= 0 ? Math.round(used) + "%" : "",
     });
-    if (this.open) this.redraw();
+    this.redraw(); // The prompt shows the count even while the list is closed.
   }
 
   // The extension bus is in-process. Only request the current lead's public,
@@ -186,9 +196,12 @@ export class Agents {
     this.selected = Math.max(0, index);
     // A detail is pinned to its original opaque identity, not a moving index.
     if (this.detail) this.detail = this.summary?.rows.find(row => row.key === this.detail?.key)
-      ?? { key: this.detail.key, title: "No longer listed", detail: ["Esc returns to the list."] };
+      ?? { key: this.detail.key, title: "", name: "Agent", state: "no longer listed", detail: ["Esc returns to the list."] };
     this.update();
   }
+
+  /** Active entries, or undefined while nobody has reported any. */
+  get total() { return this.summary?.total; }
 
   private header() {
     const lead = this.ctx.sessionManager.getSessionName() || this.ctx.cwd;
@@ -224,34 +237,47 @@ export class Agents {
     else if (matchesKey(data, "enter") && !this.detail) this.detail = this.summary?.rows[this.selected];
     else {
       const delta = data === "j" || matchesKey(data, "down") ? 1 : data === "k" || matchesKey(data, "up") ? -1 : 0;
-      if (this.detail) this.scroll = Math.max(0, this.scroll + delta);
+      if (this.detail) this.scroll.offset += delta;
       else this.selected = Math.max(0, Math.min((this.summary?.rows.length ?? 0) - 1, this.selected + delta));
     }
     if (!this.open) this.detail = undefined;
-    if (!this.detail) this.scroll = 0;
+    if (!this.detail) this.scroll.offset = 0;
     this.redraw();
     return true;
   }
 
-  render(width: number, height: number) {
-    const fg = this.ctx.ui.theme.fg.bind(this.ctx.ui.theme);
-    const [title, lead, model, summary] = this.header();
-    const lines = [fg("accent", title), lead, fg("muted", model), summary];
-    const capacity = Math.max(2, Math.min(12, height - 9));
+  view(): View {
+    const { theme } = this.ctx.ui;
+    const fg = theme.fg.bind(theme);
+    const { lead } = route(this.ctx);
     if (this.detail) {
-      const body = [this.detail.title, ...this.detail.detail].flatMap(line => wrapTextWithAnsi(line, Math.max(1, width)));
-      this.scroll = Math.min(this.scroll, Math.max(0, body.length - capacity));
-      lines.push(...body.slice(this.scroll, this.scroll + capacity));
-    } else {
-      const rows = this.summary?.rows ?? [];
-      const first = Math.max(0, this.selected - capacity + 1);
-      rows.slice(first, first + capacity).forEach((row, i) => {
-        lines.push(first + i === this.selected ? fg("accent", "› " + row.title) : "  " + row.title);
-      });
+      const { name, state, model, now, detail } = this.detail;
+      const said = now ? [now, "", ...detail.filter(line => line !== now && line !== "Now: " + now && line !== model)] : detail;
+      return {
+        title: name, about: state,
+        head: [fg("muted", "Reports to ") + fg("text", lead), ...(model ? [fg("muted", "Model ") + fg("text", model)] : [])],
+        text: width => said.flatMap((line, i) => wrapTextWithAnsi(fg(now && i ? "muted" : "text", line), width)),
+        scroll: this.scroll,
+        foot: "Inspecting a child does not redirect your prompt.",
+        hint: fg("muted", "Read only"), keys: [fg("muted", "F7 close")], leave: "Esc back",
+      };
     }
-    lines.push(fg("muted", "F7 close · then F8 to stop lead"));
-    lines.push(fg("muted", this.detail ? "Esc back · j/k scroll · read only" : "Esc close · j/k · Enter details · r refresh"));
-    return lines.map(line => truncateToWidth(line, width));
+    const { summary } = this;
+    const limits = summary && [summary.omitted ? summary.omitted + " omitted" : "", summary.partial ? "recent results limited" : ""];
+    return {
+      title: "Agents", about: summary ? summary.total + " active" : "status unknown",
+      head: [fg("muted", ["Reporting to " + lead + ", now " + this.status, ...(limits ?? [])].filter(Boolean).join(" · "))],
+      rows: summary?.rows.map(row => ({
+        title: row.name, detail: row.goal || row.now || "Nothing reported yet", status: row.state,
+        color: ({ active: "toolTitle", complete: "success", failed: "error", rejected: "error" } as Record<string, Color>)[row.state] ?? "warning",
+      })) ?? [],
+      empty: this.note || "No agents here yet. Ask " + lead + " to delegate.",
+      selected: this.selected,
+      pick: index => { this.selected = index; this.input("\r"); },
+      // F8 is not read here, so that it can never look like stopping a child.
+      hint: fg("muted", "r refresh" + (this.state === "working" ? " · Esc, then F8 stops " + lead : "")),
+      keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ details")],
+    };
   }
 }
 
