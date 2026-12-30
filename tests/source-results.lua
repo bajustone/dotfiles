@@ -43,7 +43,14 @@ assert(not at('/etc/hosts.txt:1') and not at('node:internal/test.js:3') and not 
 -- Real runners, through the real command and drawer.
 local api = vim.api
 local function press(keys) fn.feedkeys(api.nvim_replace_termcodes(keys, true, false, true), 'xt') end
-local function text() return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n') end
+-- Each line with the state shown at its right edge.
+local function text()
+  local lines = api.nvim_buf_get_lines(0, 0, -1, false)
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+    if mark[4].virt_text_pos == 'right_align' then lines[mark[2] + 1] = lines[mark[2] + 1] .. mark[4].virt_text[1][1] end
+  end
+  return table.concat(lines, '\n')
+end
 local function run(command, expected)
   if vim.bo.filetype == 'sfReview' then press('q') end
   vim.cmd('SourceCheck ' .. command)
@@ -56,9 +63,9 @@ fn.writefile({ 'const { test, describe, it } = require("node:test"), a = require
   'describe("POST", () => {', '  it("sends once", () => {', '    a.equal(1, 2);', '  });', '});' }, 'test/send.test.js')
 fn.writefile({ '# sends once: the rule' }, 'NOTES.md')
 vim.cmd.edit('src/a.ts')
-run('node --test', { 'exit 1   ·   1 failed, 1 passed', ' failed    sends once', ' passed    GET stops after 3', 'Runner: 1 pass · 1 fail' })
-assert(fn.getline('.'):find('failed    sends once', 1, true), 'cursor is not on the first failure: ' .. fn.getline('.'))
-assert(vim.g.sf_check:find('last 1 failed', 1, true), vim.g.sf_check)
+run('node --test', { 'exit 1   ·   1 failed, 1 passed', ' sends once  failed', ' GET stops after 3  passed', 'Runner: 1 pass · 1 fail' })
+assert(fn.getline('.') == ' sends once', 'cursor is not on the first failure: ' .. fn.getline('.'))
+assert(vim.g.sf_check == 'last check 1 failed' and vim.g.sf_check_group == 'SfGone', vim.g.sf_check)
 press('<CR>')
 assert(vim.wait(5000, function() return fn.expand('%:.') == 'test/send.test.js' end, 30), fn.expand('%'))
 assert(fn.line('.') == 5 and #vim.tbl_filter(function(w) return api.nvim_win_get_config(w).relative == '' end, api.nvim_tabpage_list_wins(0)) == 1, fn.line('.'))
@@ -77,11 +84,11 @@ source[6] = '    a.equal(1, 1);'
 fn.writefile(source, 'test/send.test.js')
 press('R')
 assert(vim.wait(20000, function() return text():find('exit 0   ·   2 passed', 1, true) and text():find('At completion', 1, true) end, 50), text())
-assert(not text():find(' failed    ', 1, true))
+assert(not text():find('  failed \n', 1, true) and vim.g.sf_check_group == 'SfNew')
 run('python3 -c print("no\\ tests\\ here")', { 'exit 0', 'No individual tests recognised', 'no tests here' })
-assert(vim.g.sf_check:find('last exit 0', 1, true))
+assert(vim.g.sf_check == 'last check exit 0')
 -- A crash after passing tests is not a pass.
-run('python3 -c print("PASS:\\ one");raise\\ SystemExit(3)', { 'exit 3', ' passed    one' })
-assert(vim.g.sf_check:find('last exit 3', 1, true), vim.g.sf_check)
+run('python3 -c print("PASS:\\ one");raise\\ SystemExit(3)', { 'exit 3', ' one  passed' })
+assert(vim.g.sf_check == 'last check exit 3' and vim.g.sf_check_group == 'SfGone', vim.g.sf_check)
 press('q')
 print('ok: results from 10 runner formats, unknown lines ignored, tests and locations open, R runs again')

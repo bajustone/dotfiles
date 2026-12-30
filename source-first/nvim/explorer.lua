@@ -71,6 +71,10 @@ function M.setup()
     group = api.nvim_create_augroup('SourceFirstExplorer', { clear = true }),
     callback = function() if tree.tree.is_visible() then tree.tree.resize({ absolute = width() }) end end,
   })
+  -- :e typed in the tree moves the file to a source window, along with the tree's colours.
+  api.nvim_create_autocmd('BufWinEnter', { group = 'SourceFirstExplorer', callback = function(event)
+    if vim.bo[event.buf].buftype == '' and vim.wo.winhl:find('NvimTree', 1, true) then vim.wo.winhl = '' end
+  end })
   vim.keymap.set('n', '<leader>e', function() tree.tree.toggle() end, { desc = 'Toggle files' })
   vim.keymap.set('n', '<leader>E', function() tree.tree.find_file({ open = true, focus = true }) end,
     { desc = 'Find this file in the tree' })

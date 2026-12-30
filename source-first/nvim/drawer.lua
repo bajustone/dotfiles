@@ -2,6 +2,7 @@
 -- split, not a float, so the source stays readable above it.
 local api, fn = vim.api, vim.fn
 local ns = api.nvim_create_namespace('SourceFirstDrawer')
+local under = api.nvim_create_namespace('SourceFirstDrawerNote')
 local M = { views = {}, counts = {} }
 local tabs = { 'references', 'changes', 'agents', 'checks' }
 local current
@@ -58,7 +59,7 @@ end
 local function height(d)
   local most = math.max(4, vim.o.lines - 10)
   if d.tall then return math.min(most, math.max(8, math.floor(vim.o.lines * 0.6))) end
-  local rows = api.nvim_buf_line_count(d.buf) + (d.note and 2 or 0)
+  local rows = api.nvim_buf_line_count(d.buf) + (d.most > 0 and d.most + 1 or 0)
   return math.min(most, math.max(5, math.min(rows, 11))) + 1 -- the tab strip
 end
 
@@ -74,7 +75,7 @@ function _G.SourceFirstDrawer()
   if not d then return '' end
   local parts = {}
   for i, id in ipairs(tabs) do
-    local count = tostring(M.counts[id] or ''):gsub('%%', '%%%%')
+    local count = id == d.tab and tostring(M.counts[id] or ''):gsub('%%', '%%%%') or ''
     local label = id:sub(1, 1):upper() .. id:sub(2) .. (count ~= '' and ' ' .. count or '')
     table.insert(parts, ('%%#%s#%%%d@v:lua.SourceFirstTab@ %s %%X'):format(id == d.tab and 'SfTabOn' or 'SfTab', i, label))
   end
@@ -82,10 +83,46 @@ function _G.SourceFirstDrawer()
 end
 function _G.SourceFirstTab(i) M.show(tabs[i]) end
 
--- opts: tall, note, hints, nested, line and spans of { row, from, to, group }.
+-- The bar and arrow on the current row. A row without an entry is only text.
+function _G.SourceFirstMark()
+  local d = current
+  if not d or vim.v.relnum ~= 0 or vim.v.virtnum ~= 0 then return '%#SfDrawer#  ' end
+  return '%#SfRowOn#▎' .. (d.states[vim.v.lnum] and '›' or ' ')
+end
+
+-- What the current row needs you to know, under the list.
+local function annotate(d)
+  local note = d.notes[api.nvim_win_get_cursor(d.win)[1]] or d.note
+  if note and note == d.noted then return end
+  d.noted = note
+  api.nvim_buf_clear_namespace(d.buf, under, 0, -1)
+  if not note then return end
+  local lines = { {} }
+  for _, line in ipairs(note) do table.insert(lines, { { ' ' .. line[1], line[2] or 'SfNote' } }) end
+  api.nvim_buf_set_extmark(d.buf, under, api.nvim_buf_line_count(d.buf) - 1, 0, { virt_lines = lines })
+end
+
+-- Names in one column and descriptions in the next. rows: { name, text, state, group }.
+function M.columns(rows)
+  local lines, spans, states, wide = {}, {}, {}, 0
+  for _, row in ipairs(rows) do wide = math.max(wide, fn.strdisplaywidth(row[1])) end
+  wide = math.min(wide, math.floor(vim.o.columns * 0.5))
+  for i, row in ipairs(rows) do
+    lines[i] = ' ' .. row[1]
+    table.insert(spans, { i, 1, #lines[i], 'SfPath' })
+    if row[2] ~= '' then lines[i] = lines[i] .. (' '):rep(math.max(0, wide - fn.strdisplaywidth(row[1])) + 4) .. row[2] end
+    states[i] = { row[3], row[4] }
+  end
+  return lines, spans, states
+end
+
+-- opts: tall, note, notes by row, hints, nested, line, spans of { row, from, to, group }
+-- and states by row, { text, group }, which stay at the right edge.
 function M.paint(d, lines, highlights, opts)
   if not M.alive(d) then return end
   d.tall, d.note, d.nested = opts.tall, opts.note, opts.nested
+  d.notes, d.states, d.noted, d.most = opts.notes or {}, opts.states or {}, nil, #(opts.note or {})
+  for _, note in pairs(d.notes) do d.most = math.max(d.most, #note) end
   vim.bo[d.buf].modifiable = true
   api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
   vim.bo[d.buf].modifiable = false
@@ -97,12 +134,17 @@ function M.paint(d, lines, highlights, opts)
   for _, s in ipairs(opts.spans or {}) do
     api.nvim_buf_set_extmark(d.buf, ns, s[1] - 1, s[2], { end_col = s[3], hl_group = s[4], priority = 90 })
   end
-  if opts.note then
-    api.nvim_buf_set_extmark(d.buf, ns, #lines - 1, 0, { virt_lines = { {}, { { ' ' .. opts.note, 'SfNote' } } } })
+  for n, state in pairs(d.states) do
+    if state[1] and state[1] ~= '' then
+      api.nvim_buf_set_extmark(d.buf, ns, n - 1, 0, {
+        virt_text = { { '  ' .. state[1] .. ' ', state[2] } }, virt_text_pos = 'right_align', hl_mode = 'combine', priority = 90,
+      })
+    end
   end
   vim.wo[d.win].wrap = opts.wrap or false
   fit(d)
   api.nvim_win_set_cursor(d.win, { math.max(1, math.min(opts.line or 1, #lines)), 0 })
+  annotate(d)
   vim.cmd.redrawstatus()
 end
 
@@ -114,7 +156,7 @@ end
 -- for the previous tab finds nothing to paint.
 function M.open(tab, view)
   local old = M.alive(current) and current
-  local d = { tab = tab, view = view, buf = api.nvim_create_buf(false, true), revision = 0 }
+  local d = { tab = tab, view = view, buf = api.nvim_create_buf(false, true), revision = 0, notes = {}, states = {}, most = 0 }
   vim.bo[d.buf].bufhidden = 'wipe'
   vim.bo[d.buf].modeline = false
   vim.bo[d.buf].undolevels = -1
@@ -142,11 +184,12 @@ function M.open(tab, view)
   end
   vim.bo[d.buf].filetype = 'sfReview'
   for option, value in pairs({
-    number = false, relativenumber = false, statuscolumn = '', signcolumn = 'no', foldcolumn = '0', list = false,
+    number = false, relativenumber = false, statuscolumn = '%{%v:lua.SourceFirstMark()%}', signcolumn = 'no', foldcolumn = '0', list = false,
     spell = false, cursorline = true, scrolloff = 0, winfixheight = true, winfixbuf = true, foldenable = false,
     winbar = '%{%v:lua.SourceFirstDrawer()%}',
     winhl = 'Normal:SfDrawer,NormalNC:SfDrawer,EndOfBuffer:SfDrawer,CursorLine:SfDrawerLine,WinBar:SfTab,WinBarNC:SfTab',
   }) do vim.wo[d.win][option] = value end
+  api.nvim_create_autocmd('CursorMoved', { buffer = d.buf, callback = function() if M.alive(d) then annotate(d) end end })
   local function cycle(step)
     for i, id in ipairs(tabs) do
       if id == tab then return M.show(tabs[(i - 1 + step) % #tabs + 1]) end

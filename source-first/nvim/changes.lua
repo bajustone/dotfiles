@@ -93,9 +93,11 @@ local function parse(raw)
 end
 
 local function publish()
-  local drafts, count, conflicts = {}, 0, 0
+  local drafts, count, conflicts, edited = {}, 0, 0, {}
+  for _, row in ipairs(M.rows) do edited[row.path] = true end
   for _, info in ipairs(vim.fn.getbufinfo({ buflisted = 1, bufloaded = 1 })) do
     local path = M.relative(info.bufnr)
+    vim.b[info.bufnr].sf_changed = path and edited[path] or nil
     if path and info.changed == 1 then
       drafts[path] = info.bufnr
       count = count + 1
@@ -105,13 +107,10 @@ local function publish()
     end
   end
   M.drafts = drafts
-  local parts = {}
-  if M.ready then table.insert(parts, #M.rows == 0 and 'clean' or #M.rows .. ' changed') end
-  if M.error then table.insert(parts, 'Git ?') end
-  if count > 0 then table.insert(parts, count .. ' unsaved') end
-  if conflicts > 0 then table.insert(parts, 'DISK CHANGED') end
-  vim.g.sf_changes = table.concat(parts, ' · ')
+  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. ' changed'
+  vim.g.sf_unsaved = (count > 0 and count .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
   vim.cmd.redrawstatus()
+  SourceFirstHints()
   if M.on_update then M.on_update() end
 end
 

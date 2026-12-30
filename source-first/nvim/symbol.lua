@@ -123,6 +123,6 @@ api.nvim_create_autocmd({ 'BufWinEnter', 'WinEnter', 'CursorMoved', 'CursorHold'
 function _G.SourceFirstSymbol()
   if (vim.w.sf_symbol or '') == '' then return '' end
   local current = tostring(api.nvim_get_current_win()) == vim.g.actual_curwin
-  return (current and '%#SfSymbol#' or '') .. '› %{w:sf_symbol} %*'
+  return '%#SfNote#› ' .. (current and '%#SfSymbol#' or '') .. '%{w:sf_symbol} %*'
 end
 return M

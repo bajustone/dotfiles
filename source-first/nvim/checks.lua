@@ -1,7 +1,7 @@
 -- Run only user-entered argv, never a command inferred from project files or Pi.
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local helper, results = here .. '/../evidence.py', dofile(here .. '/results.lua')
-return function(changes, paint)
+return function(changes, columns, paint)
   local last, viewer, generation
   local function fingerprint(done)
     changes.run({ 'python3', '-B', helper }, { timeout = 12000, limit = 256 }, function(code, out, clipped, signal)
@@ -24,7 +24,7 @@ return function(changes, paint)
       ' $ ' .. last.command .. '   ·   ' .. last.state .. (#words > 0 and '   ·   ' .. table.concat(words, ', ') or ''),
       ' ' .. status .. ' · disk only, unsaved buffers excluded',
     }
-    local hl, spans, places = { 'SfReviewHead' }, {}, {}
+    local hl, spans, places, states = { 'SfReviewHead' }, {}, {}, {}
     -- Orange only when the result no longer describes these files.
     if status:find('STALE', 1, true) or status:find('unavailable', 1, true) then hl[2] = 'SfReviewWarn'
     else spans[1] = { 2, 0, #lines[2], 'SfNote' } end
@@ -32,10 +32,16 @@ return function(changes, paint)
     local first
     if last.output then
       put('')
-      for _, row in ipairs(last.rows) do
-        put((' %-8s  %s%s'):format(row.status, vim.fn.strtrans(row.name):sub(1, 400), row.count and '  (' .. row.count .. ')' or ''), row)
-        first = first or #lines
-        table.insert(spans, { #lines, 1, 9, ({ failed = 'SfFailed', passed = 'SfPassed', skipped = 'SfNote' })[row.status] })
+      local text, names, marks = columns(vim.tbl_map(function(row)
+        local about = row.count and row.count .. ' tests' or row.path ~= row.name and row.path or ''
+        return { vim.fn.strtrans(row.name):sub(1, 400), vim.fn.strtrans(about), row.status,
+          ({ failed = 'SfFailed', passed = 'SfPassed', skipped = 'SfNote' })[row.status] }
+      end, last.rows))
+      if #text > 0 then first = #lines + 1 end
+      for _, s in ipairs(names) do s[1] = s[1] + #lines; table.insert(spans, s) end
+      for i, line in ipairs(text) do
+        put(line, last.rows[i])
+        states[#lines] = marks[i]
       end
       if #last.rows == 0 then put(' No individual tests recognised in this output. The exit status is the result.') end
       if last.total then put(' Runner: ' .. vim.fn.strtrans(last.total):sub(1, 400)) end
@@ -47,13 +53,16 @@ return function(changes, paint)
         if #lines > 3000 then put('[Output truncated]'); break end
         line = results.plain(line)
         put(' ' .. vim.fn.strtrans(line:sub(1, 4096)) .. (#line > 4096 and ' …' or ''), results.location(line, changes.root))
-        if places[#lines] then table.insert(spans, { #lines, 0, #lines[#lines], 'SfPath' }) end
+        if places[#lines] then
+          table.insert(spans, { #lines, 0, #lines[#lines], 'SfPath' })
+          states[#lines] = {}
+        end
       end
     end
     -- Later status updates repaint the same run; keep the reader's line.
     local same = viewer.run == last and viewer.first == first
     viewer.places, viewer.run, viewer.first = places, last, first
-    paint(viewer, last.summary or last.state, lines, hl, spans, same and 'keep' or first)
+    paint(viewer, last.summary or last.state, lines, hl, spans, same and 'keep' or first, states)
   end
 
   -- Search for the test by name. The runner printed no location for it.
@@ -127,7 +136,7 @@ return function(changes, paint)
     last.command = table.concat(vim.tbl_map(function(arg)
       return arg:match('^[%w%-_./:=@,+]+$') and arg or vim.fn.strtrans(vim.json.encode(arg))
     end, args), ' ')
-    vim.g.sf_check = ' · checking…'
+    vim.g.sf_check, vim.g.sf_check_group = 'checking…', 'SfChanged'
     vim.cmd.redrawstatus()
     draw('Recording checkout snapshot…')
     fingerprint(function(before)
@@ -143,7 +152,8 @@ return function(changes, paint)
         last.summary = failed > 0 and failed .. ' failed' or code == 0 and signal == 0 and passed > 0 and passed .. ' passed' or last.state
         fingerprint(function(after)
           last.after, last.busy = after, false
-          vim.g.sf_check = ' · last ' .. last.summary
+          vim.g.sf_check = 'last check ' .. last.summary
+          vim.g.sf_check_group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfNew'
           changes.refresh()
           local state = not before or not after
           draw(state and 'Snapshot unavailable · historical result only'

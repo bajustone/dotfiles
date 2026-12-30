@@ -10,6 +10,25 @@ local function select_row(pattern)
   fn.cursor(1, 1)
   assert(fn.search(pattern, 'cw') > 0, pattern .. ': ' .. text():sub(1, 500))
 end
+-- The words of one row of the list, with the state at the right edge and the note below.
+local function describe(pattern)
+  for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
+    if line:find(pattern) then
+      local words = { vim.trim(line:match('%S+%s%s%s+(.*)$') or '') }
+      for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, { i - 1, 0 }, { i - 1, -1 }, { details = true })) do
+        if mark[4].virt_text_pos == 'right_align' then table.insert(words, vim.trim(mark[4].virt_text[1][1])) end
+      end
+      return table.concat(words, ' · ')
+    end
+  end
+end
+local function note()
+  local words = {}
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+    for _, line in ipairs(mark[4].virt_lines or {}) do for _, part in ipairs(line) do table.insert(words, part[1]) end end
+  end
+  return table.concat(words)
+end
 local function patch(key, expected)
   keys(key)
   expect(expected)
@@ -32,8 +51,10 @@ assert(fn.maparg(' gh', 'n') ~= '' and fn.maparg('[h', 'n') ~= '')
 assert(fn.maparg(' ci', 'n') ~= '' and fn.maparg(' co', 'n') ~= '')
 api.nvim_win_set_cursor(win, { 2, 2 })
 keys(' gd')
-expect('MM    tracked.txt')
-assert(has('before.txt → after name.txt') and has('??    new %.txt') and has(' D    old.txt'))
+expect('tracked.txt ')
+assert(describe('^ tracked.txt') == 'partly staged · modified' and describe('new %%.txt') == 'untracked · new', text())
+assert(describe('before.txt → after name.txt') == 'staged · renamed' and describe('^ old.txt') == 'not staged · deleted', text())
+assert(note():find('v shows its patch', 1, true), note())
 select_row('tracked.txt')
 patch('s', '+index')
 assert(has('-base') and not has('+working'))
@@ -42,7 +63,7 @@ assert(has('-index') and not has('-base'))
 patch('v', '+working')
 assert(has('-base') and not has('-index'))
 keys('q')
-expect('MM    tracked.txt')
+expect('partly staged')
 assert(fn.getline('.'):find('tracked.txt', 1, true))
 reset()
 assert(api.nvim_get_current_win() == win and fn.line('.') == 2 and fn.col('.') == 3)
@@ -54,8 +75,8 @@ expect('binary.bin')
 for _, test in ipairs({
   { 'after name', 'rename from before.txt' },
   { 'old.txt', '-deleted' },
-  { '^ D .*recreated', '-old copy' },
-  { '^ ?? .*recreated', '+new copy' },
+  { 'recreated.txt \\+staged', '-old copy' },
+  { 'recreated.txt \\+untracked', '+new copy' },
   { 'new %', '+new content' },
   { 'binary.bin', 'Binary files' },
   { 'pointer', '+../outside' },
@@ -88,8 +109,11 @@ assert(vim.bo.modified and has('unsaved local edit'))
 keys(' ww')
 assert(fn.readfile('tracked.txt')[1] == 'new disk version' and vim.bo.modified)
 keys(' gd')
-expect('MM !  tracked.txt')
+expect('partly staged')
+assert(describe('^ tracked.txt') == 'partly staged · disk changed', text())
 select_row('tracked.txt')
+api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
+assert(note():find('b compares the two', 1, true), note())
 patch('v', '+new disk version')
 assert(has('Unsaved draft excluded') and not has('unsaved local edit'))
 patch('b', '+unsaved local edit')
@@ -192,3 +216,70 @@ vim.cmd('silent quit')
 assert(fn.tabpagenr('$') == 1 and splits() == 1, 'drawer was left behind')
 assert(fn.getqflist()[1].text == 'quickfix marker')
 print('ok: docked drawer keeps the view, one window for all tabs, closes with its source')
+
+-- The hint row floats over the last line: it takes no space, never moves the view,
+-- and steps aside for the cursor, the end of the file and windows that are not source.
+vim.env.SOURCE_FIRST_PAIR = 'fixture'
+local function hint()
+  api.nvim_exec_autocmds('CursorMoved', { group = 'SourceFirstHints' })
+  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if vim.wo[w].winhl:find('SfHints', 1, true) then
+      local at = api.nvim_win_get_config(w)
+      assert(not at.focusable and at.row == fn.winheight(at.win) - 1 and at.width == api.nvim_win_get_width(at.win))
+      return api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, -1, false)[1]
+    end
+  end
+end
+local function shows(...)
+  local line = hint() or 'no row'
+  for _, part in ipairs({ ... }) do assert(line:find(part, 1, true), part .. ': ' .. line) end
+end
+vim.cmd('normal! 50Gzz')
+local view = fn.winsaveview()
+shows('Space pa +line 50   Space pb +path', 'Space sw find word')
+assert(vim.deep_equal(fn.winsaveview(), view) and splits() == 1 and api.nvim_get_current_win() == source)
+wait('changed file', function() return vim.b.sf_changed end)
+shows('Review diff Space gv')
+keys('Vjj')
+shows('Space pa +lines 50–52')
+keys('<Esc>')
+api.nvim_buf_set_lines(0, 49, 50, false, { 'edited' })
+shows('Save Space ww')
+keys('v')
+assert(not hint():find('Save', 1, true), 'offered a Normal mode key in Visual')
+keys('<Esc>')
+vim.b.sf_conflict = 1
+shows('Compare with disk Space gu')
+vim.b.sf_conflict = 0
+vim.cmd('silent undo')
+vim.cmd('normal! G')
+assert(not hint(), 'covered the end of the file')
+vim.cmd('normal! 50Gzz')
+shows('+line 50')
+vim.wo.scrolloff = 0
+vim.cmd('normal! L')
+assert(not hint(), 'covered the cursor')
+vim.wo.scrolloff = -1
+vim.cmd('normal! 5G')
+keys(' gd')
+shows('+line 5')
+keys('q')
+vim.cmd('normal! 50Gzz')
+vim.cmd('40vsplit')
+assert(not hint(), 'shown in a narrow window')
+assert(vim.wo[source].winhl:find('CursorLine:SfLine', 1, true) and vim.wo.winhl == '', 'splits look equally active')
+vim.cmd('close')
+assert(vim.wo[source].winhl == '')
+shows('+line 50')
+vim.cmd('silent vertical help')
+assert(not hint(), 'shown in help')
+vim.cmd('close')
+vim.cmd('silent tabedit long.txt')
+shows('+line')
+vim.cmd('silent quit')
+assert(fn.tabpagenr('$') == 1 and splits() == 1, 'the row kept a tab open')
+vim.env.SOURCE_FIRST_PAIR = nil
+assert(not hint():find('Space pa', 1, true), 'offered to share without a paired Pi')
+local started = vim.uv.hrtime()
+for i = 1, 200 do api.nvim_win_set_cursor(0, { 20 + i % 50, 0 }); hint() end
+print(('ok: hint row follows the cursor in %.2f ms, never moves the view, and hides where it would cover'):format((vim.uv.hrtime() - started) / 2e8))
