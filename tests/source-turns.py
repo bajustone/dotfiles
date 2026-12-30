@@ -1,17 +1,23 @@
 """The snapshot before each message: exact, bounded, quick, and never a trace in the user's repository."""
 
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import resource
 import subprocess
 import sys
 import tempfile
 import time
 
-HELPER = Path(__file__).resolve().parents[1] / 'source-first/turns.py'
+from source_runtime import MISE_DATA
+
+SOURCE = Path(__file__).resolve().parents[1] / 'source-first'
+HELPER = SOURCE / 'run'
+COMMAND = [str(HELPER), 'turns']
 PAIR = 'a' * 32
 GIT = ('git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false')
 
@@ -23,7 +29,9 @@ class Repo:
         self.state = tmp / (name + '.state')
         self.env = {k: os.environ[k] for k in ('PATH', 'HOME', 'LANG', 'TMPDIR') if k in os.environ}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', XDG_STATE_HOME=str(self.state),
-                        SOURCE_FIRST_PAIR=PAIR, PYTHONDONTWRITEBYTECODE='1')
+                        SOURCE_FIRST_PAIR=PAIR, PYTHONDONTWRITEBYTECODE='1', MISE_DATA_DIR=MISE_DATA,
+                        HOME=str(tmp / 'disposable-home'))
+        Path(self.env['HOME']).mkdir(exist_ok=True)
         self.home = self.state / 'source-first/turns' / PAIR
         self.git('init', '-q', *options)
         if commit:
@@ -45,8 +53,10 @@ class Repo:
         self.git('commit', '-qm', 'x')
 
     def helper(self, *args, cwd=None, ok=True, **env):
-        result = subprocess.run([sys.executable, '-B', HELPER, *args], cwd=cwd or self.path, env={**self.env, **env}, capture_output=True)
+        result = subprocess.run([*COMMAND, *args], cwd=cwd or self.path, env={**self.env, **env}, capture_output=True)
         assert (result.returncode == 0) == ok, (args, result.stderr.decode())
+        if not ok:
+            assert result.returncode == 1 and result.stderr == b'no snapshot of this checkout\n', result
         return result.stdout
 
     def trace(self):
@@ -201,6 +211,8 @@ def staged_only(tmp):
 def names(tmp):
     r = Repo(tmp, 'names')
     odd = ('with space.txt', 'quo"te\'s.txt', 'new\nline.txt', 'tab\there.txt', '-dash', ':(top)x', 'a[1]*.txt', 'é界.txt', 'back\\slash', 'deep/er/f')
+    if sys.platform != 'darwin':  # APFS rejects non-UTF-8 directory entries.
+        odd += (os.fsdecode(b'bad-\xff-\xed\xa0\x80'),)
     r.write(*((name, 'before\n') for name in odd[:5]))
     r.commit()
     (r.path / 'link').symlink_to('../outside')
@@ -351,7 +363,13 @@ def failures(tmp):
     # Late or impossible: no snapshot, and never the earlier one.
     r.quietly('mark', str(time.time() - 1), ok=False)
     assert not (r.home / 'mark').exists() and r.count() == '' and r.changes()['scope'] == 'all'
-    r.mark()
+    future = str(int(time.time() + 60))
+    for deadline in ('inf', '+Infinity', 'NaN', future[0] + '_' + future[1:]):
+        r.quietly('mark', deadline)
+    before = (r.home / 'mark').read_bytes()
+    for deadline in ('', 'not-a-time', '1__2', '0x123'):
+        r.helper('mark', deadline, ok=False)
+        assert (r.home / 'mark').read_bytes() == before
     r.write(('.git/index', b'broken'))
     r.helper('mark', ok=False)
     assert not (r.home / 'mark').exists()
@@ -382,12 +400,163 @@ def failures(tmp):
     os.utime(old, (time.time() - 15 * 86400,) * 2)
     s.count()
     assert not old.exists() and fresh.exists() and s.home.exists()
-    reader = subprocess.Popen([sys.executable, '-B', HELPER, 'changes'], cwd=s.path, env=s.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    reader = subprocess.Popen([*COMMAND, 'changes'], cwd=s.path, env=s.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     time.sleep(.08)
     reader.send_signal(signal.SIGTERM)
     reader.communicate()
     assert not list(s.home.parent.glob('view-*'))
     print('PASS: late, broken and impossible marks leave none; old pairs are dropped')
+
+
+def legacy(tmp):
+    """Build the previous Python JSON/private-object layout independently of the port."""
+    r = Repo(tmp, 'legacy')
+    r.write(('a.txt', 'Python-era disk\n'), ('new', 'old untracked\n'))
+    ident = '01700000000000000000'
+    directory = r.home / ident
+    (directory / 'objects').mkdir(parents=True)
+    shutil.copy2(r.path / '.git/index', directory / 'index')
+    env = dict(r.env, GIT_INDEX_FILE=str(directory / 'index'), GIT_OBJECT_DIRECTORY=str(directory / 'objects'),
+               GIT_ALTERNATE_OBJECT_DIRECTORIES=str(r.path / '.git/objects'))
+
+    def private(*args, data=None):
+        return subprocess.run([*GIT, *args], cwd=r.path, env=env, input=data, check=True, capture_output=True).stdout
+
+    private('add', '-A')
+    tree = private('write-tree').decode().strip()
+    excluded = 'old-large-é' if sys.platform == 'darwin' else os.fsdecode(b'old-large-\xff')
+    mark = dict(id=ident, at=1700000000.125, root=str(r.path), tree=tree,
+                left=dict(large=[excluded], nested=['nested/'], many=False))
+    # Python used ensure_ascii=True and spaces, including surrogateescaped names.
+    (r.home / 'mark').write_text(json.dumps(mark))
+    r.write(('a.txt', 'now\n'), ('new', 'later\n'), (excluded, 'small now\n'))
+    assert r.count() == '2'
+    head = r.changes()
+    assert head['at'] == mark['at'] and head['asked'] == ident
+    assert head['left'] == dict(large=1, nested=1, many=False)
+    assert head['files']['a.txt']['texts'] == ['Python-era disk\n', 'now\n']
+    # The retained format stores the whole reachable tree, with no private index.
+    review = r.state / 'source-first/reviews' / hashlib.sha256(os.fsencode(r.path)).hexdigest()
+    pack = review / ident / 'objects/pack'
+    pack.mkdir(parents=True)
+    private('pack-objects', '--revs', '--window=0', '--threads=1', str(pack / 'pack'), data=(tree + '\n').encode())
+    (review / 'mark').write_text(json.dumps(mark))
+    shutil.rmtree(r.home)
+    assert r.changes()['files'] == head['files'] and r.changes()['review'] == ident
+    r.quietly('checkpoint', 'disk', ident)
+    assert not r.brief() and r.changes()['review'] != ident
+    print('PASS: reads Python-era marks and retained review packs, including escaped filenames, and advances them')
+
+
+def resources(tmp):
+    r = Repo(tmp, 'resources')
+    # Both versions count against the 16MiB text budget; no file exceeds 2MiB.
+    r.write(*((f'text-{i:02}', bytes([65 + i]) * (1024 * 1024)) for i in range(10)))
+    r.commit()
+    r.mark()
+    r.write(*((f'text-{i:02}', bytes([97 + i]) * (1024 * 1024)) for i in range(10)))
+    files = r.changes()['files']
+    assert sum(f['kind'] == 'text' for f in files.values()) == 8
+    assert sum(f['kind'] == 'large' for f in files.values()) == 2
+    closed = subprocess.Popen([*COMMAND, 'changes'], cwd=r.path, env=r.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    closed.stdout.close()
+    assert closed.wait(timeout=5) == 1 and closed.stderr.read() == b'no snapshot of this checkout\n'
+    assert not list(r.home.parent.glob('view-*'))
+    # Verify the file-size limit inherited by Git, without writing 256MiB.
+    probe = tmp / 'probe'
+    probe.mkdir()
+    git = probe / 'git'
+    git.write_text('#!' + sys.executable + '\nimport os, resource, sys\n'
+                   'if "pack-objects" in sys.argv:\n'
+                   '    with open(os.environ["CAPTURE"], "w") as out: out.write(str(resource.getrlimit(resource.RLIMIT_FSIZE)[0]))\n'
+                   '    sys.exit(1)\n'
+                   f'os.execv({shutil.which("git")!r}, [{shutil.which("git")!r}, *sys.argv[1:]])\n')
+    git.chmod(0o755)
+    capture = tmp / 'limit'
+    r.helper('checkpoint', 'disk', '-', ok=False, PATH=f'{probe}:{r.env["PATH"]}', CAPTURE=str(capture))
+    soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+    expected = min(256 * 1024 * 1024, soft) if soft != resource.RLIM_INFINITY else 256 * 1024 * 1024
+    assert int(capture.read_text()) == expected, capture.read_text()
+    # Force a blocked read after a view directory exists, then terminate it.
+    ready = tmp / 'ready'
+    git.write_text('#!/bin/sh\ncase " $* " in *" ls-files "*) touch "$READY"; exec sleep 20;; esac\nexec ' + shutil.which('git') + ' "$@"\n')
+    reader = subprocess.Popen([*COMMAND, 'changes'], cwd=r.path,
+                              env=dict(r.env, PATH=f'{probe}:{r.env["PATH"]}', READY=str(ready)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        until = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < until:
+            time.sleep(.01)
+        assert ready.exists() and list(r.home.parent.glob('view-*'))
+        reader.send_signal(signal.SIGTERM)
+        reader.communicate(timeout=2)
+        assert reader.returncode == 1 and not list(r.home.parent.glob('view-*'))
+    finally:
+        if reader.poll() is None:
+            reader.kill()
+            reader.communicate()
+    print('PASS: 16MiB text budget, inherited checkpoint file-size cap, and interrupted readers clean private state')
+
+
+def safety(tmp):
+    r = Repo(tmp, 'safety')
+    r.mark()
+    original = (r.home / 'mark').read_text()
+    mark = json.loads(original)
+    sentinel = tmp / 'sentinel'
+    sentinel.mkdir()
+    (sentinel / 'keep').write_text('untouched')
+    for bad in (dict(mark, id='../../sentinel'), dict(mark, id=3), dict(mark, tree='--help'),
+                dict(mark, left={'many': False}), {'root': str(r.path)}, []):
+        (r.home / 'mark').write_text(json.dumps(bad))
+        assert r.count() == '' and r.changes()['scope'] == 'all'
+    assert (sentinel / 'keep').read_text() == 'untouched'
+    (r.home / 'mark').write_text(original)
+    r.quietly('checkpoint', 'disk', '-')
+    review, = (r.state / 'source-first/reviews').iterdir()
+    first = r.changes()['review']
+    # Nonblocking kernel flock must remain held for the entire async operation.
+    with (review / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        started = time.monotonic()
+        r.helper('checkpoint', 'disk', first, ok=False)
+        assert time.monotonic() - started < 1
+    assert r.changes()['review'] == first
+    slow = tmp / 'slow-pack'
+    slow.mkdir()
+    ready, release = tmp / 'ready', tmp / 'release'
+    git = slow / 'git'
+    git.write_text('#!/bin/sh\ncase " $* " in *" pack-objects "*) touch "$READY"; while [ ! -e "$RELEASE" ]; do sleep .01; done;; esac\nexec ' + shutil.which('git') + ' "$@"\n')
+    git.chmod(0o755)
+    advancing = subprocess.Popen([*COMMAND, 'checkpoint', 'disk', first], cwd=r.path,
+                                 env=dict(r.env, PATH=f'{slow}:{r.env["PATH"]}', READY=str(ready), RELEASE=str(release)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        until = time.monotonic() + 3
+        while not ready.exists() and time.monotonic() < until:
+            time.sleep(.01)
+        assert ready.exists()
+        r.helper('checkpoint', 'disk', first, ok=False)
+        assert r.changes()['review'] == first
+        release.touch()
+        _, stderr = advancing.communicate(timeout=3)
+        assert advancing.returncode == 0, stderr
+    finally:
+        release.touch()
+        if advancing.poll() is None:
+            advancing.kill()
+            advancing.communicate()
+    first = r.changes()['review']
+    # Do not follow an attacker-supplied lock symlink or overwrite a corrupt review.
+    (review / 'lock').unlink()
+    (review / 'lock').symlink_to(sentinel / 'keep')
+    r.helper('checkpoint', 'disk', first, ok=False)
+    assert (sentinel / 'keep').read_text() == 'untouched'
+    (review / 'lock').unlink()
+    (review / 'mark').write_text('{broken')
+    r.helper('checkpoint', 'disk', '-', ok=False)
+    assert (review / 'mark').read_text() == '{broken' and (review / first).is_dir()
+    print('PASS: unsafe or malformed IDs/trees are not used; review locks do not block or follow symlinks; corrupt reviews survive')
 
 
 def speed(tmp):
@@ -409,7 +578,15 @@ def speed(tmp):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='sf-turns.', dir='/tmp') as temp:
-        for check in (basics, checkpoints, advance, staged_only, names, shapes, bounds, hostile, failures, speed):
+        # Real adapter packaging: no source checkout, package.json, node_modules,
+        # Python runtime helper, or parent-directory imports are available here.
+        adapter = Path(temp) / 'installed adapter'
+        for name in ('run', 'bootstrap.ts', 'bunfig.toml', 'mise.toml', 'core/turns.ts', 'core/lock.ts', 'core/turns-private.ts'):
+            target = adapter / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(SOURCE / name, target)
+        COMMAND = [str(adapter / 'run'), 'turns']
+        for check in (basics, checkpoints, advance, staged_only, names, shapes, bounds, hostile, failures, legacy, resources, safety, speed):
             base = Path(temp).resolve() / check.__name__
             base.mkdir()
             check(base)

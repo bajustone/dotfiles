@@ -8,12 +8,28 @@ const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib"
 });
 const EXCLUSIVE = 2, NONBLOCK = 4;
 
-export function withLock<T>(path: string, fn: () => T, wait = true): T {
+function acquire(path: string, wait: boolean): number {
   const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  if (libc.symbols.flock(fd, wait ? EXCLUSIVE : EXCLUSIVE | NONBLOCK) !== 0) {
+    closeSync(fd);
+    throw new Error("source-first: could not acquire lock");
+  }
+  return fd;
+}
+
+export function withLock<T>(path: string, fn: () => T, wait = true): T {
+  const fd = acquire(path, wait);
   try {
-    if (libc.symbols.flock(fd, wait ? EXCLUSIVE : EXCLUSIVE | NONBLOCK) !== 0)
-      throw new Error("source-first: could not acquire lock");
     return fn();
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function withLockAsync<T>(path: string, fn: () => Promise<T>, wait = true): Promise<T> {
+  const fd = acquire(path, wait);
+  try {
+    return await fn();
   } finally {
     closeSync(fd);
   }
