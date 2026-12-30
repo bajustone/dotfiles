@@ -271,5 +271,7 @@ def exercise(tmp):
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='sf-default.', dir='/tmp', ignore_cleanup_errors=True) as temp:
+    # The macOS system Python 3.9 lacks this 3.10+ cleanup option.
+    cleanup = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
+    with tempfile.TemporaryDirectory(prefix='sf-default.', dir='/tmp', **cleanup) as temp:
         exercise(Path(temp).resolve())

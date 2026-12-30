@@ -36,7 +36,7 @@ bash tests/source-acceptance.sh           # prerequisites, then the core suites
 
 It installs nothing outside disposable directories and sets offline flags; it is not a network sandbox. It uses private tmux servers and a loopback model, never your running workspace. Provider keys are not passed to the suites.
 
-The additional `python3 tests/source-child.py` trial is separate because it needs macOS sandbox-exec, Pi 1.12.0, pi-vim 0.16.0 and a local pi-subagents installation (tested with 0.91.0). It runs real foreground and background children with a loopback model, not your provider.
+The additional `python3 tests/source-child.py` trial is separate because it needs macOS sandbox-exec, Pi 1.12.0, pi-vim 0.16.0 and a local pi-subagents installation (tested with 0.91.0). It runs real foreground and background children with a loopback model, not your provider. Add `--takeover` to check the lead hold, a surviving background writer, draft preservation and guarded save.
 
 If a prerequisite is missing, check your PATH, fzf and the language servers. Run any necessary profile setup commands by path if you haven't added the link yet:
 
@@ -125,9 +125,9 @@ To restore a **closed Pi pane**, return to its task window, press `Ctrl-S v`, th
 | `source-first --fleet` | Lists open tasks and their Pi state. Read-only: it does not start, stop, message or change anything. |
 | `Ctrl-S f` | Pick a task from that list and switch to it. Needs fzf. |
 | `F7` in the lead Pi | Inspect that Pi's agents. |
-| `Space pt` in Neovim | Read the paired lead's status here. `r` refreshes, `q` closes. |
+| `Space pt` in Neovim | Follow the paired lead here. `r` refreshes, `q` closes. `T` / `H` ask to hold / release new lead tools, never child runs. |
 
-The LIVE column counts active fleet entries, including workflow coordinators. `-` means unknown, **not** zero. Check older and unrecognised windows separately using `Ctrl-S w`; a missing row is not proof that work stopped.
+The ACTIVE column counts active fleet entries, including workflow coordinators. `-` means unknown, **not** zero. Check older and unrecognised windows separately using `Ctrl-S w`; a missing row is not proof that work stopped.
 
 Nothing here activates agents automatically. Opening a task, the fleet or the inspector does not launch or delegate to a child. You ask the lead for that.
 

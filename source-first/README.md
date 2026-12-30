@@ -125,7 +125,8 @@ Install once with `source-first --setup-pi`, then check `source-first --doctor`.
 | In chat | Action |
 | --- | --- |
 | `hjkl`, `w/b/e`, `gg/G`, `[[/]]` | Move, jump to the start/end, or jump between messages |
-| `/`, then Enter, `n/N` | Search the visible transcript, then repeat forward/backward |
+| `/` or `?`, then Enter, `n/N` | Search shown text, then repeat forward/backward |
+| `Ctrl-Alt-T` | Carry the current search into recorded tool results, even while typing. Enter opens a match. Esc backs out without unfolding calls or moving your place in chat. |
 | `v/V`, then `y` (or `yy`) | Select characters/whole lines and yank; `yy` yanks the current line |
 | Enter on a tool call | Open or close its output |
 | `Esc` / `i` | Cancel a selection, go back to Normal, or go straight to Insert |
@@ -144,14 +145,16 @@ Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prom
 | `Shift-Enter` or Normal `Enter` | Preview the expanded draft, including slash input and shell commands. |
 | `Alt-Enter` | Review a follow-up during a run; regular submission when idle. |
 | Preview `j/k`, `Ctrl-Y`, `Esc` | Scroll, send once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
-| `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
+| `Ctrl-Q` or `F8` | Interrupt the lead in the prompt or review. Background children can keep running. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
 | Normal `Space m` / `Space r` | Open Pi's model picker / pick an exact reasoning effort. Enter chooses; Esc cancels. Your draft stays in place. |
 | `Ctrl-P` / `Shift-Tab` | Cycle models / reasoning effort. `Ctrl-S Ctrl-L` still opens the model picker. |
 | `Ctrl-O`, `Ctrl-T`, `Ctrl-G` | Native tool output expansion, thinking visibility, external prompt editor. |
 | `F7` | Inspect this lead and its children, without changing the draft or recipient. `F8` does nothing here, so it cannot be mistaken for stopping a child. |
 | `F9` | [Open code Pi mentioned](#open-what-pi-mentions) in Neovim. |
 | `F6` | Staged source: inspect or remove. |
-| `Ctrl-Alt-T` or `/toolbox [filter]` | Recorded tool calls, newest first, then the tools the model has. Type to filter, Enter for details, Esc to close. This does not change tools or permissions. |
+| `Ctrl-Alt-T` or `/toolbox [filter]` | Filter recorded calls, results and tool inventory. Enter for details, Ctrl-U to clear, Esc to close. This does not change tools or permissions. |
+
+Toolbox searches the current conversation branch in memory, not other sessions or external logs. It checks up to the first 64,000 characters of each recorded result, four million total, newest first. It marks partial searches and clipped excerpts. A match can combine metadata and result words, e.g. `read timeout`. Chat search itself stops at 5,000 matches.
 
 The preview displays the prompt text before Pi processes commands, templates, skills or other extensions. It is not the final provider payload or a permission prompt. It guards keyboard submissions from this editor, not independent extension API calls. The adapter uses Pi's internal submit method to retain paste expansion and undo behavior; retest on upgrades. It disables pi-vim's Ex-to-Pi dispatch. Use native slash commands such as `/model`, `/thinking`, `/session`, `/tree` and `/hotkeys` via review. There is no automatic source attachment or child-agent routing.
 
@@ -160,13 +163,13 @@ Detaching preserves a live draft. **Exiting Pi does not.** Save drafts separatel
 ## Follow concurrent work
 
 - **Across projects:** `Ctrl-S f` opens the same list as `source-first --fleet`. Check the checkout path and task, not just the project name. Tasks waiting for you come first. Enter switches to the task with its last active pane; it does not focus Pi or send input. Esc cancels. The picker needs fzf; the list does not.
-- **From source:** `Space pt` reads the paired lead into the Agents tab of [the drawer](#the-drawer). `r` requests a fresh snapshot; `q` closes it. An unavailable lead never falls back to a different task.
-- **From the Pi prompt:** `F7`, then `j/k` and Enter for details. Esc backs out, then closes. `r` refreshes. The panel shows the lead session, model, effort, active children and a bounded list of recent background outcomes. Foreground entries disappear when they finish. Labels, activity, token counts and goals depend on what the extension reports. A selected child is for inspection only. Close the panel before using interrupt or submit keys.
+- **From source:** `Space pt` follows the paired lead in the Agents tab of [the drawer](#the-drawer). While visible, it samples again about two seconds after each reply and follows the selected entry across reordering. The time is the last observation. `r` refreshes now; `q` closes it. An unavailable lead never falls back to a different task.
+- **From the Pi prompt:** `F7`, then `j/k` and Enter for details. Esc backs out, then closes. `r` refreshes. The panel shows the lead session, model, effort, active children and a bounded list of recent background outcomes. Foreground entries disappear when they finish. Labels, activity and goals depend on what the extension reports. A selected child is for inspection only. Close the panel before using interrupt or submit keys.
 - **To delegate:** ask the intended lead explicitly. For example: “Use a read-only scout to trace this caller, and a reviewer to check the patch. Return file:line evidence. Do not edit.” A request is not a permission boundary. Use separate task worktrees for concurrent writers. For detailed transcripts, steering or stopping an individual run, use the installed `/subagents-fleet` and verify its target. Native `/intercom` remains separate. Availability depends on your extensions.
 
-The task strip shows lead activity and `+N` active fleet entries. An entry may be a workflow coordinator, not just an individual child; do not treat this as a headcount. A tab reads `needs you` when its lead reported a blocking prompt during a run. For **other** projects that need attention, the bar shows an alert such as `!  web-app needs you` or `!  web-app error`; press `Ctrl-S f` to go there. The window title carries the same alert, followed by the project, task, open file and the lead's state: `!  web-app needs you  —  billing-api · retry · send.ts · working`. This is passive: no bell, notification text, automatic switch or automatic response. `working`, `waiting`, `done`, `error` and `stopped` describe Pi lifecycle events, not file safety or test results. A lead can finish while background children continue. Only prompts that emit Pi's UI events can signal waiting; native menus and shortcut dialogs may not. Inspect the lead when in doubt.
+The task strip shows lead activity and `N active` for remaining fleet entries, even after the lead stops. The fleet list separates `LEAD` from `ACTIVE`; in the picker, `? active` is unknown and `2+ active` is a lower bound. An entry may be a workflow coordinator, not just an individual child; do not treat this as a headcount. A tab reads `needs you` when its lead reported a blocking prompt during a run. For **other** projects that need attention, the bar shows an alert such as `!  web-app needs you` or `!  web-app error`; press `Ctrl-S f` to go there. The window title carries the same alert, followed by the project, task, open file and the lead's state: `!  web-app needs you  —  billing-api · retry · send.ts · working`. This is passive: no bell, notification text, automatic switch or automatic response. `working`, `waiting`, `done`, `error` and `stopped` describe Pi lifecycle events, not file safety or test results. A lead can finish while background children continue. Only prompts that emit Pi's UI events can signal waiting; native menus and shortcut dialogs may not. Inspect the lead when in doubt.
 
-Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in LIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state and a count are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
+Child status uses the local pi-subagents v1 event bus (tested with 0.91.0). Only `ping` and untargeted `status` are requested; Source First does not scrape panes or read transcript files. Results are snapshots, not a process monitor. A dash in ACTIVE or “Child status unavailable” does **not** mean zero. Older panes, missing extensions, session mismatches and timeouts can limit telemetry. Only lead identity, a fixed state and a count are added to tmux for activity, not goals, tool arguments, conversation text or drafts. Child progress may include sensitive paths in the inspector itself.
 
 ## Share source with the lead
 
@@ -285,7 +288,13 @@ The bottom bar shows the keys for the current tab. References are a snapshot: `r
 
 **`Space gd` shows one row per change.** Read removed lines in red above new lines in green. Use `j` / `k` or `]h` / `[h` to walk forward or back across files, `Ctrl-D` / `Ctrl-U` to scroll the preview, `Enter` to open the actual file at the change, or `Esc` to return to your previous view. `Ctrl-O` jumps back after opening.
 
-**`S` switches comparisons** and remembers your choice. **Since your message** compares the saved files just before the message that started the run with the saved files now, even if they were committed. **Uncommitted** compares HEAD to disk and is the default without a message snapshot. If only the index version differs from HEAD, that row says `staged only`. Both include non-ignored new files and edits by **any** writer, not unsaved buffers. `●` marks an unsaved draft; `!` marks a Git conflict.
+**`S` cycles available comparisons** and remembers your choice. All include non-ignored new files and edits by **any** writer, not unsaved buffers. The initial choice is the first available scope:
+
+1. **Since review checkpoint** stays put through new questions, commits and restarts. In Changes, `P` pins the displayed **Since your message** baseline so you can ask a follow-up without losing that comparison. `A` sets or advances the checkpoint to **disk now**, not to the frozen preview. Both ask first, default to Cancel, and never approve, stage or write source files.
+2. **Since your message** compares saved files just before the message that started the latest run with disk now, even if committed.
+3. **Uncommitted** compares HEAD to disk. If only the index version differs from HEAD, that row says `staged only`.
+
+`●` marks an unsaved draft; `!` marks a Git conflict. A checkpoint retains a private Git pack of the saved tree, including unchanged files, outside the repository under `$XDG_STATE_HOME/source-first/reviews/` (default `~/.local/state/source-first/reviews/`). One per canonical checkout path, retained until replaced or removed. Treat it like your source. Moving the project changes the key. Capture is not atomic; it has a 20-second budget and a 256 MiB pack limit.
 
 | Neovim | Action |
 | --- | --- |
@@ -300,13 +309,18 @@ The bottom bar shows the keys for the current tab. References are a snapshot: `r
 
 The status line tracks uncommitted and unsaved work separately. The preview is read-only; it never loads the file or changes your quickfix or location lists. Deleted files show their old text. The comparison skips untracked files over 2 MiB and all untracked files if there are more than 5,000. Oversized patches are marked truncated; draft comparison supports regular UTF-8 files up to 2 MiB with Unix or DOS line endings.
 
-**Taking over:** ask the lead to pause writes and wait for acknowledgement, or explicitly interrupt it. Neither a request nor the editor's guard is a file lock. Use `Enter` to open the real file, edit normally and inspect `Space gu` before `Space ww`. If the file's identity, size or timestamps changed, the shortcut refuses to write. Keep the draft, compare both versions, and resolve deliberately. Native Ex writes retain their own semantics. Use `Space pa` to share the revised selection when ready.
+**Taking over and handing back:**
+
+1. In `Space pt`, press `T`. Check the lead, then confirm to block **new model tool calls on that lead only**. Wait for **Lead tools held**. A request, timeout or missing status is not confirmation. No message is sent. The hold ends on handback, adapter reload, session replacement or exit.
+2. Check remaining activity. **This is not a lock.** Already admitted tools, child runs, external jobs, user shell commands and other sessions can still write. `F8` in Pi interrupts the lead, not independent background runs. Use `/subagents-fleet` to inspect and explicitly stop a run if necessary. Never infer safety from a zero count.
+3. Edit normally. Compare disk with your draft using `Space gu`, then use `Space ww`. This refuses to overwrite a file whose identity, size or timestamps changed. Resolve both versions deliberately. Native Ex writes retain their own semantics.
+4. When the lead and its queue are idle, use `H` in Agents and confirm to allow new calls again. Nothing is restarted or replayed. Use `Space pa` and send instructions separately if you want Pi to continue.
 
 **Local checks:** in a trusted checkout, press `c` in the Checks tab or run e.g. `:SourceCheck npm test -- send.test.ts`. This executes exactly the program and space-separated arguments you enter, without shell expansion. Escape spaces in a single argument with a backslash. No commands run automatically. Use non-interactive, finite checks; the runner requests termination after 120 seconds and bounds captured output. Closing the drawer does not stop a check. Only the most recent invocation in this editor is retained. The exit code is not proof that tests ran or that the whole suite passed.
 
 **The test list** is read from what the runner printed, failures first. Node, Jest, Vitest, pytest, unittest, Cargo, Go and TAP output is recognised; from Dart and Flutter, only failures. Some runners print names only when asked, such as `pytest -v` or `jest --verbose`. The runner's own totals and the exit status are shown beside the list: if they disagree with it, believe them. A run that exits with an error is never summarised as passed. `Enter` on a test searches this checkout for its name and opens the likeliest match, preferring test files. Orange means the files have changed since the run, or could not be compared.
 
-Evidence is for **disk only**, not unsaved buffers or Pi's reported tests. Explicit checks fingerprint the checkout before and after execution; opening or refreshing Checks compares it again. This reads tracked files, the index and non-ignored untracked files. Changes invalidate the result. Ignored files, external dependencies, environment changes and transient changes between snapshots are not covered. The scan is not atomic. Unsupported or oversized snapshots show historical results only. No check writes to the Git index on the runner's behalf; the program you choose can modify real files.
+Evidence is for **disk only**, not unsaved buffers or Pi's reported tests. Explicit checks fingerprint the checkout before and after execution; opening or refreshing Checks compares it again. This reads tracked files, the index and non-ignored untracked files. The status line and Checks tab show `checking…`, `STALE` or `unverified` instead of treating an old pass as current. Writes and visible Git status polls can invalidate a match. Automatic rechecks compare files only, after 750 ms and at most once per ten seconds per run. Monitoring is bounded to 2,048 tracked files (1 MiB of names) and 256 dirty rows; larger or uncertain states stay unverified. `r` compares; only `R` or an explicit command runs the program. Ignored files, external dependencies, environment changes and transient changes between snapshots are not covered. The scan is not atomic. Unsupported or oversized snapshots show historical results only. No check writes to the Git index on the runner's behalf; the program you choose can modify real files.
 
 ## Projects and tasks
 
@@ -329,6 +343,12 @@ Each project is one tmux session. A task is one persistent window with its own N
 - State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/source-first`. Only the dedicated `tmux.sock` loads `tmux.conf`. No TPM, user tmux reload or simulated keystrokes are used to create panes. Explicit Shell panes use your configured shell and its normal startup files. As with any tmux server, its initial environment persists. Restart the private server after changing provider credentials in environment variables or the tmux profile.
 - `NVIM_APPNAME=nvim-source-first` and `-u` keep Neovim separate from the regular config, data and undo history. The runtime uses its own lock, not your daily editor's configuration.
 - The lead Pi process uses `--session-dir` under `pi/<project>` for main and `pi/<project>.<task>` for named tasks in the state directory. **Login, settings, models, extensions and project trust are shared** with normal Pi. Changing Pi settings here can affect normal Pi. This is not a sandbox. The checkout and files you edit are real.
+
+## Phase 2 direction (not a runtime requirement yet)
+
+Replace the Python launcher and helpers with TypeScript on Bun **before** adding a database. Pin the Source First toolchain with mise, and manage JavaScript dependencies with Bun and a committed lockfile. Resolve the IDE's runtime independently of the project being opened; never install dependencies on launch. Pi stays on Node.js and Neovim stays on Lua.
+
+Keep the CLI, pairing protocol, private snapshot formats and offline acceptance scenarios compatible during cutover. Compare startup and review latency with the existing implementation and verify rollback in disposable workspaces. Python support for editing or running a project's own code is independent of the IDE runtime.
 
 ## Verify and roll back
 

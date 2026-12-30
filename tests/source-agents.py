@@ -209,6 +209,14 @@ def exercise(tmp, port):
                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
         keys('j', target=source)
         wait('Goal: Patch the fixture', source)
+        # An editor hidden by another task should not keep sampling children.
+        here = mx('display-message', '-pt', source, '#{window_id}')
+        other = mx('new-window', '-P', '-F', '#{window_id}', 'sleep 60')
+        before = len(logged())
+        time.sleep(2.3)
+        assert len(logged()) == before
+        mx('select-window', '-t', here)
+        mx('kill-window', '-t', other)
         # No event: the live drawer must rediscover changes on its own, and
         # follow an opaque identity rather than a row number after a reorder.
         control(WORKER, CRITIC, event='fixture:silent')
