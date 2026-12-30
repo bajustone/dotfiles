@@ -1,10 +1,15 @@
-"""Ctrl-S menus, movement and resizing: real attached tmux, stub apps, no network."""
+"""Ctrl-S menus, movement, resizing and a typed pi: real attached tmux, stub apps, no network.
+
+The last part links a typed real Pi to a real Neovim; nothing is submitted.
+"""
 
 import fcntl
+import json
 import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -55,6 +60,18 @@ class Client:
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
         os.close(self.fd)
+
+
+def default_shell(tmp):
+    """An interactive zsh with Source First as the default, for panes opened from now on."""
+    link = tmp / 'config/nvim-source-first'
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(ROOT / 'source-first/nvim')
+    (tmp / 'home/.config').symlink_to(tmp / 'config')
+    # Like Powerlevel10k: output is held back until everything else has run before the first prompt.
+    (tmp / 'home/.zshrc').write_text(f'PS1="zsh> "\nexec {{held}}>&1 >/dev/null\nsource {ROOT}/source-first/default/shell.zsh\n'
+                                     'release() { precmd_functions=(${precmd_functions:#release}); exec >&$held {held}>&- }\n'
+                                     'precmd_functions+=(release)\n')
 
 
 def exercise(tmp):
@@ -325,6 +342,75 @@ def exercise(tmp):
         mx('kill-session', '-t', '=' + projects.identity(other))
         print('PASS: restart keeps the pair; a pane swapped in from another project is refused')
 
+        # A typed pi. An open Pi keeps the task, so this one only gets the prompt and theme.
+        default_shell(tmp)
+        mx('set-option', '-g', 'default-shell', shutil.which('zsh'))
+        (tmp / 'data/source-first/pi-vim-0.16.0/package').mkdir(parents=True)
+        (tmp / 'data/source-first/pi-vim-0.16.0/package/index.ts').touch()
+        adapter = run(LAUNCHER, '--setup-pi').split(': ')[1]
+        look = ['--theme', str(ROOT / 'source-first/source-first-mocha.json'), '--use-theme', 'source-first-mocha',
+                '--extension', adapter]
+        pair = mx('display-message', '-pt', source, '#{@sf-pair}')
+
+        def option(pane, name):
+            return mx('display-message', '-pt', pane, '#{' + name + '}')
+
+        def typed(line, *place):
+            pane = opened(*(place or ('-', 'Open below')), ENTER)
+            until(lambda: 'zsh>' in show(pane), 'no zsh prompt')
+            (tmp / 'pi.args').unlink(missing_ok=True)
+            client.press(*line, ENTER)
+            until(lambda: 'PI-READY' in show(pane), 'pi did not start')
+            return pane, (tmp / 'pi.args').read_text().splitlines()
+
+        shell, args = typed('''pi --continue "two  words" '$x' @a''')
+        assert args == ['', *look, '--continue', 'two  words', '$x', '@a'], args
+        assert not at(shell)[1] and at(lead)[1] == 'PI'
+        mx('kill-pane', '-t', shell)
+        # Without one, it becomes the task's Pi: same process, same pair, same exit and restart.
+        mx('kill-pane', '-t', lead)
+        for line in ('(pi)', 'sleep 60 & pi', 'cd /; pi'):
+            shell, args = typed(line)
+            assert args == ['', *look] and not at(shell)[1], (line, args)
+            assert ('is not linked to the task' in show(shell)) == line.startswith('cd'), show(shell)
+            mx('kill-pane', '-t', shell)
+        lead = opened('|', 'Open right', ENTER)
+        until(lambda: 'zsh>' in show(lead), 'no zsh prompt')
+        pid = option(lead, 'pane_pid')
+        (tmp / 'pi.args').unlink()
+        client.press(*'pi --model x', ENTER)
+        until(lambda: 'PI-READY' in show(lead), 'pi did not start')
+        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *look, '--model', 'x']
+        assert option(lead, 'pane_pid') == pid and at(lead)[1] == 'PI', panes()
+        assert run(LAUNCHER, '--fleet').splitlines()[1].startswith('unavailable'), 'the fleet does not know this Pi'
+        menu('-', 'Open below')
+        assert b'Go to Pi' in client.seen
+        client.press(ESC)
+        client.pump(.6)
+        (tmp / 'pi.args').unlink()
+        os.kill(int(pid), signal.SIGKILL)
+        until(lambda: 'Ctrl-S r restarts' in show(lead), 'the pane vanished with its Pi')
+        client.press(PREFIX, 'r')
+        until(lambda: (tmp / 'pi.args').exists() and 'PI-READY' in show(lead), 'Pi did not come back')
+        assert (tmp / 'pi.args').read_text().splitlines() == [pair, *look, '--continue']
+        assert [row[1] for row in panes()].count('PI') == 1 and at(lead)[1] == 'PI'
+        # Two shells at once still make one Pi.
+        mx('kill-pane', '-t', lead)
+        shells = [opened('-', 'Open below', ENTER) for _ in range(2)]
+        for shell in shells:
+            until(lambda: 'zsh>' in show(shell), 'no zsh prompt')
+        for shell in shells:
+            mx('send-keys', '-t', shell, 'pi', 'Enter')
+        until(lambda: all('PI-READY' in show(shell) for shell in shells), 'pi did not start twice')
+        assert sorted(row[1] for row in panes()) == ['', 'PI', 'SOURCE'], panes()
+        mx('kill-pane', '-t', next(row[0] for row in panes() if not row[1]))
+        # A plain window has no task to join.
+        shell, args = typed('pi', 'o', 'New window')
+        assert args == ['', *look] and not option(shell, '@sf-role') and not option(shell, '@sf-pair')
+        mx('kill-pane', '-t', shell)
+        mx('set-option', '-g', 'default-shell', '/bin/sh')
+        print('PASS: a typed pi becomes the task\'s Pi once, survives a restart, and otherwise only gets the look')
+
         # Plain windows offer no Pi, are not mistaken for tasks and do not alarm the fleet.
         home = mx('list-clients', '-F', '#{window_id}')
         before = shape()
@@ -362,6 +448,73 @@ def exercise(tmp):
             subprocess.run(['tmux', '-S', str(sock), 'kill-server'], env=env, check=False)
 
 
+def linked(tmp):
+    """Type pi in a task's shell pane: a real Neovim must be able to stage code to it."""
+    for name in ('home', 'agent', 'checkout'):
+        (tmp / name).mkdir()
+    provider = dict(baseUrl='http://127.0.0.1:9/v1', api='openai-completions', apiKey='unused', models=[dict(id='no-send')])
+    (tmp / 'agent/models.json').write_text(json.dumps(dict(providers=dict(loopback=provider))))
+    (tmp / 'agent/settings.json').write_text(json.dumps(dict(defaultProvider='loopback', defaultModel='no-send')))
+    (tmp / 'checkout/demo.txt').write_text('first line\nsecond line\n')
+    env = dict(PATH=f'{LAUNCHER.parent}:{os.environ["PATH"]}', HOME=str(tmp / 'home'), LANG='en_US.UTF-8',
+               TERM='xterm-256color', COLORTERM='truecolor', SHELL=shutil.which('zsh'),
+               XDG_STATE_HOME=str(tmp / 'state'), XDG_DATA_HOME=str(tmp / 'data'), XDG_CACHE_HOME=str(tmp / 'cache'),
+               XDG_CONFIG_HOME=str(tmp / 'config'), PI_CODING_AGENT_DIR=str(tmp / 'agent'), PI_OFFLINE='1',
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', npm_config_offline='true',
+               npm_config_cache=os.environ.get('npm_config_cache') or str(Path.home() / '.npm'))
+    default_shell(tmp)
+    sock = tmp / 'state/source-first/tmux.sock'
+
+    def mx(*args):
+        return subprocess.check_output(['tmux', '-S', str(sock), *args], env=env, text=True).rstrip()
+
+    def wait(pane, *texts):
+        end = time.monotonic() + 25
+        while not all(text in mx('capture-pane', '-pt', pane) for text in texts):
+            assert time.monotonic() < end, f'{texts} not shown\n' + mx('capture-pane', '-pt', pane)
+            time.sleep(.1)
+
+    def keys(pane, *seq):
+        mx('send-keys', '-t', pane, *seq)
+        time.sleep(.2)
+
+    try:
+        for args in (['--setup-pi'], ['--detach', tmp / 'checkout']):
+            subprocess.run([LAUNCHER, *args], env=env, check=True, stdout=subprocess.DEVNULL)
+        source, lead = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()
+        wait(lead, 'INSERT')
+        mx('kill-pane', '-t', lead)
+        # What the menu's Shell item runs.
+        shell = mx('split-window', '-hP', '-F', '#{pane_id}', '-t', source, '-c', str(tmp / 'checkout'))
+        mx('set-option', '-p', '-t', shell, 'remain-on-exit', 'off')
+        wait(shell, 'zsh>')
+        keys(shell, 'pi', 'Enter')
+        wait(shell, 'INSERT')
+        keys(source, ':e demo.txt', 'Enter')
+        keys(source, 'Space', 'p', 'a')
+        wait(shell, '1 staged · demo.txt:1')
+        assert mx('display-message', '-pt', shell, '#{E:@sf-live} #{@sf-state} #{pane_active}') == '1 idle 1'
+        listing = subprocess.check_output([LAUNCHER, '--fleet'], env=env, text=True)
+        assert 'idle' in listing.splitlines()[1], listing
+        # Pi's own exit keeps the pane; restarting brings the Vim prompt and the link back.
+        keys(shell, 'F6', 'd')
+        keys(shell, 'C-d')
+        wait(shell, 'Ctrl-S r restarts')
+        mx('respawn-pane', '-t', shell)
+        wait(shell, 'INSERT')
+        keys(source, 'j', 'Space', 'p', 'a')
+        wait(shell, '1 staged · demo.txt:2')
+        print('PASS: a real Neovim stages code to a typed real Pi, also after a restart')
+    finally:
+        if sock.exists():
+            pids = mx('list-panes', '-a', '-F', '#{pane_pid}').splitlines()
+            subprocess.run(['tmux', '-S', str(sock), 'kill-server'], env=env, check=False)
+            end = time.monotonic() + 3
+            while time.monotonic() < end and subprocess.run(['ps', '-p', ','.join(pids)], stdout=subprocess.DEVNULL).returncode == 0:
+                time.sleep(.05)
+
+
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='sf-open.', dir='/tmp') as temp:
-        exercise(Path(temp).resolve())
+    for part in (exercise, linked):
+        with tempfile.TemporaryDirectory(prefix='sf-open.', dir='/tmp') as temp:
+            part(Path(temp).resolve())

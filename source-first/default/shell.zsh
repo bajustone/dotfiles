@@ -9,4 +9,32 @@ if command -v source-first >/dev/null && [[ -e ~/.config/nvim-source-first/init.
     local dir
     dir=$(zoxide query -- "$@") && source-first "$dir"
   }
+
+  # pi opens with the Source First prompt and theme. In a task window without a Pi it
+  # takes over this pane and becomes the task's. source-first only says how to start it,
+  # so when that fails, or this is not a conversation in a terminal, you get plain Pi.
+  alias pi-old='command pi'
+  function pi {
+    local plan shell=$$
+    local -a added
+    if [[ -t 0 && -t 1 ]]; then
+      # Only the pane's own shell can be replaced: not a subshell, nor one with jobs to lose.
+      (( ZSH_SUBSHELL || $#jobstates )) && shell=0
+      plan=$(source-first --typed-pi $shell "$@") && added=(${(f)plan})
+      [[ $added[1] == SOURCE_FIRST_PAIR=* ]] && exec env $added[1] pi "${(@)added[2,-1]}" "$@"
+    fi
+    command pi "${added[@]}" "$@"
+  }
+  # The pair belongs to one Neovim and one Pi, never to a shell opened inside them.
+  unset SOURCE_FIRST_PAIR
+  # After such a Pi exits, Ctrl-S r brings this shell back; continue the conversation.
+  # Type it at the first prompt: until then a prompt theme may still hold the terminal.
+  if [[ $TMUX == */source-first/tmux.sock,* && $(tmux display-message -p -t "$TMUX_PANE" '#{@sf-role} #{pane_pid}') == "PI $$" ]]; then
+    function _source_first_again {
+      add-zle-hook-widget -d line-init _source_first_again
+      BUFFER='pi --continue'
+      zle .accept-line
+    }
+    autoload -Uz add-zle-hook-widget && add-zle-hook-widget line-init _source_first_again
+  fi
 fi

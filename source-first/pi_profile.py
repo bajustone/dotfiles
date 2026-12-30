@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -13,6 +14,9 @@ INTEGRITY = 's8dH2R4OOmviGi5TvcqMk/N4obBPxbQZhucVmfMShxPu+uHJMu5nIs8f13wH5BIMz6m
 DATA = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share').resolve() / 'source-first'
 PACKAGE = DATA / f'pi-vim-{VERSION}'
 SOURCE = Path(__file__).with_name('pi')
+# Pi 1.12's own commands, and the options that print something instead of opening the terminal UI.
+COMMANDS = ('install', 'remove', 'uninstall', 'update', 'list', 'config', 'auth', 'mcp')
+PRINTS = ('-p', '--print', '--mode', '--export', '--list-models', '-h', '--help', '-v', '--version')
 FILES = ('profile.ts', 'context.ts', 'agents.ts', 'places.ts', 'engine.ts', 'look.ts', 'modal.ts')
 
 
@@ -43,6 +47,28 @@ def arguments(env):
     if not installed():
         raise SystemExit(f'source-first: Pi prompt {status(env)}')
     return ['--extension', extension()]
+
+
+def typed(args, theme):
+    """What to add when you type pi with these arguments; nothing means plain Pi."""
+    options = args[:args.index('--')] if '--' in args else args
+    command = args[2:] if args[:1] == ['--agent-dir'] else args
+    # Without extensions you asked for Pi's own prompt; so does the bypass.
+    if (command and command[0] in COMMANDS or os.environ.get('SOURCE_FIRST_NATIVE_PI') == '1'
+            or any(option in options for option in (*PRINTS, '-ne', '--no-extensions'))):
+        return []
+    if not installed():
+        print('source-first: Pi\'s Vim prompt is missing or outdated, so this is plain Pi; '
+              'run source-first --setup-pi', file=sys.stderr)
+        return []
+    added = []
+    # Your theme wins. Your extensions load beside the prompt, unless they are the prompt:
+    # a terminal can replay the full command line of an earlier Pi.
+    if not any(option in options for option in ('--theme', '--use-theme', '--no-themes')):
+        added += ['--theme', theme, '--use-theme', theme.stem]
+    if not any(option.startswith(f'{DATA}/pi-vim-') for option in options):
+        added += ['--extension', extension()]
+    return added
 
 
 def install():

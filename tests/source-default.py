@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shutil
 import signal
@@ -68,6 +69,9 @@ def exercise(tmp):
     for name in ('pi', 'nvim'):
         (stubs / name).write_text(f'#!/bin/sh\necho {name.upper()}-READY\nexec cat\n')
         (stubs / name).chmod(0o755)
+    # In a shell, show what pi was given and return to the prompt.
+    (stubs / 'pi').write_text('#!/bin/sh\nif [ -n "$PI_ONCE" ]; then printf "pi"; printf "[%s]" "$SOURCE_FIRST_PAIR" "$@"; echo " end"; exit; fi\n'
+                              'echo PI-READY\nexec cat\n')
     (chosen / 'nvim').write_text('#!/bin/sh\necho CHOSEN-NVIM\nexec cat\n')
     (chosen / 'nvim').chmod(0o755)
     for name in ('tmux', 'git', 'fzf', 'python3', 'ghostty', 'zoxide'):
@@ -186,6 +190,63 @@ def exercise(tmp):
         second.press('print -r -- app=$NVIM_APPNAME', '\r')
         second.wait('app=nvim-source-first')
         print('PASS: nvim and jt point at Source First in a new shell')
+
+        # A typed pi is a conversation with the Source First look; everything else is plain Pi.
+        shell = Window({**{k: v for k, v in bare.items() if k != 'SOURCE_FIRST_NATIVE_PI'},
+                        'PI_ONCE': '1', 'SOURCE_FIRST_PAIR': 'f' * 32}, '/bin/zsh', '-il')
+        windows.append(shell)
+        shell.wait('ready>')
+
+        def typed(line, *expected, absent=()):
+            shell.press(line, '\r')
+            for text in expected:
+                shell.wait(text)
+            assert not [text for text in absent if text.encode() in shell.seen], shell.seen
+            shell.pump(.2)
+
+        typed('pi --continue', 'missing or outdated', 'pi[][--continue] end')
+        package = home / '.local/share/source-first/pi-vim-0.16.0/package'
+        package.mkdir(parents=True)
+        (package / 'index.ts').touch()
+        adapter = subprocess.check_output([LAUNCHER, '--setup-pi'], env=env, text=True).strip().split(': ')[1]
+        theme = f'[--theme][{ROOT}/source-first/source-first-mocha.json][--use-theme][source-first-mocha]'
+        prompt = f'[--extension][{adapter}]'
+        shell.press('stty cols 2000', '\r')  # keep long lines whole
+        typed('pi', f'pi[]{theme}{prompt} end')
+        typed('pi --session "a  b.jsonl" --model x:high -- @f "-p" "it\'s \\$x"',
+              f'pi[]{theme}{prompt}[--session][a  b.jsonl][--model][x:high][--][@f][-p][it\'s $x] end')
+        # Yours come first: another theme, your own extensions, or none.
+        typed('pi --use-theme light', f'pi[]{prompt}[--use-theme][light] end')
+        typed('pi -e ./mine.ts', f'pi[]{theme}{prompt}[-e][./mine.ts] end')
+        typed(f'pi --extension {adapter} --session s', f'pi[]{theme}[--extension][{adapter}][--session][s] end')
+        typed('pi -ne', 'pi[][-ne] end')
+        for line in ('install npm:x', 'remove x', 'uninstall x', 'update', 'list', 'config -l', 'auth login x', 'mcp list',
+                     '--agent-dir d list', '-p hi', '--model x --print hi', '--mode json hi', '--export a b', '--list-models',
+                     '--help', '-h', '--version', '-v'):
+            typed(f'pi {line}', 'pi[][' + line.replace(' ', '][') + '] end')
+        typed('pi hi | /bin/cat', 'pi[][hi] end')
+        typed('pi hi < /dev/null', 'pi[][hi] end')
+        typed('pi-old hi', 'pi[][hi] end')
+        typed('command pi hi', 'pi[][hi] end')
+        typed('SOURCE_FIRST_NATIVE_PI=1 pi hi', 'pi[][hi] end')
+        # An outdated adapter, and a Source First that fails or never answers, still leave you Pi.
+        os.rename(adapter, adapter + '.old')
+        typed('pi hi', 'missing or outdated', 'pi[][hi] end', absent=['Traceback'])
+        os.rename(adapter + '.old', adapter)
+        for body in ('echo --junk; exit 1', 'kill -ALRM $$'):
+            (home / 'broken').mkdir(exist_ok=True)
+            (home / 'broken/source-first').write_text(f'#!/bin/sh\n{body}\n')
+            (home / 'broken/source-first').chmod(0o755)
+            typed('PATH="$HOME/broken:$PATH" pi hi', 'pi[][hi] end')
+        # Pi may add commands; a new one must not be taken for a prompt.
+        if shutil.which('pi'):
+            text = subprocess.run(['pi', '--help'], env=dict(env, PATH=os.environ['PATH'], PI_OFFLINE='1'),
+                                  text=True, capture_output=True, stdin=subprocess.DEVNULL).stdout
+            known = subprocess.check_output([sys.executable, '-c', 'import pi_profile; print(*pi_profile.COMMANDS)'],
+                                            env=dict(env, PYTHONPATH=str(ROOT / 'source-first')), text=True).split()
+            commands = set(re.findall(r'^  pi ([a-z]+)\b', text, re.M))
+            assert 'install' in commands and commands <= set(known), commands
+        print('PASS: a typed pi has the Source First look, keeps your arguments, and is plain Pi for everything else')
 
         # Broken in different ways, you must still get a shell.
         broken = window(dict(bare, XDG_STATE_HOME='/dev/null/nowhere'))

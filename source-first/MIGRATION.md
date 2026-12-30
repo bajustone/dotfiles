@@ -172,7 +172,7 @@ Do not use `git reset --hard`, `git clean`, `git worktree remove --force`, or a 
 
 ## Make it the default
 
-Once the checks above pass: `source-first --default on`. See [the README](README.md#make-it-the-default) for what changes. `source-first --default off` is the first step of going back.
+Once the checks above pass: `source-first --default on`. See [the README](README.md#make-it-the-default) for what changes. In a new shell, `nvim`, `jt` and [`pi`](README.md#type-pi) then open the Source First versions; `nvim-old` and `pi-old` start your previous ones. `source-first --default off` is the first step of going back.
 
 ## Go back
 

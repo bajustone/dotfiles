@@ -1,4 +1,4 @@
-"""Make Source First what Ghostty, nvim and jt open, or put things back."""
+"""Make Source First what Ghostty, nvim, pi and jt open, or put things back."""
 
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ def state():
     path = ghostty()
     lines = path.read_text().splitlines() if path.is_file() else []
     return [('Ghostty windows', LINE in lines, path)] + [
-        (label, linked(link, target), link) for label, (link, target) in zip(('nvim', 'shell (jt)'), LINKS)]
+        (label, linked(link, target), link) for label, (link, target) in zip(('nvim', 'shell (jt, pi)'), LINKS)]
 
 
 def show():
@@ -74,7 +74,7 @@ def on():
         if not linked(link, target):
             link.symlink_to(os.path.relpath(target, link.parent.resolve()))
     show()
-    print('\nNew Ghostty windows use it after Cmd-Shift-, (reload) or a restart. Open a new shell for nvim and jt.')
+    print('\nNew Ghostty windows use it after Cmd-Shift-, (reload) or a restart. Open a new shell for nvim, pi and jt.')
 
 
 def off():

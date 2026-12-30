@@ -32,11 +32,22 @@ source-first --default off      # puts everything back
 | Open a Ghostty window | Your last workspace. If one is already on screen, the project picker, so two windows never mirror each other. |
 | Press `Esc` in that picker, or detach with `Ctrl-S d` | A normal shell in the same window |
 | `nvim`, `vi`, `vim`, `git commit` | The Source First editor. `nvim-old` starts your previous one. |
+| `pi` | Pi with the Vim prompt and theme. [More](#type-pi) |
 | `jt NAME` | That project in Source First |
 
 It adds one line to your own Ghostty config and two links, `~/.config/nvim-source-first` and `~/.zsh/90-source-first.zsh`. It does not edit your zsh, tmux or Neovim files, and it stops before changing anything if something of yours is in the way. If Source First cannot start, the window says so and gives you a normal shell. Plain `tmux` still starts your normal tmux, and sessions already running there are not affected. Undo history and recent files are kept separately from your previous Neovim.
 
 On another machine, run it once after `--setup-editor` and `--setup-pi`.
+
+### Type `pi`
+
+In any shell, `pi` starts with the Source First prompt and theme. Your arguments work as usual, and conversations stay where Pi normally keeps them. `pi-old` starts plain Pi.
+
+**In a task window whose Pi pane is closed, it becomes that task's Pi**, in the pane you typed it in. `Space pa` reaches it, and the title row and tab show its state. The shell is replaced: when Pi exits, `Ctrl-S r` continues the conversation and `Ctrl-S x` closes the pane. This needs a shell opened from the menu in the task's own directory, without background jobs. Otherwise, or if the task already has a Pi, you get a separate one that is not linked to Neovim.
+
+`Ctrl-S |` then `p` continues the *task's* saved conversation instead. Use that to pick up where a closed Pi pane left off.
+
+Plain Pi still runs for commands such as `pi install`, `--print`, `--mode`, `--help` and `--no-extensions`, in pipes and scripts, and if the prompt is missing or outdated; `source-first --setup-pi` fixes that. A `--theme` of yours replaces the Source First one, and an `--extension` loads beside the prompt.
 
 ## Visual profile
 

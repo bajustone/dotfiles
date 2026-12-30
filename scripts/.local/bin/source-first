@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -201,34 +202,51 @@ def prepare(tmux, tools, root, task, env):
     return result.strip()
 
 
-def reopen(tmux, tools, program, side, origin, env):
-    """Focus this task's Pi or Neovim, or put a missing one beside the origin pane."""
-    _, sid, wid, origin_pane = origin.split('|')
+def task_window(tmux, target, env):
+    """A task window's panes and checkout, once everything recorded still matches."""
     fmt = '\t'.join('#{' + field + '}' for field in (
         'session_id', 'session_name', '@sf-root', '@sf-project', '@sf-task', '@sf-pair',
         'pane_id', '@sf-role', '@sf-context', 'pane_start_path'))
     rows = [row.split('\t') for row in
-            subprocess.check_output([*tmux, 'list-panes', '-t', wid, '-F', fmt], text=True, env=env).splitlines()]
-    session, name, root, project, task, pair, *_ = rows[0]
+            subprocess.check_output([*tmux, 'list-panes', '-t', target, '-F', fmt], text=True, env=env).splitlines()]
+    _, name, root, project, task, *_ = rows[0]
     if not task:
         sys.exit('source-first: Pi and Neovim belong to a task window; Ctrl-S o opens a new task')
     root, task = projects.resolve(Path(root), task, WORKTREES, env)
-    if session != sid or not projects.identity(root) == name == project:
+    if not projects.identity(root) == name == project:
         sys.exit('source-first: this window no longer matches its project')
-    role = {'pi': 'PI', 'nvim': 'SOURCE'}[program]
     path = projects.checkout(root, task, WORKTREES, env, create=False)
     # A pane swapped in from another task keeps its role but not this checkout.
     if any(row[7] and row[9] != str(path) for row in rows):
         sys.exit('source-first: a pane here belongs to another task; swap it back first')
+    return rows, name, task, path
+
+
+def pairing(rows):
+    """The window's pair, and whether it is new, so that a running Neovim does not have it."""
+    # Windows from before @sf-pair was recorded: a live Pi still publishes it.
+    known = rows[0][5] or next((row[8].split(':')[0] for row in rows if row[7] == 'PI'), '')
+    pair = known if re.fullmatch('[0-9a-f]{32}', known) else secrets.token_hex(16)
+    return pair, pair != known and any(row[7] == 'SOURCE' for row in rows)
+
+
+UNPAIRED = 'Pi is open, but this Neovim predates pairing. To share source: :qa, Ctrl-S x, then Ctrl-S | e'
+
+
+def reopen(tmux, tools, program, side, origin, env):
+    """Focus this task's Pi or Neovim, or put a missing one beside the origin pane."""
+    _, sid, wid, origin_pane = origin.split('|')
+    rows, name, task, path = task_window(tmux, wid, env)
+    if rows[0][0] != sid:
+        sys.exit('source-first: this window no longer matches its project')
+    role = {'pi': 'PI', 'nvim': 'SOURCE'}[program]
     found = [row[6] for row in rows if row[7] == role]
     if len(found) > 1:
         sys.exit(f'source-first: this window has more than one {role} pane')
     if found:
         subprocess.run([*tmux, 'select-pane', '-t', found[0]], check=True, env=env)
         return
-    # Windows from before @sf-pair was recorded: a live Pi still publishes it.
-    known = pair or next((row[8].split(':')[0] for row in rows if row[7] == 'PI'), '')
-    pair = known if re.fullmatch('[0-9a-f]{32}', known) else secrets.token_hex(16)
+    pair, unpaired = pairing(rows)
     # Continue the task's own conversation; --session-dir keeps others out of reach.
     command = [*conversation(tools, name, task, pair), '--continue'] if program == 'pi' else editor(tools, pair)
     size = {'pi': '36%', 'nvim': '64%'}[program] if side == 'right' else '50%'
@@ -239,8 +257,52 @@ def reopen(tmux, tools, program, side, origin, env):
         ';', 'set-option', '-p', '@sf-role', role,
         ';', 'set-option', '-w', '@sf-pair', pair,
     ], check=True, env=env)
-    if pair != known and any(row[7] == 'SOURCE' for row in rows):
-        sys.exit('Pi is open, but this Neovim predates pairing. To share source: :qa, Ctrl-S x, then Ctrl-S | e')
+    if unpaired:
+        sys.exit(UNPAIRED)
+
+
+def claim(shell):
+    """Make the shell's pane its task's Pi if there is none, and return the pair for it."""
+    pane, git, tmux = os.environ.get('TMUX_PANE', ''), shutil.which('git'), shutil.which('tmux')
+    if not (os.environ.get('TMUX') and pane and git and tmux and shutil.which('pi')) or \
+            Path(os.environ['TMUX'].rsplit(',', 2)[0]).resolve() != SOCKET:
+        return None
+    env, tmux = workspace_environment(git), [tmux, '-u', '-S', str(SOCKET)]
+    # Pi must replace the pane's own process: the source link checks its PID.
+    if output(*tmux, 'display-message', '-p', '-t', pane, '#{?@sf-task,#{pane_pid},}') != shell:
+        return None
+    with (STATE / 'launch.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows, _, _, path = task_window(tmux, pane, env)
+        # This pane can have the role already: its Pi exited and Ctrl-S r brought the shell back.
+        if any(row[7] == 'PI' and row[6] != pane for row in rows):
+            return None
+        # The fleet and the menus know a pane's task by the directory it started in.
+        if Path.cwd() != path or [row[9] for row in rows if row[6] == pane] != [str(path)]:
+            sys.exit(f'source-first: this shell is not in, or did not start in, {path}')
+        pair, unpaired = pairing(rows)
+        # Without its own remain-on-exit the pane stays after Pi exits, like the launcher's.
+        subprocess.run([*tmux, 'set-option', '-p', '-t', pane, '@sf-role', 'PI',
+                        ';', 'set-option', '-pu', '-t', pane, 'remain-on-exit',
+                        ';', 'set-option', '-w', '-t', pane, '@sf-pair', pair], check=True, env=env)
+    if unpaired:
+        print(UNPAIRED, file=sys.stderr)
+    return pair
+
+
+def typed_pi(shell, args):
+    """Tell default/shell.zsh how to start a typed pi: a pair if it takes over the pane, then arguments."""
+    # The shell starts plain Pi if no answer comes, so never wait long for a lock or tmux.
+    signal.alarm(5)
+    added = pi_profile.typed(args, THEME)
+    if not added:
+        return
+    try:
+        pair = claim(shell)
+    except (SystemExit, OSError, subprocess.CalledProcessError) as error:
+        print(f'{error}\nsource-first: so this Pi is not linked to the task', file=sys.stderr)
+        pair = None
+    print(*(['SOURCE_FIRST_PAIR=' + pair] if pair else []), *added, sep='\n')
 
 
 def clients(tmux):
@@ -262,12 +324,14 @@ def current_origin(tmux):
 
 
 def main():
+    if sys.argv[1:2] == ['--typed-pi']:  # before argparse, which would read Pi's own options
+        return typed_pi(sys.argv[2], sys.argv[3:])
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--setup-pi', action='store_true', help='install the pinned Vim prompt package for this profile')
     mode.add_argument('--setup-editor', action='store_true', help='install the pinned source runtime from the local cache')
     mode.add_argument('--doctor', action='store_true', help='check the toolchain without starting a workspace')
-    mode.add_argument('--default', choices=('on', 'off', 'status'), help='what Ghostty, nvim and jt open')
+    mode.add_argument('--default', choices=('on', 'off', 'status'), help='what Ghostty, nvim, pi and jt open')
     mode.add_argument('--detach', action='store_true', help='prepare without changing focus')
     mode.add_argument('--ghostty', action='store_true', help='open a new isolated Ghostty instance')
     action = parser.add_mutually_exclusive_group()
