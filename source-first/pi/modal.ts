@@ -29,9 +29,10 @@ export function sides(left: string, right: string, width: number) {
   return left + " ".repeat(Math.max(0, width - visibleWidth(left) - visibleWidth(right))) + right;
 }
 
-/** The launcher names a session PROJECT-FINGERPRINT/TASK. Any other name was chosen by hand. */
+/** The launcher names a session PROJECT-FINGERPRINT/TASK. A typed pi keeps its session's name and
+    gets the task it joined from the environment. Any other name was chosen by hand. */
 export function route(ctx: ExtensionContext) {
-  const named = ctx.sessionManager.getSessionName()?.match(/^(.+)-[0-9a-f]{12}\/(?:.*\/)?([^/]+)$/);
+  const named = (process.env.SOURCE_FIRST_LEAD ?? ctx.sessionManager.getSessionName())?.match(/^(.+)-[0-9a-f]{12}\/(?:.*\/)?([^/]+)$/);
   const folder = clean(basename(ctx.cwd)) || "main";
   return { project: named ? clean(named[1]) : folder, lead: "pi:" + (named ? clean(named[2]) : folder) };
 }

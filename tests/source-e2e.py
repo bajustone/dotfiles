@@ -306,15 +306,15 @@ def exercise(tmp, tree, runtime):
         wait('main:SOURCE', 'Disk changed. Compare')
         assert demo.read_text() == external
         terminal.press(*' gd')
-        wait('main:SOURCE', ' M !  demo.txt')
+        wait('main:SOURCE', '› demo.txt    not staged', 'disk changed')
         terminal.press('v')
         wait('main:SOURCE', 'HEAD → disk', 'Unsaved draft excluded', '+agent rewrite')
         terminal.press('b')
         wait('main:SOURCE', 'Disk → draft', '-agent rewrite', '+agent line + unsaved')
         terminal.press('q')
-        wait('main:SOURCE', ' M !  demo.txt')
+        wait('main:SOURCE', '› demo.txt    not staged', 'disk changed')
         terminal.press('q')
-        until('drawer closed', lambda: 'XY index/disk' not in screen('main:SOURCE'))
+        until('drawer closed', lambda: 'b compares the two' not in screen('main:SOURCE'))
         assert demo.read_text() == external
         print('PASS: guarded write refused, both sides of the conflict reviewed')
 

@@ -89,7 +89,7 @@ def workspace_environment(git):
                 'VIM', 'VIMRUNTIME', 'VIMINIT', 'PI_CODING_AGENT', 'PI_SESSION_FILE',
                 'PI_SESSION_ID', 'PI_INTERCOM_SESSION_ID', 'PI_MODEL', 'PI_PROVIDER',
                 'PI_REASONING_LEVEL', 'PI_CODING_AGENT_SESSION_DIR', 'PI_PACKAGE_DIR',
-                'SOURCE_FIRST_NATIVE_PI', 'SOURCE_FIRST_PAIR'):
+                'SOURCE_FIRST_NATIVE_PI', 'SOURCE_FIRST_PAIR', 'SOURCE_FIRST_LEAD'):
         env.pop(key, None)
     return env
 
@@ -262,7 +262,7 @@ def reopen(tmux, tools, program, side, origin, env):
 
 
 def claim(shell):
-    """Make the shell's pane its task's Pi if there is none, and return the pair for it."""
+    """Make the shell's pane its task's Pi if there is none, and return its pair and name."""
     pane, git, tmux = os.environ.get('TMUX_PANE', ''), shutil.which('git'), shutil.which('tmux')
     if not (os.environ.get('TMUX') and pane and git and tmux and shutil.which('pi')) or \
             Path(os.environ['TMUX'].rsplit(',', 2)[0]).resolve() != SOCKET:
@@ -273,7 +273,7 @@ def claim(shell):
         return None
     with (STATE / 'launch.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        rows, _, _, path = task_window(tmux, pane, env)
+        rows, name, task, path = task_window(tmux, pane, env)
         # This pane can have the role already: its Pi exited and Ctrl-S r brought the shell back.
         if any(row[7] == 'PI' and row[6] != pane for row in rows):
             return None
@@ -287,22 +287,22 @@ def claim(shell):
                         ';', 'set-option', '-w', '-t', pane, '@sf-pair', pair], check=True, env=env)
     if unpaired:
         print(UNPAIRED, file=sys.stderr)
-    return pair
+    return ['SOURCE_FIRST_PAIR=' + pair, f'SOURCE_FIRST_LEAD={name}/{task}']
 
 
 def typed_pi(shell, args):
-    """Tell default/shell.zsh how to start a typed pi: a pair if it takes over the pane, then arguments."""
+    """Tell default/shell.zsh how to start a typed pi: two variables if it takes over the pane, then arguments."""
     # The shell starts plain Pi if no answer comes, so never wait long for a lock or tmux.
     signal.alarm(5)
     added = pi_profile.typed(args, THEME)
     if not added:
         return
     try:
-        pair = claim(shell)
+        joined = claim(shell)
     except (SystemExit, OSError, subprocess.CalledProcessError) as error:
         print(f'{error}\nsource-first: so this Pi is not linked to the task', file=sys.stderr)
-        pair = None
-    print(*(['SOURCE_FIRST_PAIR=' + pair] if pair else []), *added, sep='\n')
+        joined = None
+    print(*(joined or []), *added, sep='\n')
 
 
 def clients(tmux):

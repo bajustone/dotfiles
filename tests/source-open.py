@@ -492,7 +492,7 @@ def linked(tmp):
         wait(shell, 'INSERT')
         keys(source, ':e demo.txt', 'Enter')
         keys(source, 'Space', 'p', 'a')
-        wait(shell, '1 staged · demo.txt:1')
+        wait(shell, 'CODE  demo.txt:1 ', '1 staged · F6', 'To pi:main')
         assert mx('display-message', '-pt', shell, '#{E:@sf-live} #{@sf-state} #{pane_active}') == '1 idle 1'
         listing = subprocess.check_output([LAUNCHER, '--fleet'], env=env, text=True)
         assert 'idle' in listing.splitlines()[1], listing
@@ -503,7 +503,7 @@ def linked(tmp):
         mx('respawn-pane', '-t', shell)
         wait(shell, 'INSERT')
         keys(source, 'j', 'Space', 'p', 'a')
-        wait(shell, '1 staged · demo.txt:2')
+        wait(shell, 'CODE  demo.txt:2 ', '1 staged · F6', 'To pi:main')
         print('PASS: a real Neovim stages code to a typed real Pi, also after a restart')
     finally:
         if sock.exists():

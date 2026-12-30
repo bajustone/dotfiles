@@ -81,6 +81,22 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
+# Answers like pi-subagents, so the agent row and its pop-up have something to show.
+AGENTS = '''const rpc = "subagents:rpc:v1:";
+export default function (pi) {
+  let id;
+  pi.on("session_start", (_, ctx) => { id = ctx.sessionManager.getSessionId(); });
+  pi.events.on(rpc + "request", r => {
+    const data = {
+      ping: { version: 1, session: { sessionId: id }, capabilities: { fleetStatus: { version: 1 } } },
+      status: { fleet: { version: 1, totalActive: 1, entries: [{ key: "k", agent: "reviewer", model: "gpt-6.3-astra", effort: "high",
+        goal: "Inspect loadReceipt()", activity: "Open the relevant source.", startedAt: 1, tokens: { total: 1200 } }] },
+        asyncSnapshot: { version: 1, runs: [] } },
+    }[r.method];
+    pi.events.emit(rpc + "reply:" + r.requestId, { version: 1, requestId: r.requestId, success: true, data });
+  });
+}
+'''
 PALETTE = ['#45475a', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#cba6f7', '#94e2d5', '#a6adc8',
            '#9ba1ba', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#cba6f7', '#94e2d5', '#bac2de']
 
@@ -107,10 +123,10 @@ def page(screen):
                     c = codes.pop(0)
                     if c == 0:
                         style = {}
-                    elif c in (38, 48):
+                    elif c in (38, 48, 58):  # 58 is the underline's own colour
                         kind = codes.pop(0)
                         value = color(codes.pop(0)) if kind == 5 else '#%02x%02x%02x' % tuple(codes.pop(0) for _ in range(3))
-                        style['fg' if c == 38 else 'bg'] = value
+                        style[{38: 'fg', 48: 'bg', 58: 'ul'}[c]] = value
                     elif c in (39, 49):
                         style.pop('fg' if c == 39 else 'bg', None)
                     elif 30 <= c <= 37 or 90 <= c <= 97:
@@ -134,7 +150,7 @@ def page(screen):
             if 7 in style:
                 fg, bg = bg, fg
             css = f'color:{fg};background:{bg}' + ';font-weight:700' * (1 in style) + ';opacity:.6' * (2 in style) + \
-                ';font-style:italic' * (3 in style) + ';text-decoration:underline' * (4 in style)
+                ';font-style:italic' * (3 in style) + f';text-decoration:underline {style.get("ul", "")}' * (4 in style)
             text = ''.join(html.escape(c) if ord(c) < 127 else f'<i>{html.escape(c)}</i>' for c in part)
             out.append(f'<span style="{css}">{text}</span>')
         rows.append('<div>' + ''.join(out) + '</div>')
@@ -163,6 +179,8 @@ def main():
         (tmp / 'agent/models.json').write_text(json.dumps(config))
         (tmp / 'agent/settings.json').write_text(json.dumps(dict(
             defaultProvider='loopback', defaultModel='claude-sonnet-5-6', defaultThinkingLevel='medium', quietStartup='header')))
+        (tmp / 'agent/extensions').mkdir()
+        (tmp / 'agent/extensions/subagents.ts').write_text(AGENTS)
         runtime = sorted((Path.home() / '.local/share/nvim-source-first').glob('runtime-*'))
         data = tmp / 'data/nvim-source-first'
         data.mkdir(parents=True)

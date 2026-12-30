@@ -160,8 +160,10 @@ export default function(pi) {
             while text not in heading():
                 assert time.monotonic() < end, heading()
                 time.sleep(.06)
-        headed('fixture-a')
-        assert ('π main' in heading() or 'pi:main' in heading()) and 'fixture-a' in heading() and '#[fg=#f9e2af]low' in heading(), heading()
+        # The pane's title names the lead. Its model has a row of its own while that fits.
+        headed('π pi:main')
+        wait('fixture-a ▾   low ▾')
+        assert 'fixture-a' not in heading(), heading()
         # The badge leads its own row, the empty box says what it is for, and the
         # bottom row names the recipient instead of tokens and cost.
         rows = screen().split('\n')
@@ -224,7 +226,7 @@ export default function(pi) {
         wait('Review this draft')
         keys('i')
         keys('BTab')
-        headed('#[fg=#f9e2af]medium')
+        wait('fixture-a ▾   medium ▾')
         keys('C-c')
         draft('/')
         wait('Pi  /  commands')
@@ -270,7 +272,7 @@ export default function(pi) {
         keys('C-c')
         confirm('/reload', 'Slash input')
         wait('Reloaded keybindings')
-        wait('ctrl+q/f8 interrupt')
+        wait('Ask about the code.')
         wait(' INSERT')
         confirm('/toolbox grep', 'Slash input')
         wait('› grep')

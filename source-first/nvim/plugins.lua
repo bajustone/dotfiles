@@ -231,7 +231,7 @@ return {
   { 'kdheepak/lazygit.nvim', cmd = 'LazyGit', keys = { cmd('<leader>gl', 'LazyGit', 'Lazygit') } },
   { 'f-person/git-blame.nvim', event = 'VeryLazy', main = 'gitblame', opts = {
     enabled = true, message_template = ' <author> • <date> • <summary>', date_format = '%Y-%m-%d',
-    message_when_not_committed = '', set_extmark_options = { priority = 1 },
+    message_when_not_committed = '', set_extmark_options = { priority = 1, hl_mode = 'combine' },
   }, keys = { cmd('<leader>gb', 'GitBlameToggle', 'Toggle line blame') } },
 
   -- Documents and data

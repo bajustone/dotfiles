@@ -52,10 +52,10 @@ Plain Pi still runs for commands such as `pi install`, `--print`, `--mode`, `--h
 ## Visual profile
 
 - Ghostty uses its built-in Catppuccin Mocha palette with Menlo 13 pt, a mauve cursor and slightly taller cells. Use `--ghostty` to get this profile, rather than the current terminal's settings.
-- tmux shows a readable project, the final four characters of its checkout fingerprint, task, zoom state and focused pane. The full session ID still controls targeting. Check the path in the project picker before switching. Hints shorten below 130 columns and disappear below 90; use `Ctrl-S m` to zoom.
-- Each pane has a title row. Pi's shows its task and state, then the model, effort and context used, and stays put while the conversation scrolls: `π retry needs you … claude-opus-5-6 · high · 27%`. Narrow panes drop the model first. A lead that has stopped, or an older adapter, shows no model.
-- Neovim shows path, the function around the cursor (`send.ts › send()`, from Tree-sitter), file type, read-only and unsaved flags above the buffer. Its lower bar shows mode, checkout branch and position. The branch updates on entry, directory change, return to the editor and completion of a shell command.
-- `source-first-mocha.json` is the shared Pi/Neovim palette. Pi loads it with `--theme` and `--use-theme` for this launch only. Pi retains its native header, footer, model/effort controls and extension system. The optional Vim prompt extends Pi's own editor.
+- The top bar names the project, then one tab per task with its state in colour; the tab you are in is underlined. The checkout fingerprint appears only while two open sessions share a name, and in the pickers. Other projects that need you take the place of the key hints. `ZOOM` and `EXITED` appear only when true.
+- Each pane has a title row, tinted on the pane you are in: `π pi:retry  needs you`. Pi's model, effort and context use sit on a fixed row below it. Context turns peach above 80% and red above 95%. Panes under 20 rows show them in the title instead.
+- Neovim shows the path and the function around the cursor (`send.ts › send()`, from Tree-sitter), with unsaved, read-only and disk-change marks. The row above the status line lists what works right now: share this line or selection with Pi, find references, save, or review the diff. It hides when it would cover your cursor. The status line shows mode, branch and position, then changes and the last check.
+- `source-first-mocha.json` is the shared Pi/Neovim palette. Pi loads it with `--theme` and `--use-theme` for this launch only. Pi keeps its own model and effort controls, dialogs, sessions and extensions; only the drawing of the conversation, prompt and bottom bar changes. Token and cost figures are in `/session`. The look relies on parts of Pi 1.12 that can change: if one no longer fits, that part falls back to Pi's own drawing.
 
 **Upgrading an open workspace:** reattaching does not replace running applications. To try the new UI without closing them, run the following from the dotfiles root, choosing a different trusted checkout. The first command applies tmux settings to the private server only. Existing Pi and Neovim processes keep their current themes.
 
@@ -114,22 +114,28 @@ A shell pane closes when its shell exits. Lazygit closes on success but stays vi
 
 Install once with `source-first --setup-pi`, then check `source-first --doctor`. This fetches **pi-vim 0.16.0** using npm with package scripts disabled, verifies the pinned SHA-512 digest before extraction and installs the editor and a versioned adapter into `${XDG_DATA_HOME:-$HOME/.local/share}/source-first`. Use `npm_config_offline=true` if the package is cached. No global Pi packages, keybinding files or settings are written by the installer. Rerun setup after editing the adapter. New task windows use the updated profile. Reattaching, respawning and `/reload` do not update an old pane's command line.
 
-**Check for the INSERT or NORMAL badge and the review hint before typing.** Without the adapter, including old panes and explicit native mode, Pi's normal Enter can submit immediately. Do not enable another prompt editor in the same Pi process. If an editor conflict is detected, input is blocked; Ctrl-D exits. To opt out, use `SOURCE_FIRST_NATIVE_PI=1 source-first --detach /another/checkout` for a **new** workspace. Extension load failures or Pi upgrades can change input behavior; verify on a disposable draft first.
+**Check for the INSERT or NORMAL badge and `Preview ⇧↵` before typing.** Without the adapter, including old panes and explicit native mode, Pi's normal Enter can submit immediately. Do not enable another prompt editor in the same Pi process. If an editor conflict is detected, input is blocked; Ctrl-D exits. To opt out, use `SOURCE_FIRST_NATIVE_PI=1 source-first --detach /another/checkout` for a **new** workspace. Extension load failures or Pi upgrades can change input behavior; verify on a disposable draft first.
+
+**Reading the conversation:** each tool call is one line, `✓ edit src/pay.ts  +7  +`. `Ctrl-O` or a click opens its output, and a failed call shows its error at once. Attached source folds to one line per item and opens the same way.
+
+**Pop-ups:** the preview, `/` commands, `@` paths, agents, tools, mentioned code and staged source open over the conversation. They only draw: your draft and undo history stay in the prompt.
 
 | Keys in the lead Pi prompt | Action |
 | --- | --- |
 | `Esc` / `i`, `a`, `A` | Dismiss suggestions first, then Normal / Insert. Repeated Esc does not interrupt a run. |
 | `h j k l`, `w b`, `ciw`, `dd`, `u`, `v`, `y`, `p` | Vim motions, changes, undo, selection and the prompt-local register. No OS clipboard mirroring. Paste terminal text in Insert. |
 | Insert `Enter` / native `Ctrl-J` | New line. With suggestions, Enter accepts a completion without sending. If a pane is below, `Ctrl-J` moves there; use `Ctrl-S Ctrl-J` to send the native key. |
-| `Shift-Enter` or Normal `Enter` | Review the expanded draft, including slash input and shell commands. During a run, a regular prompt steers. |
+| `/`, `@` | Commands and paths. Keep typing to filter; Enter completes the choice. Nothing runs before a preview. |
+| `Shift-Enter` or Normal `Enter` | Preview the expanded draft, including slash input and shell commands. During a run, a regular prompt steers. |
 | `Alt-Enter` | Review a follow-up during a run; regular submission when idle. |
-| Review `j/k`, `Ctrl-Y`, `Esc` | Scroll, confirm once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
+| Preview `j/k`, `Ctrl-Y`, `Esc` | Scroll, send once, or return to editing. Repeated Enter does not confirm. Changes to text, recipient, model, effort or idle state invalidate confirmation. |
 | `Ctrl-Q` or `F8` | Explicit Pi interrupt in the prompt or review. Prefer F8 if the terminal intercepts Ctrl-Q. In dialogs use Esc to dismiss first. Native Ctrl-C still clears; double Ctrl-C can exit. |
 | `Ctrl-S Ctrl-L`, `Ctrl-P`, `Shift-Tab` | Model picker, cycle model, cycle reasoning effort. Keep Ctrl held for the second key; `Ctrl-S l` resizes instead. |
 | `Ctrl-O`, `Ctrl-T`, `Ctrl-G` | Native tool output expansion, thinking visibility, external prompt editor. |
 | `F7` | Inspect this lead and its children, without changing the draft or recipient. |
 | `F9` | [Open code Pi mentioned](#open-what-pi-mentions) in Neovim. |
-| `Ctrl-Alt-T` or `/toolbox [filter]` | Inspect active (`+`) versus inactive (`-`) tools, exposure and observed call/error counts since load. Enter for details, Esc to dismiss. This does not change tools or permissions. |
+| `F6` | Staged source: inspect or remove. |
+| `Ctrl-Alt-T` or `/toolbox [filter]` | Recorded tool calls, newest first, then the tools the model has. Type to filter, Enter for details, Esc to close. This does not change tools or permissions. |
 
 The preview displays the prompt text before Pi processes commands, templates, skills or other extensions. It is not the final provider payload or a permission prompt. It guards keyboard submissions from this editor, not independent extension API calls. The adapter uses Pi's internal submit method to retain paste expansion and undo behavior; retest on upgrades. It disables pi-vim's Ex-to-Pi dispatch. Use native slash commands such as `/model`, `/thinking`, `/session`, `/tree` and `/hotkeys` via review. There is no automatic source attachment or child-agent routing.
 

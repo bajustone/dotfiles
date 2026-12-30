@@ -21,12 +21,12 @@ if command -v source-first >/dev/null && [[ -e ~/.config/nvim-source-first/init.
       # Only the pane's own shell can be replaced: not a subshell, nor one with jobs to lose.
       (( ZSH_SUBSHELL || $#jobstates )) && shell=0
       plan=$(source-first --typed-pi $shell "$@") && added=(${(f)plan})
-      [[ $added[1] == SOURCE_FIRST_PAIR=* ]] && exec env $added[1] pi "${(@)added[2,-1]}" "$@"
+      [[ $added[1] == SOURCE_FIRST_PAIR=* ]] && exec env $added[1] $added[2] pi "${(@)added[3,-1]}" "$@"
     fi
     command pi "${added[@]}" "$@"
   }
   # The pair belongs to one Neovim and one Pi, never to a shell opened inside them.
-  unset SOURCE_FIRST_PAIR
+  unset SOURCE_FIRST_PAIR SOURCE_FIRST_LEAD
   # After such a Pi exits, Ctrl-S r brings this shell back; continue the conversation.
   # Type it at the first prompt: until then a prompt theme may still hold the terminal.
   if [[ $TMUX == */source-first/tmux.sock,* && $(tmux display-message -p -t "$TMUX_PANE" '#{@sf-role} #{pane_pid}') == "PI $$" ]]; then

@@ -621,7 +621,7 @@ class Opening implements Component {
       const [first] = keyText(id).split("/");
       return first && first.replace(/\b[a-z]/g, c => c.toUpperCase()).replaceAll("+", "-") + " " + what;
     };
-    return ["", "Ask about the code." + (process.env.SOURCE_FIRST_PAIR ? " Space pa there attaches a line." : ""),
+    return ["", "Ask about the code." + (process.env.SOURCE_FIRST_PAIR ? " In Neovim, Space pa attaches the current line." : ""),
       [key("app.tools.expand", "tool output"), key("app.thinking.toggle", "thinking")].filter(Boolean).join(" · ")]
       .flatMap(line => line ? wrapTextWithAnsi(t.fg("muted", line), Math.max(1, width - pad * 2)) : [""])
       .map(line => " ".repeat(pad) + line);

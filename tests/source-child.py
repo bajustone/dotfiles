@@ -166,7 +166,7 @@ def exercise(tmp, port):
         keys('-l', text)
         wait(text)
         keys('S-Enter')
-        wait('Review ·')
+        wait('Ctrl-Y send')
         keys('C-y')
 
     def poll():
@@ -191,8 +191,7 @@ def exercise(tmp, port):
         for arg in (['--setup-pi'], ['--detach', project]):
             subprocess.run(['sandbox-exec', '-p', sandbox(), LAUNCHER, *arg], env=env, check=True)
         pane = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()[1]
-        wait('⇧Enter review')
-        wait('fixture-lead')
+        wait('Preview ⇧↵')
         ping, status = poll()
         data = ping['reply']['data']
         assert data['capabilities']['fleetStatus'] == {'version': 1}, data
@@ -220,21 +219,21 @@ def exercise(tmp, port):
         keys('-l', 'unsent draft')
         wait('unsent draft')
         keys('F7')
-        wait('Agents · working · lead ' + lead[-8:])
-        wait('lane · Map login flow · active')
-        wait('2 active')
+        wait('Agents  /  2 active')
+        wait('now working')
+        wait('lane · Map login flow')
         for _ in range(2):
             keys('k')
         keys('j')
-        wait('› lane · Map login flow · active')
+        wait('▎ lane · Map login flow')
         keys('Enter')
         wait('Esc back')
         wait('loopback/fixture-back · low')
-        wait('Now: bash')
+        wait('bash')
         keys('Escape')
         wait('Esc close')
         keys('Escape')
-        until(lambda: 'Agents ·' not in screen(), 'F7 closed by Escape')
+        until(lambda: 'Agents  /' not in screen(), 'F7 closed by Escape')
         wait('unsent draft')
         keys('C-c')
         assert poll()[1]['reply']['data']['fleet']['totalActive'] == 2
@@ -250,15 +249,15 @@ def exercise(tmp, port):
         until(lambda: any(r.get('event') == 'subagent:async-complete' for r in records()), 'async completion')
         wait('LEAD_DONE')
         keys('F7')
-        wait('lane · complete')
+        wait('complete')
         keys('Escape')
-        until(lambda: 'Agents ·' not in screen(), 'F7 closed by Escape')
+        until(lambda: 'Agents  /' not in screen(), 'F7 closed by Escape')
         print('PASS: children leave the fleet as they finish; remaining key is stable; F7 lists the finished run')
 
         time.sleep(1)
         confirm('/new')
         until(lambda: any(r.get('start') == 'new' for r in records()), 'new session')
-        wait('⇧Enter review')
+        wait('Preview ⇧↵')
         ping, status = poll()
         assert ping['session'] != lead, ping
         assert ping['reply']['data']['session']['sessionId'] == status['session'] == ping['session'], ping
