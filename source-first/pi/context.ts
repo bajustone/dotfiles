@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey } from "@earendil-works/pi-tui";
+import { sides as justify, type View } from "./modal.ts";
 
 type Item = { label: string; body: string; sample?: string };
 type Request = {
@@ -67,19 +68,27 @@ export class Tray {
     return [text, "[Source context]", ...this.items.map(i => i.body)].filter(Boolean).join("\n\n");
   }
 
-  render(ctx: ExtensionContext, width: number) {
-    const line = (s: string) => truncateToWidth(s, width);
-    if (!this.count) return [];
-    const header = this.open ? "Context · j/k select · d remove · Esc"
-      : "F6 · " + this.count + " staged · " + this.items[this.count - 1].label;
-    const rows = [ctx.ui.theme.fg("accent", line(header))];
-    if (this.open) this.items.forEach((item, i) => {
-      const row = line((i === this.selected ? "› " : "  ") + (item.sample ? "CODE  " : "REF   ") + item.label);
-      rows.push(i === this.selected ? ctx.ui.theme.fg("warning", row) : row);
-    });
-    const sample = this.items[this.selected]?.sample;
-    if (this.open && sample) rows.push(ctx.ui.theme.fg("muted", line("  " + sample)));
-    return rows;
+  /** Compact rows between the mode badge and the input, newest last. */
+  rows(ctx: ExtensionContext, width: number, limit: number) {
+    const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
+    const hidden = this.count > limit ? this.count - limit + Number(limit > 1) : 0;
+    const rows = this.items.slice(hidden).map(item =>
+      fg(item.sample ? "accent" : "toolTitle", item.sample ? "CODE" : "PATH") + "  " + fg("text", item.label));
+    if (hidden && limit > 1) rows.unshift(fg("muted", "… " + hidden + " more"));
+    return rows.map((row, i) => justify(row, i ? "" : fg("muted", this.count + " staged · ") + fg("accent", "F6"), width));
+  }
+
+  view(ctx: ExtensionContext): View {
+    const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
+    return {
+      title: "Staged source", about: this.count + (this.count === 1 ? " item" : " items"),
+      rows: this.items.map(item => ({
+        title: item.label, detail: item.sample ?? "Reference only · no file contents",
+        status: item.sample ? "code" : "path", color: item.sample ? "accent" : "toolTitle",
+      })),
+      selected: this.selected, pick: index => { this.selected = index; },
+      hint: fg("muted", "Goes with your next message"), keys: [fg("muted", "↑ ↓ move"), fg("border", "d remove")],
+    };
   }
 
   input(data: string) {
@@ -126,7 +135,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     if (r.kind === "places") return { ok: true, lines: places() };
     if (r.kind === "inspect") return { ok: true, lines: await agents.snapshot() };
     if (r.kind === "engine") return { ok: true, lines: engine.choices() };
-    if (!available() || tray.open) return { ok: false, message: "Close the Pi menu or review first" };
+    if (!available() || tray.open) return { ok: false, message: "Close the Pi pop-up or preview first" };
     if (r.kind === "model" || r.kind === "effort") {
       const result = await engine.apply(r.kind, r);
       redraw();

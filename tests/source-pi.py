@@ -68,6 +68,9 @@ export default function(pi) {
     const answer = await ui.select("Test question", ["Yes", "No"]);
     ctx.ui.notify(answer || "Dismissed question", "info");
   }});
+  pi.registerShortcut("ctrl+alt+e", { handler: ctx => {
+    setTimeout(() => ctx.ui.select("Late question", ["Yes", "No"]), 900);
+  }});
 }
 """)
     provider = dict(baseUrl=f'http://127.0.0.1:{port}/v1', api='openai-completions',
@@ -101,6 +104,22 @@ export default function(pi) {
         mx('send-keys', '-t', pane, *data)
         time.sleep(.13)
 
+    def shown(text):
+        """The one screen row with this text, and where it starts."""
+        rows = [(y, row.index(text)) for y, row in enumerate(screen().split('\n')) if text in row]
+        assert len(rows) == 1, (rows, screen())
+        return rows[0]
+
+    def click(y, x):
+        for end in 'Mm':
+            keys('-H', *(f'{ord(c):x}' for c in f'\x1b[<0;{x + 1};{y + 1}{end}'))
+
+    def gone(text):
+        end = time.monotonic() + 4
+        while text in screen():
+            assert time.monotonic() < end, f'Still shown: {text}\n{screen()}'
+            time.sleep(.06)
+
     def draft(text):
         keys('-l', text)
         wait(text)
@@ -124,41 +143,79 @@ export default function(pi) {
     def confirm(text, label):
         draft(text)
         keys('S-Enter')
-        wait('Review · ' + label)
+        wait(label + ' → pi:main')
         keys('C-y')
 
     try:
         for arg in (['--setup-pi'], ['--detach', project]):
             subprocess.run([launcher, *arg], env=env, check=True)
         source, pane = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()
-        wait('⇧Enter review')
-        wait('fixture-a')
+        wait('Preview ⇧↵')
         state('idle')
         def heading():
             return mx('display-message', '-pt', pane, '#{T:pane-border-format}')
-        assert 'π main' in heading() and 'fixture-a' in heading() and '#[fg=#f9e2af]low' in heading(), heading()
-        wait('• low')
+
+        def headed(text):
+            end = time.monotonic() + 4
+            while text not in heading():
+                assert time.monotonic() < end, heading()
+                time.sleep(.06)
+        headed('fixture-a')
+        assert ('π main' in heading() or 'pi:main' in heading()) and 'fixture-a' in heading() and '#[fg=#f9e2af]low' in heading(), heading()
+        # The badge leads its own row, the empty box says what it is for, and the
+        # bottom row names the recipient instead of tokens and cost.
+        rows = screen().split('\n')
+        badge, _ = shown('INSERT')
+        assert rows[badge].split() == 'INSERT Esc normal · Enter newline'.split(), screen()
+        assert '│ Ask Pi…   / commands   @ paths' in rows[badge + 2] and rows[badge + 1].lstrip()[0] == '┌', screen()
+        assert rows[badge + 5].lstrip()[0] == '└' and 'Preview ⇧↵' in rows[badge + 6], screen()
+        assert rows[-1].split() == 'To pi:main loopback · /session'.split(), screen()
+        assert 'Tools · 0 calls' in rows[badge - 2] and 'Ctrl-O expand' in rows[badge - 2], screen()
+        keys('C-o')
+        wait('Ctrl-O collapse')
+        keys('C-o')
+        wait('Ctrl-O expand')
         draft('Check this draft')
+        assert 'Ask Pi…' not in screen()
         keys('Escape')
+        # A click lands on the letter under the pointer, inside the box.
+        y, x = shown('Check this draft')
+        click(y, x + len('Check '))
+        keys('x')
+        wait('Check his draft')
+        keys('u')
+        wait('Check this draft')
         keys('0', 'c', 'i', 'w')
         draft('Review')
         keys('Escape')
         wait('Review this draft')
+        plain = mx('capture-pane', '-ept', pane).split('\n')[shown('Review this draft')[0]]
         keys('v', 'w')
         wait(' VISUAL')
+        painted = mx('capture-pane', '-ept', pane).split('\n')[shown('Review this draft')[0]]
+        assert painted.count('48;') > plain.count('48;'), (plain, painted)
         keys('Escape')
         keys('Enter', 'Enter')
-        wait('Review · Send')
+        wait('Send → pi:main')
+        # Centered over the conversation, with the draft still in view below it.
+        wait('Preview  /  project / pi:main')
+        wait('fixture-a · low')
+        assert screen().count('Review this draft') == 2 and 'i insert' not in screen(), screen()
         mx('set-buffer', 'pasted\x19\r')
         mx('paste-buffer', '-p', '-t', pane)
         time.sleep(.15)
-        wait('Review · Send')
+        wait('Send → pi:main')
         keys('Escape')
         wait(' NORMAL')
         keys('C-M-t')
-        wait('Tools ·')
+        wait('Tools  /  ')
+        keys('-l', 'grep')
+        wait('› grep')
+        wait('Built-in · ')
+        assert 'Execute a bash' not in screen() and 'active' not in screen(), screen()
         keys('Enter')
-        wait('Observed since load')
+        wait('0 calls recorded')
+        keys('Escape')
         keys('Escape')
         wait('Review this draft')
         keys('C-l')
@@ -167,14 +224,36 @@ export default function(pi) {
         wait('Review this draft')
         keys('i')
         keys('BTab')
-        wait('• medium')
-        assert '#[fg=#f9e2af]medium' in heading(), heading()
+        headed('#[fg=#f9e2af]medium')
         keys('C-c')
+        draft('/')
+        wait('Pi  /  commands')
+        wait('▎ /settings')
+        keys('Down')
+        wait('▎ /model')
+        assert screen().count('↵ choose') == 1 and '→ model' not in screen(), screen()
+        draft('relo')
+        wait('▎ /reload')
+        wait('› /relo')
+        wait('Reload keybindings')
+        # Enter completes the name. Only a confirmed preview runs it.
+        keys('Enter')
+        gone('Pi  /  commands')
+        wait('│ /reload ')
+        assert 'Reloaded' not in screen() and 'Ctrl-Y send' not in screen()
+        keys('C-u')
+        draft('see @samp')
+        wait('Pi  /  paths')
+        wait('▎ sample.txt')
+        keys('Enter')
+        gone('Pi  /  paths')
+        wait('│ see sample.txt ')
+        keys('C-u')
         draft('/relo')
         wait('Reload keybindings')
         keys('Escape')
         wait(' INSERT')
-        assert '→ reload' not in screen()
+        assert 'Reload keybindings' not in screen() and '/relo' in screen()
         keys('Escape')
         keys('d', 'd', 'i')
         mx('set-buffer', 'first\nsecond\n')
@@ -183,7 +262,7 @@ export default function(pi) {
         keys('Enter')
         draft('third')
         keys('S-Enter')
-        wait('Review · Send')
+        wait('Send → pi:main')
         keys('Escape')
         wait('third')
         assert not requests
@@ -193,6 +272,13 @@ export default function(pi) {
         wait('Reloaded keybindings')
         wait('ctrl+q/f8 interrupt')
         wait(' INSERT')
+        confirm('/toolbox grep', 'Slash input')
+        wait('› grep')
+        click(*shown('Built-in · '))
+        wait('Tool  /  grep')
+        keys('Escape')
+        keys('Escape')
+        gone('Tools  /  ')
         confirm('!!sleep 15', 'Shell')
         wait('$ sleep 15')
         keys('Escape')
@@ -210,7 +296,8 @@ export default function(pi) {
         nvim(':e sample.txt', 'Enter')
         nvim('G', 'A', ' edited', 'Escape')
         nvim('V', 'k', 'Space', 'p', 'a')
-        wait('1 staged · sample.txt:2–3 (unsaved)')
+        wait('CODE  sample.txt:2–3 (unsaved)')
+        wait('1 staged · F6')
         wait('V-LINE', target=source)
         nvim('Space', 'p', 'a')
         wait('Already staged', target=source)
@@ -228,30 +315,32 @@ export default function(pi) {
         draft('!!echo forbidden')
         keys('S-Enter')
         wait('Remove staged context')
-        assert 'Review · Shell' not in screen()
+        assert 'Shell →' not in screen()
         keys('C-c')
         draft('/reload')
         keys('M-Enter')
-        assert 'Review ·' not in screen() and '2 staged' in screen()
+        assert 'Ctrl-Y send' not in screen() and '2 staged' in screen()
         keys('Escape')
         keys('Escape')
         keys('d', 'd', 'i')
         draft('exercise local read')
         keys('S-Enter')
-        wait('Review · Send')
+        wait('Send → pi:main')
         wait('last line edited')
         wait('Reference: sample.txt')
         nvim('Space', 'p', 'a')
-        wait('Close the Pi menu or review', target=source)
+        wait('Close the Pi pop-up or preview', target=source)
         assert not requests
         keys('Escape')
         wait('2 staged')
         assert 'edited' not in (project / 'sample.txt').read_text()
         keys('S-Enter')
-        wait('Review · Send')
+        wait('Send → pi:main')
         keys('C-y')
         wait('LOOPBACK_WORKING')
         state('working')
+        wait('To pi:main  working · F8 stop')
+        wait('Tools · 1 call')
         assert requests == ['user', 'tool'], requests
         text = messages[0]
         if isinstance(text, list):
@@ -259,7 +348,7 @@ export default function(pi) {
         assert 'exercise local read' in text and text.count('Snapshot: sample.txt:2–3') == 1, text
         assert '\n\tone ```\nlast line edited\n````' in text, repr(text)
         assert 'Reference: sample.txt (disk only; buffer modified)' in text
-        assert 'never staged' not in text and 'F6 ·' not in screen()
+        assert 'never staged' not in text and 'staged ·' not in screen()
         print('PASS: staged Visual snapshot, references, duplicate, removal, focus, exact confirmed payload')
         keys('C-o')
         wait('local-fixture')
@@ -267,21 +356,36 @@ export default function(pi) {
         wait('Test question')
         state('waiting')
         nvim('Space', 'p', 'b')
-        wait('Close the Pi menu or review', target=source)
+        wait('Close the Pi pop-up or preview', target=source)
         keys('Escape')
         wait('Dismissed question')
         state('working')
         keys('C-M-t')
-        wait('1 call, 0 errors')
+        wait('read demo.txt')
+        wait('✓ done')
+        wait('Recorded call · pi:main')
         keys('Escape')
+        # Pi's own dialog takes over: ours closes and the draft waits behind it.
+        draft('kept behind the question')
+        keys('C-M-e')
+        keys('S-Enter')
+        wait('Steer → pi:main')
+        wait('Late question')
+        gone('Preview  /')
+        keys('Escape')
+        gone('Late question')
+        wait('kept behind the question')
+        assert 'Ctrl-Y send' not in screen() and len(requests) == 2, screen()
+        keys('C-c')
         draft('saved follow-up')
         nvim('Space', 'p', 'l')
-        wait('1 staged · sample.txt:2')
+        wait('PATH  sample.txt:2')
+        wait('1 staged · F6')
         keys('M-Enter')
-        wait('Review · Follow-up')
+        wait('Follow-up → pi:main')
         keys('C-y')
         wait('saved follow-up')
-        assert 'Review ·' not in screen() and 'Follow-up' in screen(), screen()
+        assert 'Ctrl-Y send' not in screen() and 'Follow-up' in screen(), screen()
         keys('Escape')
         keys('Escape')
         time.sleep(.4)
@@ -289,14 +393,14 @@ export default function(pi) {
         keys('i')
         draft('unfinished steering')
         keys('S-Enter')
-        wait('Review · Steer')
+        wait('Steer → pi:main')
         keys('C-q')
         assert stopped.wait(4), screen()
         state('stopped')
         wait('saved follow-up')
         wait('unfinished steering')
         wait('Reference: sample.txt:2')
-        assert 'Review ·' not in screen() and 'F6 ·' not in screen(), screen()
+        assert 'Ctrl-Y send' not in screen() and 'staged ·' not in screen(), screen()
         assert bindings.read_text() == '{"app.interrupt": "escape"}\n'
         print('PASS: tool execution, dialog dismissal, follow-up queue, Ctrl-Q abort, draft recovery')
         keys('C-c')
@@ -304,7 +408,7 @@ export default function(pi) {
         wait('Working')
         draft('must not become a new prompt')
         keys('S-Enter')
-        wait('Review · Steer')
+        wait('Steer → pi:main')
         release.set()
         time.sleep(.7)
         keys('C-y')
@@ -313,6 +417,36 @@ export default function(pi) {
         wait('must not become a new prompt')
         assert len(requests) == 3, requests
         print('PASS: stale steering confirmation refused after stream ended')
+
+        # A long message scrolls, and a small pane keeps the recipient and the keys.
+        keys('C-c')
+        mx('set-buffer', '\n'.join(f'line {n}' for n in range(1, 61)))
+        mx('paste-buffer', '-p', '-t', pane)
+        wait('[paste #1 +60 lines]')
+        mx('resize-window', '-t', pane, '-x', '100', '-y', '16')
+        mx('resize-pane', '-t', source, '-x', '59')
+        wait('Esc normal · ⇧↵ preview')
+        assert mx('display-message', '-pt', pane, '#{pane_width}x#{pane_height}') == '40x15', mx('list-panes', '-t', pane, '-F', '#{pane_width}x#{pane_height}')
+        assert 'To pi:main' in screen() and '[paste #1' in screen(), screen()
+        keys('S-Enter')
+        wait('Send → pi:main')
+        wait('/60 j/k')
+        assert 'line 1 ' in screen() and 'line 60' not in screen() and 'Ctrl-Y send' in screen(), screen()
+        for _ in range(12):
+            keys('NPage')
+        wait('line 60')
+        wait('–60/60 j/k')
+        keys('Escape')
+        gone('Ctrl-Y send')
+        wait('[paste #1 +60 lines]')
+        keys('C-M-t')
+        wait('Tools  /  calls')
+        wait('✓ done')
+        keys('Escape')
+        mx('resize-window', '-t', pane, '-x', '150', '-y', '50')
+        wait('Tools · 1 call')
+        assert len(requests) == 3, requests
+        print('PASS: long preview scrolls, 40x15 pane keeps recipient and keys')
 
         # A pre-existing prompt editor must not silently restore Enter-to-send.
         (agent / 'extensions/other.ts').write_text("""
@@ -333,6 +467,29 @@ export default function(pi) {
         wait('Another extension replaced')
         assert len(requests) == 3 and 'must not send' not in screen()
 
+        # Pi's other screen mode keeps the conversation in the terminal's scrollback.
+        (agent / 'extensions/other.ts').unlink()
+        settings = json.loads((agent / 'settings.json').read_text())
+        (agent / 'settings.json').write_text(json.dumps(dict(settings, tuiMode='regular')))
+        inline = tmp / 'inline'
+        inline.mkdir()
+        subprocess.run([launcher, '--detach', inline], env=env, check=True)
+        main, pane = pane, mx('list-panes', '-a', '-f', '#{&&:#{==:#{@sf-role},PI},#{m:inline-*,#{session_name}}}', '-F', '#{pane_id}')
+        wait('Ask Pi…')
+        draft('/relo')
+        wait('▎ /reload')
+        keys('Enter')
+        gone('Pi  /  commands')
+        keys('S-Enter')
+        wait('Slash input → pi:main')
+        wait('Preview  /  inline / pi:main')
+        keys('Escape')
+        gone('Ctrl-Y send')
+        wait('│ /reload ')
+        assert len(requests) == 3 and mx('display-message', '-pt', pane, '#{alternate_on}') == '0'
+        pane = main
+        print('PASS: pop-ups in Pi\'s regular screen mode')
+
         # Refuse a stale adapter before any new session or worktree is created.
         for adapter in (tmp / 'data/source-first').glob('pi-vim-*/profile-*/profile.ts'):
             adapter.unlink()
@@ -342,7 +499,7 @@ export default function(pi) {
         assert attempt.returncode and '--setup-pi' in attempt.stderr, attempt
         subprocess.run([launcher, '--detach', other], env=dict(env, SOURCE_FIRST_NATIVE_PI='1'), check=True)
         commands = mx('list-panes', '-a', '-F', '#{pane_start_command}').splitlines()
-        assert len(commands) == 4 and sum('--extension' in s for s in commands) == 1
+        assert len(commands) == 6 and sum('--extension' in s for s in commands) == 2
         print('PASS: conflicting editor blocked, stale install refused, explicit native fallback')
     finally:
         release.set()

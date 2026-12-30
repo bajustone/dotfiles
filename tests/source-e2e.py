@@ -194,7 +194,7 @@ def exercise(tmp, tree, runtime):
         terminal = Terminal(launcher, env, project)
         until('both panes', lambda: sock.exists() and set(panes()) == {'main:SOURCE', 'main:PI'}, 15)
         wait('main:SOURCE', 'FILES', 'demo.txt')
-        wait('main:PI', '⇧Enter review', 'no-send-fixture')
+        wait('main:PI', 'INSERT', 'Ask Pi…', 'To pi:main', 'Preview ⇧↵')
         until('attached client', lambda: focus() == 'main:SOURCE')
 
         # Space sf is the documented entry point with and without the runtime.
@@ -319,7 +319,7 @@ def exercise(tmp, tree, runtime):
         print('PASS: guarded write refused, both sides of the conflict reviewed')
 
         terminal.press(*'GVk pa')
-        wait('main:PI', '1 staged · demo.txt:3–4 (unsaved)', 'explain the main change')
+        wait('main:PI', 'CODE  demo.txt:3–4 (unsaved)', '1 staged · F6', 'explain the main change')
         wait('main:SOURCE', 'V-LINE', 'Staged 1')
         assert focus() == 'main:SOURCE' and demo.read_text() == external
         terminal.press(ESC)
@@ -327,7 +327,7 @@ def exercise(tmp, tree, runtime):
         terminal.press(*' pi')
         until('Space pi focus', lambda: focus() == 'main:PI')
         terminal.press(SHIFT_ENTER)
-        preview = ('Review · Send', 'explain the main change', 'third line', 'agent line + unsaved')
+        preview = ('Send → pi:main', 'explain the main change', 'third line', 'agent line + unsaved')
         wait('main:PI', *preview)
         terminal.press(ENTER, ENTER)
         terminal.pump(.3)
@@ -335,8 +335,8 @@ def exercise(tmp, tree, runtime):
         terminal.press(ESC)
 
         def main_kept():
-            wait('main:PI', '⇧Enter review', '1 staged · demo.txt:3–4 (unsaved)', 'explain the main change')
-            assert 'Review ·' not in screen('main:PI')
+            wait('main:PI', 'Enter newline', 'CODE  demo.txt:3–4 (unsaved)', '1 staged · F6', 'explain the main change')
+            assert 'Ctrl-Y send' not in screen('main:PI')
             wait('main:SOURCE', 'agent line + unsaved', 'DISK CHANGED')
             assert demo.read_text() == external
 
@@ -348,7 +348,7 @@ def exercise(tmp, tree, runtime):
         until('task prompt', lambda: b'without uncommitted changes' in terminal.output[mark:])
         terminal.press(*'retry', ENTER)
         until('task window', lambda: focus() == 'retry:SOURCE', 15)
-        wait('retry:PI', '⇧Enter review')
+        wait('retry:PI', 'Preview ⇧↵')
         wait('retry:SOURCE', 'FILES', 'demo.txt')
         terminal.press(*':e demo.txt', ENTER)
         wait('retry:SOURCE', 'third line')
@@ -359,7 +359,7 @@ def exercise(tmp, tree, runtime):
         move(RIGHT, 'retry:PI')
         terminal.press(*'separate retry draft')
         wait('retry:PI', 'separate retry draft')
-        assert 'F6 ·' not in screen('retry:PI') and 'explain the main' not in screen('retry:PI')
+        assert 'staged ·' not in screen('retry:PI') and 'explain the main' not in screen('retry:PI')
         title('checkout · retry · Pi')
         go('a', 'main:PI')
         title('checkout · main · Pi')
@@ -417,13 +417,13 @@ def exercise(tmp, tree, runtime):
         until('menu', lambda: b'Open right' in terminal.output[mark:])
         terminal.press('p')
         until('Pi reopened', lambda: focus() == 'main:PI', 15)
-        wait('main:PI', 'SAVED_ANSWER', '⇧Enter review')
+        wait('main:PI', 'SAVED_ANSWER', 'Preview ⇧↵')
         terminal.press(*'after reopening')
         wait('main:PI', 'after reopening')
         move(LEFT, 'main:SOURCE')
         assert panes()['main:SOURCE'] == editor and 'agent line + unsaved' in screen('main:SOURCE')
         terminal.press(*' pb')
-        wait('main:PI', '1 staged · demo.txt', 'after reopening')
+        wait('main:PI', 'PATH  demo.txt', '1 staged · F6', 'after reopening')
         assert focus() == 'main:SOURCE'
         print('PASS: closed Pi reopened from the menu with its conversation, still paired with the unsaved editor')
 

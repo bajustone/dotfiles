@@ -1,25 +1,46 @@
 /** Loaded explicitly for the Source First lead. No settings writes or tool toggles. */
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type AutocompleteItem, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ModalEditor } from "../package/index.ts";
 import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, Places } from "./places.ts";
-import { Engine } from "./engine.ts";
+import { Engine, Tools } from "./engine.ts";
+import { clean as cleanRow, type Color, DIVIDER, fill, Popup, route, sides, type View } from "./modal.ts";
 import { look } from "./look.ts";
 
-// Keep the preview inside the editor. Pi's non-overlay custom dialog restores
-// saved text on close, which would overwrite concurrent edits and reset undo.
-function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places,
+// What the prompt needs from Pi 1.12 and pi-vim 0.16 beyond their public types.
+type Host = {
+  submitValue(): void;
+  getModeLabel(): string;
+  autocompleteState: string | null;
+  autocompletePrefix: string;
+  autocompleteList?: {
+    selectedIndex: number; filteredItems: AutocompleteItem[];
+    render(width: number): string[]; setSelectedIndex(index: number): void;
+  };
+  getVisualLayout?(width: number): { rows: unknown[] };
+  buildVisualLineMap?(width: number): unknown[];
+};
+type Footer = { rows: number; branch: () => string | null };
+
+// The editor keeps the focus and every key while a pop-up is open; the pop-up only
+// draws. Pi's own custom dialogs restore saved text on close, which would overwrite
+// concurrent edits and reset undo.
+function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places, tools: Tools,
+                      footer: Footer,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
   // Pi 1.11–1.12 have no public pre-submit hook. Gate the single TUI method that
   // expands paste markers and clears undo, BEFORE it mutates the draft.
-  const host = editor as unknown as { submitValue(): void };
-  if (typeof host.submitValue !== "function") return false;
+  const host = editor as unknown as Host;
+  if (typeof host.submitValue !== "function" || typeof host.getModeLabel !== "function") return false;
+  // pi-vim paints Visual mode and moves by screen line with a map Pi 1.12 renamed.
+  if (!host.buildVisualLineMap && host.getVisualLayout) host.buildVisualLineMap = width => host.getVisualLayout!(width).rows;
   const submit = host.submitValue.bind(editor);
   const render = editor.render.bind(editor);
   const handle = editor.handleInput.bind(editor);
+  const click = editor.handleMouse?.bind(editor);
   const snapshot = () => ({
     text: tray.payload(editor.getExpandedText().trim()),
     branch: tray.generation,
@@ -30,16 +51,20 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     idle: ctx.isIdle(),
   });
   let preview: {
-    draft: ReturnType<typeof snapshot>; follow: boolean; offset: number;
+    draft: ReturnType<typeof snapshot>; follow: boolean; scroll: { offset: number };
     width?: number; lines?: string[];
   } | undefined;
+  const closeCompletion = () => CustomEditor.prototype.handleInput.call(editor, "\x1b");
   function review(follow: boolean) {
     if (tray.count && /^[!/]/.test(editor.getExpandedText().trimStart())) {
       ctx.ui.notify("Remove staged context with F6 before a slash or shell command.", "warning");
       return;
     }
     const draft = snapshot();
-    if (draft.text) preview = { draft, follow, offset: 0 };
+    if (draft.text) {
+      if (editor.isShowingAutocomplete()) closeCompletion();
+      preview = { draft, follow, scroll: { offset: 0 } };
+    }
     tui.requestRender();
   }
   host.submitValue = () => review(false);
@@ -83,44 +108,173 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   const clean = (s: string) => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,
     ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
 
-  editor.render = width => {
-    if (agents.open) return agents.render(width, tui.terminal.rows);
-    if (places.open) return places.render(width, tui.terminal.rows);
-    if (!preview) {
-      const hint = editor.getMode() === "insert"
-        ? "⇧Enter review"
-        : "Enter review · i insert";
-      return [...tray.render(ctx, width), ...render(width), ctx.ui.theme.fg("muted", truncateToWidth(hint + " · F7 agents · F8 stop · F9 code", width))];
-    }
-    const { draft, follow } = preview;
-    const label = draft.text.startsWith("/") ? "Slash input"
-      : draft.text.startsWith("!") && (draft.idle || !follow) ? "Shell"
-      : draft.idle ? "Send" : follow ? "Follow-up" : "Steer";
+  function previewed({ draft, follow, scroll }: NonNullable<typeof preview>): View {
+    const { theme } = ctx.ui;
+    const fg = theme.fg.bind(theme);
+    const { project, lead } = route(ctx);
+    const [label, effect] = draft.text.startsWith("/") ? ["Slash input", "Pi reads this as a command, template or skill."]
+      : draft.text.startsWith("!") && (draft.idle || !follow) ? ["Shell", "Runs in your shell, in this checkout."]
+      : draft.idle ? ["Send", "Starts a turn."]
+      : follow ? ["Follow-up", "Waits until the current run ends."] : ["Steer", "Redirects the current run."];
+    return {
+      title: "Preview", about: project + " / " + lead, brief: lead,
+      head: [fg("muted", [ctx.model ? draft.model.slice(draft.model.indexOf("/") + 1) : "no model", draft.effort, footer.branch()].filter(Boolean).map(s => cleanRow(String(s))).join(" · "))],
+      text: width => {
+        if (!preview) return [];
+        if (!preview.lines || preview.width !== width) {
+          preview.lines = wrapTextWithAnsi(clean(draft.text), width);
+          preview.width = width;
+        }
+        return preview.lines;
+      },
+      scroll,
+      foot: effect + " Session " + draft.id.slice(-8) + ".",
+      hint: fg("toolTitle", label + " → " + lead),
+      keys: [fg("border", "Esc edit"), fg("accent", "\x1b[7m" + theme.bold(" Ctrl-Y send ") + "\x1b[27m")],
+    };
+  }
+
+  // Pi's completion stays the engine and the draft stays the filter; only its list is drawn here.
+  function completion(): View | undefined {
+    const list = host.autocompleteList;
+    if (!list || !editor.isShowingAutocomplete()) return;
     const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
-    if (!preview.lines || preview.width !== width) {
-      preview.lines = wrapTextWithAnsi(clean(draft.text), Math.max(1, width - 2));
-      preview.width = width;
+    const { line, col } = editor.getCursor();
+    const before = (editor.getLines()[line] ?? "").slice(0, col).trimStart();
+    const command = before.match(/^\/(\S*)( ?)/);
+    const prefix = host.autocompletePrefix;
+    const kind = command && !command[2] && host.autocompleteState !== "force" ? "commands"
+      : command && !/^["@]/.test(prefix) && host.autocompleteState !== "force" ? command[1] : "paths";
+    return {
+      title: "Pi", about: cleanRow(kind),
+      query: { text: cleanRow(kind === "commands" ? before : prefix), ghost: "Keep typing…" },
+      rows: list.filteredItems.map(item => ({
+        title: (kind === "commands" ? "/" : "") + (item.label || item.value),
+        detail: item.description || (kind === "paths" ? "In this folder" : kind === "commands" ? "Command" : "Value for /" + kind),
+      })),
+      selected: list.selectedIndex,
+      pick: index => { list.setSelectedIndex(index); editor.handleInput("\t"); },
+      hint: fg("muted", kind === "paths" ? "Path only · no file contents" : "Nothing runs before a preview"),
+      keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ choose")],
+    };
+  }
+
+  const inspected = () => preview ? previewed(preview) : agents.open ? agents.view() : places.open ? places.view()
+    : tray.open ? tray.view(ctx) : tools.open ? tools.view() : undefined;
+  let height = 0;
+  const popup = new Popup(tui, () => ctx.ui.theme, () => inspected() ?? completion(), {
+    get focused() { return editor.focused; },
+    dock: () => height + footer.rows,
+    press: key => editor.handleInput(key),
+  });
+
+  // Pi blurs the editor when it shows its own dialog. Close ours, so neither hides the
+  // other. Pi also blurs and focuses in one go, hence the wait.
+  let focused = editor.focused;
+  Object.defineProperty(editor, "focused", {
+    get: () => focused,
+    set(value: boolean) {
+      focused = value;
+      if (!value) queueMicrotask(() => {
+        if (focused) return;
+        preview = undefined;
+        tray.open = agents.open = places.open = false;
+        tools.hide();
+        popup.sync();
+      });
+    },
+  });
+
+  // Page keys scroll the open pop-up, not the conversation behind it.
+  Object.defineProperty(editor, "capturesViewportInput", { get: () => !!inspected() || editor.isShowingAutocomplete() });
+
+  /** One row: agents left, tools in the middle, tool output right. Keys go first when it is narrow. */
+  function summary(width: number) {
+    const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
+    const { total } = agents;
+    const calls = tools.calls.length;
+    const who = total ? fg("toolTitle", total + (total === 1 ? " agent ↗" : " agents ↗")) : fg("muted", total === 0 ? "no agents" : "agents");
+    const count = calls + (calls === 1 ? " call" : " calls");
+    const right = fg("muted", "Ctrl-O " + (ctx.ui.getToolsExpanded() ? "collapse" : "expand"));
+    const layouts = [
+      [who + fg("muted", " F7"), fg("border", "Tools · " + count) + fg("muted", " Ctrl-Alt-T")],
+      [who + fg("muted", " F7"), fg("border", "Tools · " + count)],
+      [who, fg("border", "Tools · " + count)],
+      [who, fg("border", count)],
+    ];
+    const [left, middle] = layouts.find((layout, i) => visibleWidth(layout.join("") + right) + (i < 3 ? 4 : 2) <= width) ?? [who, ""];
+    const at = Math.max(visibleWidth(left) + 1, Math.min(Math.floor((width - visibleWidth(middle)) / 2), width - visibleWidth(middle + right) - 2));
+    return sides(left + " ".repeat(Math.max(0, at - visibleWidth(left))) + middle, right, width);
+  }
+
+  let boxTop = 0;
+  editor.render = total => {
+    // One cell of air on each side, like Pi's own messages.
+    const air = total >= 44 ? 1 : 0;
+    const width = total - 2 * air;
+    const { theme } = ctx.ui;
+    const fg = theme.fg.bind(theme);
+    const { rows } = tui.terminal;
+    const open = !!inspected();
+    const list = host.autocompleteList;
+    if (list) list.render = () => [];
+    const inner = Math.max(1, width - 3);
+    const [above, ...text] = render(inner);
+    const below = text.pop() ?? "";
+
+    const label = host.getModeLabel();
+    const [color, hint]: [Color, string] = label.startsWith(" INSERT") ? ["success", "Esc normal · Enter newline"]
+      : label.startsWith(" EX") ? ["warning", "Esc cancel · Enter run"]
+      : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"] : ["accent", "i insert · Enter preview"];
+    const badge = fg(color, "\x1b[7m" + theme.bold(truncateToWidth(label, width, "… ")) + "\x1b[27m");
+    // Short panes keep the badge, the box and the recipient; the rest returns with the space.
+    const roomy = rows >= 18;
+    const out: string[] = [];
+    if (roomy) out.push(summary(width));
+    if (rows >= 24) out.push(fg(DIVIDER, "─".repeat(width)));
+    const [leave] = hint.split(" · ");
+    const help = [roomy ? hint : leave + " · ⇧↵ preview", leave, ""].find(text => visibleWidth(badge + text) < width) ?? "";
+    out.push(sides(badge, open ? "" : fg("muted", help), width));
+    out.push(...tray.rows(ctx, width, roomy ? 3 : 1));
+
+    const quiet = open || !editor.focused;
+    const rule = (left: string, line: string, right: string) => {
+      const hidden = stripTerminalSequences(line).match(/[↑↓] \d+ more/)?.[0];
+      const start = left + (hidden ? "─ " + hidden + " " : "");
+      return fg(quiet ? DIVIDER : color, truncateToWidth(start + "─".repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right);
+    };
+    if (!editor.getText()) {
+      const ghost = "Ask Pi…   / commands   @ paths";
+      // The first space is the cell under the cursor.
+      text[0] = fg("muted", text[0].replace(" ", ghost[0]).trimEnd() + truncateToWidth(ghost.slice(1), inner - 1, "…", true));
     }
-    const body = preview.lines;
-    const height = Math.max(2, Math.min(12, Math.floor(tui.terminal.rows / 3)));
-    const start = preview.offset = Math.min(preview.offset, Math.max(0, body.length - height));
-    const lines = body.slice(start, start + height);
-    const page = body.length > height ? ` · ${start + 1}–${start + lines.length}/${body.length} j/k` : "";
-    return [
-      fg("accent", "Review · " + label + " · " + draft.id.slice(-8)),
-      fg("muted", clean(draft.name).replaceAll("\n", " ")),
-      ...lines.map(line => "  " + line),
-      fg("warning", "Ctrl-Y confirm · Esc edit" + page),
-    ].map(line => truncateToWidth(line, width));
+    // An open pop-up reads the keys, so no cursor may suggest that typing lands here.
+    const lines = quiet ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
+    while (lines.length < (rows >= 24 ? 3 : roomy ? 2 : 1)) lines.push("");
+    const side = fg(quiet ? DIVIDER : color, "│");
+    boxTop = out.length;
+    out.push(rule("┌", above ?? "", "┐"), ...lines.map(line => side + fill("panel", " " + line, width - 2) + side), rule("└", below, "┘"));
+    if (roomy) out.push(sides(fg("border", "@ path") + fg("muted", "   / commands" + (width >= 40 ? "   F9 code" : "")), fg("accent", "Preview ⇧↵"), width));
+    height = out.length;
+    popup.sync();
+    return air ? out.map(line => " " + line + " ") : out;
+  };
+
+  // Pi's editor works in its own rows and columns, inside the box.
+  editor.handleMouse = event => {
+    if (event.type === "click" && inspected()) return { handled: true };
+    const left = event.width >= 44 ? 3 : 2;
+    return click?.({ ...event, x: Math.max(0, event.x - left), y: event.y - boxTop, width: event.width - left });
   };
 
   editor.handleInput = data => {
     // Inspection is not a control surface: never interpret F8 as stopping a child.
-    if (!preview && !tray.open && !places.open && agents.input(data)) return;
-    if (!preview && !tray.open && places.input(data)) return;
+    if (!preview && !tray.open && !places.open && !tools.open && agents.input(data)) return;
+    if (!preview && !tray.open && !tools.open && places.input(data)) return;
     if (kb.matches(data, "app.interrupt")) {
       preview = undefined;
       tray.open = false;
+      tools.hide();
       editor.onEscape?.();
       tui.requestRender();
       return;
@@ -130,19 +284,20 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
         const { draft, follow } = preview;
         preview = undefined;
         if (JSON.stringify(snapshot()) !== JSON.stringify(draft)) {
-          ctx.ui.notify("Draft, recipient or run state changed. Review again.", "warning");
+          ctx.ui.notify("Draft, recipient or run state changed. Preview again.", "warning");
         } else {
           confirm(draft.text, follow);
         }
       } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
         preview = undefined;
-      } else if (data === "j" || matchesKey(data, "down")) preview.offset++;
-      else if (data === "k" || matchesKey(data, "up")) preview.offset = Math.max(0, preview.offset - 1);
-      else if (matchesKey(data, "pageDown")) preview.offset += 2;
-      else if (matchesKey(data, "pageUp")) preview.offset = Math.max(0, preview.offset - 2);
+      } else if (data === "j" || matchesKey(data, "down")) preview.scroll.offset++;
+      else if (data === "k" || matchesKey(data, "up")) preview.scroll.offset--;
+      else if (matchesKey(data, "pageDown")) preview.scroll.offset += 5;
+      else if (matchesKey(data, "pageUp")) preview.scroll.offset -= 5;
       tui.requestRender();
       return;
     }
+    if (tools.input(data)) return;
     if (tray.input(data)) {
       tui.requestRender();
       return;
@@ -150,26 +305,39 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (kb.matches(data, "app.message.followUp")) return review(true);
     if (matchesKey(data, "shift+enter")) return review(false);
     if (editor.isShowingAutocomplete()) {
-      if (matchesKey(data, "escape")) return CustomEditor.prototype.handleInput.call(editor, data);
+      if (matchesKey(data, "escape")) return closeCompletion();
       if (matchesKey(data, "enter")) return handle("\t");
     }
     if (editor.getMode() === "insert" && matchesKey(data, "enter")) return handle("\n");
     handle(data);
   };
-  return () => !preview && !agents.open && !places.open && editor.focused;
+  return () => !preview && !agents.open && !places.open && !tools.open && editor.focused;
+}
+
+/** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
+function bottom(ctx: ExtensionContext, footer: Footer, statuses: string[], width: number) {
+  const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
+  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (ctx.isIdle() ? "" : fg("syntaxType", "  working") + fg("muted", " · F8 stop"));
+  const provider = cleanRow(ctx.model?.provider ?? "no model") + " · ";
+  const right = [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "";
+  const out = [fill("surface", sides(left, fg("muted", right), width), width)];
+  // Other extensions report here. Keep their words, not their colors.
+  const said = statuses.map(cleanRow).filter(Boolean).join(" · ");
+  if (said) out.push(fg("muted", truncateToWidth(" " + said, width, "…")));
+  footer.rows = out.length;
+  return out;
 }
 
 export default function sourceFirst(pi: ExtensionAPI) {
   look(pi);
-  const activity = new Map<string, { calls: number; errors: number }>();
-
   const tray = new Tray();
   let stop: ReturnType<typeof listen>;
   let panel: Agents | undefined;
+  let tools: Tools | undefined;
   observe(pi, () => panel);
   pi.on("session_shutdown", async () => {
     panel?.close();
-    panel = undefined;
+    panel = tools = undefined;
     await stop?.();
     stop = undefined;
     tray.clear();
@@ -180,7 +348,6 @@ export default function sourceFirst(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (_event, ctx) => {
-    activity.clear();
     if (ctx.mode !== "tui") return;
     const conflict = ctx.ui.getEditorComponent() !== undefined;
     let available: (() => boolean) | undefined;
@@ -188,6 +355,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
     const agents = new Agents(pi, ctx, () => redraw());
     panel = agents;
     const places = new Places(ctx, () => redraw());
+    const inspector = tools = new Tools(pi, ctx, () => redraw());
+    const footer: Footer = { rows: 1, branch: () => null };
     ctx.ui.setEditorComponent((tui, theme, kb) => {
       function block(reason: string) {
         ctx.ui.notify(reason + ". Prompt disabled; try SOURCE_FIRST_NATIVE_PI=1.", "error");
@@ -197,13 +366,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
         return blocked;
       }
       if (conflict) return block("Another Pi prompt editor is active");
-      const badge = (color: "success" | "accent" | "border" | "warning") =>
-        (text: string) => ctx.ui.theme.fg(color, "\x1b[7m" + text + "\x1b[27m");
       const editor = new ModalEditor(tui, theme, kb, {
-        labelColorizers: {
-          insert: badge("success"), normal: badge("accent"),
-          visual: badge("border"), ex: badge("warning"),
-        },
         selectionColorizer: (text) => ctx.ui.theme.bg("selectedBg", text),
       });
       editor.setNotifyFn((message) => ctx.ui.notify(message, "warning"));
@@ -212,7 +375,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.setClipboardReadFn(() => editor.getRegister());
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
-      const ready = protectDraft(editor, ctx, tray, agents, places, tui, kb);
+      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, footer, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
       redraw = () => tui.requestRender();
@@ -229,6 +392,11 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.handleInput = data => { bindInterrupt(); input(data); };
       if (_event.reason === "reload") setImmediate(() => { bindInterrupt(); tui.requestRender(); });
       return editor;
+    });
+
+    if (available) ctx.ui.setFooter((_tui, _theme, data) => {
+      footer.branch = () => data.getGitBranch();
+      return { invalidate() {}, render: width => bottom(ctx, footer, [...data.getExtensionStatuses().values()], width) };
     });
 
     // CLI extensions start before the user's extensions. A later (including
@@ -253,53 +421,12 @@ export default function sourceFirst(pi: ExtensionAPI) {
     });
   });
 
-  // Count only metadata emitted by this Pi instance, never arguments, results or drafts.
-  pi.on("tool_execution_start", ({ toolName }) => {
-    const item = activity.get(toolName) ?? { calls: 0, errors: 0 };
-    item.calls++;
-    activity.set(toolName, item);
-  });
-  pi.on("tool_execution_end", ({ toolName, isError }) => {
-    const item = activity.get(toolName);
-    if (item && isError) item.errors++;
-  });
-
-  async function toolbox(ctx: ExtensionContext, query = "") {
-    if (!ctx.hasUI) return;
-    const selected = new Set(pi.getActiveTools());
-    const all = pi.getAllTools();
-    const needle = query.trim().toLowerCase();
-    const tools = all.filter(t => [t.name, t.namespace?.name, t.exposure, t.sourceInfo.source]
-      .some(value => value?.toLowerCase().includes(needle)))
-      .sort((a, b) => (activity.get(b.name)?.calls ?? 0) - (activity.get(a.name)?.calls ?? 0)
-        || a.name.localeCompare(b.name));
-    if (!tools.length) return ctx.ui.notify("No matching tools.", "info");
-    const rows = tools.map(t => {
-      const count = activity.get(t.name);
-      const state = selected.has(t.name) ? "+" : "-";
-      return `${state} ${t.name}  · ${t.exposure}${count ? "  · " + count.calls + (count.calls === 1 ? " call, " : " calls, ") + count.errors + " errors" : ""}`;
-    });
-    const picked = await ctx.ui.select(`Tools · + selected / - not selected · ${tools.length} shown`, rows);
-    if (!picked) return;
-    const tool = tools[rows.indexOf(picked)];
-    if (!tool) return;
-    const count = activity.get(tool.name);
-    const detail = [
-      tool.name + "  ·  " + tool.sourceInfo.source,
-      "Exposure: " + tool.exposure + "  ·  selected: " + (selected.has(tool.name) ? "yes" : "no"),
-      "Observed since load: " + (count?.calls ?? 0) + " calls, " + (count?.errors ?? 0) + " errors",
-      "Selection is not a permission boundary.",
-    ];
-    if (tool.namespace) detail.splice(1, 0, "Namespace: " + tool.namespace.name);
-    await ctx.ui.select(detail.join("\n"), ["Close"]);
-  }
-
   pi.registerCommand("toolbox", {
-    description: "Inspect tool exposure and observed calls; optional name or source filter",
-    handler: (args, ctx) => toolbox(ctx, args),
+    description: "Inspect recorded tool calls and the tool list; optional filter",
+    handler: async args => tools?.show(args),
   });
   pi.registerShortcut("ctrl+alt+t", {
     description: "Inspect tools without replacing the draft",
-    handler: (ctx) => toolbox(ctx),
+    handler: () => tools?.show(),
   });
 }
