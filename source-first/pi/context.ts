@@ -13,15 +13,16 @@ type Item = { label: string; body: string; sample?: string };
 type Request = {
   token: string; source: string; target: string; pid: number;
   project: string; task: string; window: string; cwd: string;
-  kind: "code" | "patch" | "location" | "path" | "inspect" | "places" | "engine" | "model" | "effort";
+  kind: "code" | "patch" | "location" | "path" | "inspect" | "hold" | "release" | "places" | "engine" | "model" | "effort";
   path: string; modified: boolean;
   first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
   provider?: string; id?: string; level?: string;
+  version?: number; ticket?: string;
 };
 // What a patch compares. The line numbers in its label belong to the right-hand side.
 const sides: Record<string, string> = {
   all: "HEAD → disk", staged: "HEAD → index", work: "index → disk", draft: "disk → unsaved draft",
-  asked: "before your message → now",
+  asked: "before your message → now", review: "review checkpoint → now",
 };
 
 function itemFor(r: Request): Item {
@@ -134,7 +135,12 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     if (!panes.includes(prefix + [pane, process.pid, 0, "PI", token].join("|")) ||
         !panes.includes(prefix + [r.source, r.pid, 0, "SOURCE", ""].join("|"))) throw Error();
     if (r.kind === "places") return { ok: true, lines: places() };
-    if (r.kind === "inspect") return { ok: true, lines: await agents.snapshot() };
+    if (r.kind === "inspect") return { ok: true, lines: await agents.snapshot(r.version === 1) };
+    if (r.kind === "hold" || r.kind === "release") {
+      if (r.version !== 1 || !available()) return { ok: false, message: "Close the Pi pop-up or preview first" };
+      const message = agents.setHold(r.kind === "hold", r.ticket);
+      return message ? { ok: false, message } : { ok: true, message: agents.held ? "Lead tools held" : "Lead tools released", session: id.slice(-8) };
+    }
     if (r.kind === "engine") return { ok: true, lines: engine.choices() };
     if (!available() || tray.open) return { ok: false, message: "Close the Pi pop-up or preview first" };
     if (r.kind === "model" || r.kind === "effort") {

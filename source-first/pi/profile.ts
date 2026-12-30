@@ -216,7 +216,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
     const { total } = agents;
     const calls = tools.calls.length;
-    const who = total ? fg("toolTitle", total + (total === 1 ? " agent ↗" : " agents ↗")) : fg("muted", total === 0 ? "no agents" : "agents");
+    const who = total ? fg("toolTitle", total + (total === 1 ? " agent ↗" : " agents ↗")) : fg("muted", total === 0 ? "no agents" : "? agents");
     const count = calls + (calls === 1 ? " call" : " calls");
     const right = reader.news ? fg("syntaxType", "↓ New below") + fg("muted", " G")
       : fg("muted", "Ctrl-O " + (ctx.ui.getToolsExpanded() ? "collapse" : "expand"));
@@ -412,9 +412,14 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 }
 
 /** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
-function bottom(ctx: ExtensionContext, footer: Footer, head: Head, tall: boolean, stop: string, statuses: string[], width: number) {
+function bottom(ctx: ExtensionContext, footer: Footer, head: Head, tall: boolean, agents: Agents, statuses: string[], width: number) {
   const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
-  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (ctx.isIdle() ? "" : fg("syntaxType", "  working") + fg("muted", " · " + stop));
+  const stop = agents.open ? "F7 close, then F8 stop lead" : "F8 stop lead";
+  const children = agents.total;
+  const remaining = children === undefined ? "children unknown" : children ? children + " still active" : "";
+  const activity = !ctx.isIdle() ? fg("syntaxType", "  working") + fg("muted", " · " + stop)
+    : remaining && (agents.held || agents.status === "stopped") ? fg("warning", " · " + remaining) : "";
+  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (agents.held ? fg("warning", "  Lead tools held") : "") + activity;
   const provider = cleanRow(ctx.model?.provider ?? "no model") + " · ";
   const right = head && !head.shown ? head.brief(width - visibleWidth(left) - 2) + " "
     : fg("muted", [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "");
@@ -502,7 +507,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
 
     if (available) ctx.ui.setFooter((tui, _theme, data) => {
       footer.branch = () => data.getGitBranch();
-      return { invalidate() {}, render: width => bottom(ctx, footer, head(), tui.terminal.rows >= 24, agents.open ? "F7 close, then F8 stop" : "F8 stop", [...data.getExtensionStatuses().values()], width) };
+      return { invalidate() {}, render: width => bottom(ctx, footer, head(), tui.terminal.rows >= 24, agents, [...data.getExtensionStatuses().values()], width) };
     });
 
     // CLI extensions start before the user's extensions. A later (including

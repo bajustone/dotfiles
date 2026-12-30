@@ -1,5 +1,5 @@
-/** Local observation only. Never submit a prompt or call mutating subagent methods. */
-import { randomUUID } from "node:crypto";
+/** Observe children without controlling them. The optional tool hold applies only to this lead. */
+import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type Color, route, type View } from "./modal.ts";
@@ -37,7 +37,6 @@ function project(data: Data) {
         model || "Model not reported",
         clean(e.goal) && "Goal: " + clean(e.goal),
         clean(e.activity) && "Now: " + clean(e.activity),
-        object(e.tokens) && count(e.tokens.total) ? "Tokens: " + e.tokens.total : "",
         count(e.startedAt) && e.startedAt < 8.64e15 ? "Started: " + new Date(e.startedAt).toLocaleTimeString() : "",
         "Permissions not reported by fleet status.",
       ].filter(Boolean),
@@ -92,6 +91,24 @@ export class Agents {
   private off: Array<() => void> = [];
   private report?: (state: State, children: number | undefined) => void;
   private readonly id: string;
+  // A confirmation names this particular adapter and lead run, even across a
+  // /reload of the same session. Never store or automatically replay a hold.
+  private readonly roster = randomUUID();
+  private ticket = randomUUID();
+  private hold = false;
+
+  get held() { return this.hold; }
+
+  invalidateTicket() { this.ticket = randomUUID(); }
+
+  setHold(held: boolean, ticket: string | undefined) {
+    if (this.stopped || this.ctx.sessionManager.getSessionId() !== this.id ||
+        ticket !== this.ticket || this.hold === held) return "Lead changed. Refresh before confirming.";
+    if (!held && (!this.ctx.isIdle() || this.ctx.hasPendingMessages())) return "Wait for the lead and its queue to finish before handback.";
+    this.hold = held;
+    this.invalidateTicket();
+    this.update();
+  }
 
   constructor(private pi: ExtensionAPI, private ctx: ExtensionContext, private redraw: () => void) {
     this.id = ctx.sessionManager.getSessionId();
@@ -196,21 +213,39 @@ export class Agents {
   /** Active entries, or undefined while nobody has reported any. */
   get total() { return this.summary?.total; }
 
+  private modelLabel() {
+    const model = this.ctx.model;
+    return model ? clean(model.provider + "/" + model.id) + " · " + (this.ctx.thinkingLevel || "off") : "No model";
+  }
+
   private header() {
     const lead = this.ctx.sessionManager.getSessionName() || this.ctx.cwd;
-    const model = this.ctx.model;
     return [
       "Agents · " + this.status + " · lead " + this.id.slice(-8),
       clean(lead),
-      model ? clean(model.provider + "/" + model.id) + " · " + (this.ctx.thinkingLevel || "off") : "No model",
+      this.modelLabel(),
       this.note || (this.summary!.total + " active entries" + (this.summary!.omitted ? " · " + this.summary!.omitted + " omitted" : "")
         + (this.summary!.partial ? " · recent results limited" : "")),
     ];
   }
 
-  async snapshot() {
+  async snapshot(structured = false) {
     await this.read();
     if (this.stopped || this.ctx.sessionManager.getSessionId() !== this.id) throw Error();
+    // Keep the old string protocol for editors running before this update.
+    if (structured) {
+      const s = this.summary;
+      return {
+        version: 1, observed: Date.now(), total: s?.total ?? null, omitted: s?.omitted ?? 0,
+        partial: s?.partial ?? false,
+        lead: { id: this.id.slice(-8), state: this.status, model: this.modelLabel(),
+          held: this.held, ticket: this.ticket, busy: !this.ctx.isIdle() || this.ctx.hasPendingMessages() },
+        rows: (s?.rows ?? []).map(row => ({
+          id: createHash("sha256").update(this.roster).update(row.key).digest("hex"),
+          name: row.name, state: row.state, subject: row.goal || row.now || row.model || "", detail: row.detail,
+        })),
+      };
+    }
     const lines = this.header();
     for (const row of this.summary?.rows ?? []) lines.push("", row.title, ...row.detail.map(line => "  " + line));
     return lines;
@@ -277,9 +312,15 @@ export class Agents {
 export function observe(pi: ExtensionAPI, current: () => Agents | undefined) {
   const start = () => {
     const a = current();
-    if (a) { a.state = "working"; a.failed = false; a.update(); }
+    if (a) { a.invalidateTicket(); a.state = "working"; a.failed = false; a.update(); }
   };
   pi.on("agent_start", start);
+  pi.on("session_tree", () => current()?.invalidateTicket());
+  // Reject new calls, never queue them. Already admitted tools, independent
+  // jobs, user shell commands and children are outside this guard.
+  pi.on("tool_call", () => {
+    if (current()?.held) return { block: true, reason: "Operator takeover: lead tools held. Do not retry. Wait for new instructions." };
+  });
   pi.on("agent_end", event => {
     const a = current();
     if (!a) return;
@@ -289,6 +330,7 @@ export function observe(pi: ExtensionAPI, current: () => Agents | undefined) {
   pi.on("agent_settled", event => {
     const a = current();
     if (!a) return;
+    a.invalidateTicket();
     a.state = event.aborted ? "stopped" : a.failed ? "error" : "done";
     a.update();
     a.refresh();

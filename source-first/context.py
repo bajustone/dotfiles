@@ -18,7 +18,7 @@ FIELDS = ('session_name', 'window_id', '@sf-project', '@sf-task', '@sf-root', 'p
 
 
 READS = ('inspect', 'places', 'engine')  # answered with data; nothing changes in Pi
-SETTINGS = ('model', 'effort')
+SETTINGS = ('model', 'effort', 'hold', 'release')
 
 
 def tmux(*args):

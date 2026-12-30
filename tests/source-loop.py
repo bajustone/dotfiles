@@ -24,6 +24,7 @@ requests = []
 
 class Provider(BaseHTTPRequestHandler):
     before_reply = None
+    try_write = False
 
     def log_message(self, *_):
         pass
@@ -36,7 +37,13 @@ class Provider(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        for delta, finish in ((dict(role='assistant', content=REPLY), None), ({}, 'stop')):
+        response = ((dict(role='assistant', content=REPLY), None), ({}, 'stop'))
+        if type(self).try_write:
+            type(self).try_write = False
+            call = dict(index=0, id='check_hold', type='function',
+                        function=dict(name='write', arguments='{"path":"gate.txt","content":"written"}'))
+            response = ((dict(role='assistant'), None), (dict(tool_calls=[call]), None), ({}, 'tool_calls'))
+        for delta, finish in response:
             body = dict(id='sf', object='chat.completion.chunk', model='fixture',
                         choices=[dict(index=0, delta=delta, finish_reason=finish)])
             self.wfile.write(f'data: {json.dumps(body)}\n\n'.encode())
@@ -288,6 +295,36 @@ def exercise(tmp, port):
         assert whole.count('@@ -') == 2 and 'diff --git' not in whole, whole
         assert requests[-1]['model'] == 'plain'
         print('PASS: patch hunk, selected lines, whole patch and path reach the confirmed message exactly')
+
+        def try_write():
+            before = len(requests)
+            Provider.try_write = True
+            keys(pi, 'test the gate', 'C-y')
+            until(lambda: len(requests) >= before + 2, 'no tool result')
+            until(lambda: mx('display-message', '-pt', pi, '#{@sf-state}') == 'done', 'lead still busy')
+            return json.dumps(requests[-1]['messages'][-1])
+
+        # Holding does not submit, edit the draft, or require a child RPC.
+        until(lambda: mx('display-message', '-pt', pi, '#{@sf-state}') == 'done', 'lead not settled')
+        keys(source, 'Space', 'p', 't')
+        wait(source, 'Child status unavailable')
+        keys(source, 'T')
+        wait(source, 'Take over:')
+        keys(source, 'y')
+        wait(pi, 'Lead tools held')
+        wait(source, 'H hand back')
+        assert 'lead tools held' in try_write() and not (project / 'gate.txt').exists()
+        keys(source, 'r')
+        until(lambda: 'Refreshing' not in screen(source) and 'H hand back' in screen(source), 'no fresh hold status')
+        keys(source, 'H')
+        wait(source, 'Hand back:')
+        keys(source, 'y')
+        wait(source, 'T take over')
+        keys(source, 'q')
+        assert not (project / 'gate.txt').exists()
+        try_write()
+        assert (project / 'gate.txt').read_text() == 'written'
+        print('PASS: explicit gate rejects new model writes until handback, never replays a blocked call')
 
         # Another editor, a changed pair and a closed one are refused with a reason.
         server = mx('display-message', '-pt', source, '#{@sf-server}')

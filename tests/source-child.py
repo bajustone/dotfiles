@@ -3,6 +3,7 @@
 Optional and macOS-only: needs the managed Pi 1.12.0 release, pi-subagents and the
 pinned pi-vim package already installed. sandbox-exec denies writes to the home
 directory, reads of the user's Pi credentials, and any network except loopback.
+Run with --takeover to interrupt the lead and let a background writer finish.
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,6 +52,7 @@ export default function(pi) {
 
 class Provider(BaseHTTPRequestHandler):
     gate = None
+    takeover = '--takeover' in sys.argv
 
     def log_message(self, *_):
         pass
@@ -84,6 +86,8 @@ class Provider(BaseHTTPRequestHandler):
             elif model != 'fixture-lead' and role != 'tool':
                 # Hold each child inside a real tool until the test opens its gate.
                 hold = f'n=0; while [ ! -e {self.gate}/{model} ] && [ $n -lt 600 ]; do sleep .1; n=$((n+1)); done'
+                if self.takeover and model == 'fixture-back':
+                    hold += f'; if [ -e {self.gate}/{model} ]; then echo background-later >> {self.gate.parent}/project/demo.txt; fi'
                 tools(('bash', dict(command=hold)))
             else:
                 chunk(dict(content='LEAD_DONE' if model == 'fixture-lead' else 'CHILD_DONE'))
@@ -132,6 +136,11 @@ def exercise(tmp, port):
                XDG_CACHE_HOME=str(tmp / 'cache'), XDG_CONFIG_HOME=str(tmp / 'config'),
                PI_CODING_AGENT_DIR=str(agent), PI_SUBAGENTS_TEMP_ROOT=str(tmp / 'runs'),
                PI_OFFLINE='1', npm_config_offline='true', SF_PROBE_LOG=str(log))
+    if Provider.takeover:
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        for args in (['init', '-q'], ['add', 'demo.txt'],
+                     ['-c', 'user.name=Demo', '-c', 'user.email=demo@example.invalid', 'commit', '-qm', 'base']):
+            subprocess.run([tools / 'git', *args], cwd=project, env=env, check=True)
     version = subprocess.check_output([tools / 'pi', '--version'], env=env, text=True).strip()
     assert version == '1.12.0', version
     shutil.copytree(PI_VIM, tmp / 'data/source-first/pi-vim-0.16.0/package')
@@ -238,6 +247,54 @@ def exercise(tmp, port):
         keys('C-c')
         assert poll()[1]['reply']['data']['fleet']['totalActive'] == 2
         print('PASS: F7 rows and child details; Escape goes back, then restores the draft; children keep running')
+
+        if Provider.takeover:
+            source = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()[0]
+
+            def nvim(*seq):
+                mx('send-keys', '-t', source, *seq)
+                time.sleep(.15)
+
+            def shown(text):
+                until(lambda: text in mx('capture-pane', '-pt', source), text, 8)
+
+            nvim(':e demo.txt', 'Enter')
+            nvim('A', '-my-unsaved-change', 'Escape')
+            keys('-l', 'pending question')
+            nvim('Space', 'p', 't')
+            shown('2 active')
+            nvim('T')
+            shown('Take over:')
+            nvim('y')
+            wait('Lead tools held')
+            shown('H hand back')
+            nvim('H')
+            shown('Wait for the lead')
+            keys('F8')
+            until(lambda: mx('display-message', '-pt', pane, '#{@sf-state} #{@sf-children}') == 'stopped 1',
+                  'one background child remains after F8')
+            wait('1 still active')
+            wait('pending question')
+            nvim('r')
+            shown('1 active')
+            shown('Map login flow')
+            shown('no lock')
+            nvim('q')
+            (Provider.gate / 'fixture-back').touch()
+            disk = project / 'demo.txt'
+            late = 'local-fixture\nbackground-later\n'
+            until(lambda: disk.read_text() == late, 'background tool finished after F8')
+            nvim('Space', 'w', 'w')
+            shown('Disk changed')
+            assert disk.read_text() == late
+            nvim('Space', 'g', 'u')
+            shown('background-later')
+            shown('my-unsaved-change')
+            wait('pending question')
+            wait('Lead tools held')
+            fleet_when(lambda f: f['totalActive'] == 0, 'child finished')
+            print('PASS: real background writer survives a held/interrupted lead; guarded save protects both edits and draft')
+            return
 
         keys_before = {name: e['key'] for name, e in entries.items()}
         (Provider.gate / 'fixture-fore').touch()

@@ -325,61 +325,6 @@ local function share_path(d)
   })
 end
 
--- The lead answers with four lines about itself, then a blank line, a title and
--- indented details for each child.
-local ages = { active = 'SfAgent', complete = 'SfNew', failed = 'SfGone', rejected = 'SfGone' }
-local function children(lines)
-  local rows, notes = {}, {}
-  for i = 5, #lines do
-    local line = tostring(lines[i])
-    if line ~= '' and line:sub(1, 2) ~= '  ' then
-      local name, number = line:match('^(.*)( · #%d+)$')
-      local who, state = (name or line):match('^(.*) · (%a+)$')
-      table.insert(rows, { fn.strtrans((who or line) .. (number or '')), '', state or '', ages[state] or 'SfAsk' })
-      notes[#rows] = {}
-    elseif #rows > 0 and line ~= '' then
-      local text = fn.strtrans(vim.trim(line))
-      local row = rows[#rows]
-      if row[2] == '' or text:match('^Goal: ') then row[2] = text:gsub('^Goal: ', '') end
-      table.insert(notes[#rows], { text })
-    end
-  end
-  return rows, notes
-end
-
-local function inspect(d)
-  d.revision = d.revision + 1
-  local revision = d.revision
-  local look = { hints = 'read only · r refresh · F7 in Pi for live details · Tab next', wrap = true }
-  paint(d, { ' Reading the paired lead…' }, nil, look)
-  local request = { kind = 'inspect', pid = fn.getpid(), parent = vim.uv.os_getppid() }
-  vim.system({ 'python3', '-B', here .. '/../context.py' }, {
-    stdin = vim.json.encode(request), text = true, timeout = 5500,
-  }, vim.schedule_wrap(function(result)
-    if not alive(d) or d.revision ~= revision then return end
-    local ok, lines = pcall(vim.json.decode, result.stdout or '')
-    if result.code ~= 0 or not ok or type(lines) ~= 'table' or #lines == 0 then
-      local message = vim.trim(result.stderr or '')
-      drawer.counts.agents = '?'
-      return paint(d, { ' ' .. (message ~= '' and fn.strtrans(message) or 'No response from the paired lead.') }, nil, look)
-    end
-    local summary = fn.strtrans(tostring(lines[4] or ''))
-    drawer.counts.agents = summary:match('^(%d+) active') or '?'
-    local state, id = tostring(lines[1]):match('^Agents · (.-) · lead (.+)$')
-    local lead = { fn.strtrans('Lead ' .. (id or '?') .. ' · ' .. (state or 'unknown') .. ' · ' .. tostring(lines[3] or '')) }
-    local rows, notes = children(lines)
-    if #rows == 0 then
-      look.note = { lead }
-      return paint(d, { ' ' .. (summary:match('^0 active') and 'No agents are running for this conversation.' or summary) }, nil, look)
-    end
-    for _, note in ipairs(notes) do table.insert(note, { summary .. ' · ' .. lead[1] }) end
-    look.wrap, look.notes = false, notes
-    local text
-    text, look.spans, look.states = drawer.columns(rows)
-    paint(d, text, nil, look)
-  end))
-end
-
 local function show_changes(path, mode, at)
   local d = drawer.open('changes', 'list')
   d.from_list = not mode
@@ -483,11 +428,7 @@ end)
 dofile(here .. '/references.lua')(drawer, changes.root)
 -- Coming back to a tab shows the change you were on, not a stale patch.
 drawer.views.changes = function() show_changes(nil, nil, { left }) end
-drawer.views.agents = function()
-  local d = drawer.open('agents', 'agents')
-  drawer.bind(d, 'r', function() inspect(d) end, 'Refresh')
-  inspect(d)
-end
+drawer.views.agents = dofile(here .. '/agents.lua')(drawer)
 drawer.views.checks = function()
   local d = drawer.open('checks', 'checks')
   d.alive = function() return alive(d) end

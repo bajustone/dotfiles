@@ -147,6 +147,7 @@ def exercise(tmp, port):
         until(lambda: option('context') not in ('', previous), 'No new endpoint after reload')
         until(lambda: option('owner') == option('context'), 'Stale state owner after reload')
 
+    client = None
     control(SCOUT, WORKER)
     try:
         for arg in (['--setup-pi'], ['--detach', project]):
@@ -203,13 +204,54 @@ def exercise(tmp, port):
             wait(text, source)
         assert focused() == source and 'unsent draft kept' in screen(pane)
         assert 'Agents  /' not in screen(pane)
+        # A control client makes the window visible without feeding either TUI.
+        client = subprocess.Popen(['tmux', '-S', sock, '-C', 'attach-session', '-f', 'ignore-size'],
+                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        keys('j', target=source)
+        wait('Goal: Patch the fixture', source)
+        # No event: the live drawer must rediscover changes on its own, and
+        # follow an opaque identity rather than a row number after a reorder.
+        control(WORKER, CRITIC, event='fixture:silent')
+        until(lambda: 'critic-kid' in screen(source), 'no live refresh', 5)
+        assert 'Goal: Patch the fixture' in screen(source)
+        keys('T', target=source)
+        wait('Take over:', source)
+        keys('Enter', target=source)  # safe default is cancel
+        wait('T take over', source)
+        assert 'Lead tools held' not in screen(pane)
+        keys('T', target=source)
+        wait('Take over:', source)
+        keys('y', target=source)
+        wait('Lead tools held')
+        wait('H hand back', source)
+        wait('2 active', source)
+        assert 'unsent draft kept' in screen(pane) and focused() == source
+        keys('H', target=source)
+        wait('Hand back:', source)
+        keys('y', target=source)
+        gone('Lead tools held')
+        wait('T take over', source)
+        assert 'unsent draft kept' in screen(pane)
+        control(event='fixture:silent')
+        until(lambda: 'No active children reported' in screen(source), 'no completion', 5)
+        control(SCOUT, session='different', event='fixture:silent')
+        until(lambda: 'Child status unavailable' in screen(source), 'not unknown', 5)
+        assert 'Agents ?' in screen(source) and 'No active' not in screen(source)
+        control(SCOUT, WORKER, event='fixture:silent')
+        until(lambda: 'worker-kid' in screen(source), 'no recovery', 5)
         keys('q', target=source)
-        gone('Agents ·', source)
+        gone('T take over', source)
+        before = len(logged())
+        time.sleep(2.4)
+        assert len(logged()) == before, 'drawer kept polling'
         assert 'fixture' in screen(source) and focused() == source
         observed_only()
-        print('PASS: Space pt snapshot from Neovim, q close, no focus theft')
+        print('PASS: live drawer follows identity across reorder, completion, unknown, recovery; q stops polling')
+        print('PASS: confirmed lead-only hold and handback preserve children, focus and draft; no submissions')
 
         keys('F7')
+        wait('▍  › scout-kid')
+        keys('j')
         wait('▍  › worker-kid')
         keys('Enter')
         wait('Goal: Patch the fixture')
@@ -265,6 +307,17 @@ def exercise(tmp, port):
         observed_only()
         print('PASS: another session is never queried for children; matching session recovers')
 
+        # A confirmation cannot silently retarget after Pi gets a new adapter.
+        keys('Space', 'p', 't', target=source)
+        wait('critic-kid', source)
+        keys('T', target=source)
+        wait('Take over:', source)
+        reload()
+        keys('y', target=source)
+        wait('Lead changed', source)
+        assert 'Lead tools held' not in screen(pane)
+        keys('q', target=source)
+        print('PASS: no takeover replay into a reloaded session')
         fixture.unlink()
         before = len(logged())
         reload()
@@ -287,6 +340,8 @@ def exercise(tmp, port):
             # Wait for netrw history and shutdown hooks before deleting XDG roots.
             pids = mx('list-panes', '-a', '-F', '#{pane_pid}').splitlines()
             subprocess.run(['tmux', '-S', sock, 'kill-server'], env=env, check=False)
+            if client:
+                client.communicate(timeout=4)
             end = time.monotonic() + 3
             for pid in pids:
                 while time.monotonic() < end:
