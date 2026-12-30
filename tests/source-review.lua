@@ -10,13 +10,15 @@ local function select_row(pattern)
   fn.cursor(1, 1)
   assert(fn.search(pattern, 'cw') > 0, pattern .. ': ' .. text():sub(1, 500))
 end
--- The words of one row of the list, with the state at the right edge and the note below.
+-- The words of one row of the list, with the counts at the right edge and the note below.
 local function describe(pattern)
   for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
     if line:find(pattern) then
-      local words = { vim.trim(line:match('%S+%s%s%s+(.*)$') or '') }
+      local words = { vim.trim(line:match('%S%s%s%S.-%s%s%s+(.*)$') or '') }
       for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, { i - 1, 0 }, { i - 1, -1 }, { details = true })) do
-        if mark[4].virt_text_pos == 'right_align' then table.insert(words, vim.trim(mark[4].virt_text[1][1])) end
+        if mark[4].virt_text_pos == 'right_align' then
+          table.insert(words, (vim.trim(table.concat(vim.tbl_map(function(c) return c[1] end, mark[4].virt_text))):gsub('%s+', ' ')))
+        end
       end
       return table.concat(words, ' · ')
     end
@@ -29,13 +31,13 @@ local function note()
   end
   return table.concat(words)
 end
+local function bar()
+  return api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 200 }).str
+end
 local function patch(key, expected)
   keys(key)
   expect(expected)
   assert(vim.bo.filetype == 'sfReview' and not vim.bo.modifiable and not vim.bo.swapfile)
-end
-local function bar()
-  return api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 200 }).str
 end
 local function reset()
   keys('q')
@@ -51,10 +53,11 @@ assert(fn.maparg(' gh', 'n') ~= '' and fn.maparg('[h', 'n') ~= '')
 assert(fn.maparg(' ci', 'n') ~= '' and fn.maparg(' co', 'n') ~= '')
 api.nvim_win_set_cursor(win, { 2, 2 })
 keys(' gd')
-expect('tracked.txt ')
-assert(describe('^ tracked.txt') == 'partly staged · modified' and describe('new %%.txt') == 'untracked · new', text())
-assert(describe('before.txt → after name.txt') == 'staged · renamed' and describe('^ old.txt') == 'not staged · deleted', text())
-assert(note():find('v shows its patch', 1, true), note())
+expect('M  tracked.txt')
+assert(describe('^ M  tracked.txt:1') == 'working · +1 −1' and describe('^ A  new %%.txt:1') == 'new file · +1', text())
+assert(describe('^ R  before.txt → after name.txt') == 'renamed · ' and describe('^ D  old.txt:1') == 'deleted file · −1', text())
+assert(describe('^ M  recreated.txt:1') == 'new copy · +1 −1', text())
+assert(bar():find('Changes 1%d .* Uncommitted · 1%d files  %+'), bar())
 select_row('tracked.txt')
 patch('s', '+index')
 assert(has('-base') and not has('+working'))
@@ -63,7 +66,7 @@ assert(has('-index') and not has('-base'))
 patch('v', '+working')
 assert(has('-base') and not has('-index'))
 keys('q')
-expect('partly staged')
+expect(' M  tracked.txt')
 assert(fn.getline('.'):find('tracked.txt', 1, true))
 reset()
 assert(api.nvim_get_current_win() == win and fn.line('.') == 2 and fn.col('.') == 3)
@@ -72,11 +75,14 @@ print('ok: staged vs unstaged vs HEAD, live gutter, cursor and list preservation
 
 keys(' gd')
 expect('binary.bin')
+select_row('recreated.txt')
+patch('s', '-old copy')
+assert(not has('+new copy'))
+keys('q')
 for _, test in ipairs({
   { 'after name', 'rename from before.txt' },
   { 'old.txt', '-deleted' },
-  { 'recreated.txt \\+staged', '-old copy' },
-  { 'recreated.txt \\+untracked', '+new copy' },
+  { 'recreated.txt', '+new copy' },
   { 'new %', '+new content' },
   { 'binary.bin', 'Binary files' },
   { 'pointer', '+../outside' },
@@ -109,11 +115,11 @@ assert(vim.bo.modified and has('unsaved local edit'))
 keys(' ww')
 assert(fn.readfile('tracked.txt')[1] == 'new disk version' and vim.bo.modified)
 keys(' gd')
-expect('partly staged')
-assert(describe('^ tracked.txt') == 'partly staged · disk changed', text())
+expect(' M  tracked.txt')
+assert(describe('^ M  tracked.txt'):find('● +2 −3', 1, true), text())
 select_row('tracked.txt')
 api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
-assert(note():find('b compares the two', 1, true), note())
+assert(note():find('unsaved edits, which are not compared', 1, true), note())
 patch('v', '+new disk version')
 assert(has('Unsaved draft excluded') and not has('unsaved local edit'))
 patch('b', '+unsaved local edit')
@@ -178,15 +184,16 @@ fn.writefile(long, 'long.txt')
 vim.cmd.edit('long.txt')
 local source = api.nvim_get_current_win()
 local function at() return api.nvim_win_call(source, function() return { fn.line('w0'), fn.winline(), fn.line('.'), fn.col('.') } end) end
-for _, spot in ipairs({ { 50, 'zt5\5' }, { 50, 'zb' }, { 60, 'zz' } }) do
+for _, spot in ipairs({ { 50, 'zt5\5' }, { 50, 'zb' }, { 60, 'zz' }, { 60, 'zt' } }) do
   vim.cmd(('normal! %dGzz3l'):format(spot[1]))
-  if spot[2] == 'zb' then vim.cmd('normal! zb') end
+  if #spot[2] == 2 then vim.cmd('normal! ' .. spot[2]) end
   local was = at()
   keys(' gd')
+  expect('M  tracked.txt')
   assert(api.nvim_win_get_config(0).relative == '' and vim.wo.winfixbuf and bar():find('Changes', 1, true))
   local during = at()
   assert(during[3] == was[3] and during[4] == was[4], 'cursor moved')
-  if spot[2] ~= 'zb' then assert(during[2] == was[2], 'text moved while the cursor fits') end
+  if was[2] <= fn.winheight(source) then assert(during[2] == was[2], 'text moved while the cursor fits') end
   select_row('tracked.txt')
   patch('v', '@@')
   assert(at()[3] == was[3])
@@ -248,10 +255,19 @@ for _, b in ipairs(api.nvim_list_bufs()) do
 end
 vim.cmd('normal! 50Gzz')
 local view = fn.winsaveview()
+vim.g.sf_review = false
 shows('Space pa +line 50   Space pb +path', 'Space sw find word')
 assert(vim.deep_equal(fn.winsaveview(), view) and splits() == 1 and api.nvim_get_current_win() == source)
-wait('changed file', function() return vim.b.sf_changed end)
-shows('Review diff Space gv')
+assert(not hint():find('Space gd', 1, true), 'offered changes where there are none')
+vim.g.sf_review = nil
+api.nvim_exec_autocmds('FocusGained', {})
+wait('uncommitted', function() return vim.g.sf_review and vim.g.sf_changes:find(' uncommitted', 1, true) end)
+shows(' Space gd changes   Space pa +line 50')
+vim.env.TMUX = '/none,1,0'
+shows('Space ? keys')
+vim.b.sf_landed = ' 1 new change '
+shows(' ]e new change   Esc seen   Space pa')
+vim.b.sf_landed = ''
 keys('Vjj')
 shows('Space pa +lines 50–52')
 keys('<Esc>')
@@ -274,6 +290,7 @@ assert(not hint(), 'covered the cursor')
 vim.wo.scrolloff = -1
 vim.cmd('normal! 5G')
 keys(' gd')
+expect('M  tracked.txt')
 shows('+line 5')
 -- The bar offers whole keys only, however little fits.
 local offered = vim.b.sf_hints

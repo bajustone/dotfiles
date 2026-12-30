@@ -309,7 +309,7 @@ def exercise(tmp, tree, runtime):
         print('PASS: edges and zoom hold, native Ctrl-H/L and Backspace still work, focus from scrollback')
 
         demo.write_text(BASE + 'agent line\n')
-        wait('main:SOURCE', 'agent line', '1 changed')
+        wait('main:SOURCE', 'agent line', '1 uncommitted')
         # Repeated edits must keep arriving without a key press in Neovim.
         for number in range(2):
             demo.write_text(BASE + f'agent edit {number}\n')
@@ -334,15 +334,15 @@ def exercise(tmp, tree, runtime):
         wait('main:SOURCE', 'Disk changed. Compare')
         assert demo.read_text() == external
         terminal.press(*' gd')
-        wait('main:SOURCE', '› demo.txt    not staged', 'disk changed')
+        wait('main:SOURCE', '› M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
         terminal.press('v')
         wait('main:SOURCE', 'HEAD → disk', 'Unsaved draft excluded', '+agent rewrite')
         terminal.press('b')
         wait('main:SOURCE', 'Disk → draft', '-agent rewrite', '+agent line + unsaved')
         terminal.press('q')
-        wait('main:SOURCE', '› demo.txt    not staged', 'disk changed')
+        wait('main:SOURCE', '› M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
         terminal.press('q')
-        until('drawer closed', lambda: 'b compares the two' not in screen('main:SOURCE'))
+        until('drawer closed', lambda: 'unsaved edits, which are not compared' not in screen('main:SOURCE'))
         assert demo.read_text() == external
         print('PASS: guarded write refused, both sides of the conflict reviewed')
 

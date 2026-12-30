@@ -54,7 +54,7 @@ Plain Pi still runs for commands such as `pi install`, `--print`, `--mode`, `--h
 - Ghostty uses its built-in Catppuccin Mocha palette with Menlo 13 pt, a mauve cursor and slightly taller cells. Use `--ghostty` to get this profile, rather than the current terminal's settings.
 - The top bar names the project, then one tab per task with its state in colour; the tab you are in is underlined. The checkout fingerprint appears only while two open sessions share a name, and in the pickers. The right side is blank unless another project needs you, the pane is zoomed, or it has exited. The bar and pane titles have no key hints.
 - Neovim and Pi each draw a title in their first row, level with each other and tinted where your keys go: `send.ts › send()` and `π pi:retry  needs you`. Pi's model, effort and context use are on the row below. Context turns peach above 80% and red above 95%. Panes under 20 rows put all of it in the title, and Pi's regular screen mode puts it in the bottom bar. A shell or tool has no title; its border turns mauve while it has the keys.
-- Neovim's title has the path and the function around the cursor (from Tree-sitter), with unsaved, read-only and disk-change marks. The row above the status line lists what works right now: share this line or selection with Pi, find references, save, or review the diff. It hides when it would cover your cursor. The status line shows mode, branch and position, then changes and the last check. LTeX's spelling and grammar notes appear only on the line you are on; a sign marks the other lines.
+- Neovim's title has the path and the function around the cursor (from Tree-sitter), with unsaved, read-only and disk-change marks. The row above the status line offers the keys that work right now: see changes, share source with Pi, find references, save or open the key guide (`Space ?`). It hides when it would cover your cursor. The status line shows mode, branch and position, then changes and the last check. LTeX's spelling and grammar notes appear only on the line you are on; a sign marks the other lines.
 - `source-first-mocha.json` is the shared Pi/Neovim palette. Pi loads it with `--theme` and `--use-theme` for this launch only. Pi keeps its own model and effort controls, dialogs, sessions and extensions; only the drawing of the conversation, prompt and bottom bar changes. Token and cost figures are in `/session`. The look relies on parts of Pi 1.12 that can change: if one no longer fits, that part falls back to Pi's own drawing.
 
 **Upgrading an open workspace:** reattaching does not replace running applications. To try the new UI without closing them, run the following from the dotfiles root, choosing a different trusted checkout. The first command applies tmux settings to the private server only. Existing Pi and Neovim processes keep their current themes.
@@ -208,7 +208,7 @@ Both programs must be from the same task window and this version. If Pi asks you
 
 When a file you are reading changes on disk, the line under your cursor stays on the same row, even if code was added above it or the line was rewritten. Other splits and lowercase marks follow too.
 
-New and changed lines are tinted green, and the bar above counts them. `]e` and `[e` jump between them. `Esc` in that file, or saving it, marks them as seen. They cover changes since you last did so, from **any** program; use `Space gd` for everything uncommitted. Files over 20,000 lines or 2 MB refresh without this. A file with unsaved changes is never refreshed.
+New and changed lines are tinted green, and the bar above counts them. `]e` and `[e` jump between them. `Esc` in that file, or saving it, marks them as seen. They cover changes since you last did so, from **any** program. For a comparison across files, use `Space gd`. Files over 20,000 lines or 2 MB refresh without this. A file with unsaved changes is never refreshed.
 
 ## Source navigation
 
@@ -266,7 +266,7 @@ The Rust, notebook and Java helpers are links to the daily profile's files, so t
 
 ## The drawer
 
-References, changes, agents and checks share one drawer along the bottom. Your code stays visible above it and does not scroll when the drawer opens or closes.
+References, changes, agents and checks share one drawer along the bottom. Changes previews the selected change above the list. `Ctrl-K` returns to your own buffer without closing the drawer.
 
 | Keys | Action |
 | --- | --- |
@@ -281,11 +281,13 @@ The bottom bar shows the keys for the current tab. References are a snapshot: `r
 
 ## Review and manual edits
 
-The status line separates Git changes from unsaved buffers. Git does **not** establish who made a change. Review the task's checkout, including any changes that predate the agent. A visible, attached Source First window refreshes about every 3.5 seconds, including while Pi has focus. Re-entering Neovim, writing or finishing a shell command also refreshes the list. The review root stays at the original checkout even after `:lcd`.
+**`Space gd` shows one row per change.** Read removed lines in red above new lines in green. Use `j` / `k` or `]h` / `[h` to walk forward or back across files, `Ctrl-D` / `Ctrl-U` to scroll the preview, `Enter` to open the actual file at the change, or `Esc` to return to your previous view. `Ctrl-O` jumps back after opening.
+
+**`S` switches comparisons** and remembers your choice. **Since your message** compares disk just before your last message to disk now, even if the changes were committed. **Uncommitted** compares HEAD to disk and is the default without a message snapshot. Both include non-ignored new files and edits by **any** writer, not unsaved buffers. `●` marks an unsaved draft; `!` marks a Git conflict.
 
 | Neovim | Action |
 | --- | --- |
-| `Space gd` | Live changes, in [the drawer](#the-drawer). Git's two columns are index and worktree. `??` means untracked; an extra `+` marks an unsaved draft and `!` a disk conflict. |
+| `Space gd` | Open Changes in [the drawer](#the-drawer). `r` refreshes the frozen list. `Space pa` stages just the selected change for Pi; `Space pb` stages its path. |
 | `Space gv` / `Space gu` | Current file: HEAD to disk / disk to unsaved draft. |
 | `Space gD` / `Space gH` / `Space gc` | Diffview / history of this file / close it. |
 | `Space gb` / `Space gl` / `Space gn` | Toggle line blame / Lazygit / Neogit. Lazygit and Neogit can change Git. |
@@ -294,7 +296,7 @@ The status line separates Git changes from unsaved buffers. Git does **not** est
 | `Enter` / `r` / `q` or `Esc` | Open source / refresh / go back or close. Patch views are frozen snapshots; `[h` and `]h` jump between hunks. |
 | `Space gt` | The last explicit local check, test by test. `Enter` opens a test or a file named in the output, `R` runs the command again, `c` edits it, `r` compares the files with what was tested. |
 
-Review uses one read-only floating window. Closing it restores the source view. It does not use your quickfix or location lists. Binary files get Git's summary. Oversized patches are marked truncated; draft comparison supports regular UTF-8 files up to 2 MiB with Unix or DOS line endings. References to deleted files can still be reviewed. Git status above 2 MiB is unavailable rather than silently incomplete.
+The status line tracks uncommitted and unsaved work separately. The preview is read-only; it never loads the file or changes your quickfix or location lists. Deleted files show their old text. The comparison skips untracked files over 2 MiB and all untracked files if there are more than 5,000. Oversized patches are marked truncated; draft comparison supports regular UTF-8 files up to 2 MiB with Unix or DOS line endings.
 
 **Taking over:** ask the lead to pause writes and wait for acknowledgement, or explicitly interrupt it. Neither a request nor the editor's guard is a file lock. Use `Enter` to open the real file, edit normally and inspect `Space gu` before `Space ww`. If the file's identity, size or timestamps changed, the shortcut refuses to write. Keep the draft, compare both versions, and resolve deliberately. Native Ex writes retain their own semantics. Use `Space pa` to share the revised selection when ready.
 

@@ -4,6 +4,7 @@ local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local changes = dofile(here .. '/changes.lua')
 local api, fn = vim.api, vim.fn
 local drawer = dofile(here .. '/drawer.lua')
+local preview = dofile(here .. '/preview.lua')
 local checks
 local labels = { all = 'HEAD → disk', staged = 'HEAD → index', work = 'Index → disk', draft = 'Disk → draft' }
 -- Keep tabs: a patch is read, and shared, as the file's own text.
@@ -12,55 +13,153 @@ local function warn(msg) vim.notify(msg, vim.log.levels.WARN) end
 
 local alive, close, paint = drawer.alive, drawer.close, drawer.paint
 
+-- The scope you chose, and where you were in the list.
+local scope, left = nil, {}
+
 local function selected(d)
-  return d.rows and d.rows[api.nvim_win_get_cursor(d.win)[1]]
+  return d.all and d.all.rows[api.nvim_win_get_cursor(d.win)[1]]
 end
 
--- One word for what happened to the file, and where the change is so far.
-local function describe(row)
-  local x, y = row.xy:sub(1, 1), row.xy:sub(2, 2)
-  local buf = changes.drafts[row.path]
-  local where = row.xy == '??' and 'untracked' or row.xy == '  ' and '' or y == ' ' and 'staged' or x == ' ' and 'not staged' or 'partly staged'
-  if buf and vim.b[buf].sf_conflict == 1 then return where, 'disk changed', 'SfAsk' end
-  if row.xy:find('U') or row.xy == 'AA' or row.xy == 'DD' then return 'unmerged', 'conflict', 'SfAsk' end
-  if buf then return where, 'unsaved', 'SfAsk' end
-  if row.xy:find('D') then return where, 'deleted', 'SfGone' end
-  if row.xy:find('[?A]') then return where, 'new', 'SfNew' end
-  if row.old then return where, row.xy:find('C') and 'copied' or 'renamed', 'SfPath' end
-  return where, 'modified', 'SfChanged'
+local letters = { A = 'SfNew', M = 'SfChanged', D = 'SfGone', R = 'SfPath', ['!'] = 'SfAsk' }
+
+local function clock(at)
+  local day = os.date('%Y-%m-%d', at)
+  return os.date(day == os.date('%Y-%m-%d') and '%H:%M' or '%d %b %H:%M', at)
 end
 
-local function list(d)
-  if not alive(d) then return end
-  local prev = selected(d) or d.row
-  local path = prev and prev.path or d.path
-  local rows, notes, pos, exact = {}, {}, 1, nil
-  d.rows = changes.entries()
-  for i, row in ipairs(d.rows) do
+local function plural(n, word) return n .. ' ' .. word .. (n == 1 and '' or 's') end
+
+-- The one line under the list: what it does not show.
+local function notes(d)
+  if d.stale then return drawer.note(d, { { 'Files changed since this list was made · r refresh', 'SfAsk' } }) end
+  local row, words = selected(d), {}
+  if row and changes.drafts[row.path] then table.insert(words, 'This file has unsaved edits, which are not compared. b shows them') end
+  local out = d.all.left
+  if out.many then table.insert(words, 'Without untracked files: there are more than 5000') end
+  if out.large > 0 then table.insert(words, 'Without ' .. plural(out.large, 'untracked file') .. ' over 2 MB') end
+  if out.nested > 0 then table.insert(words, 'Without ' .. (out.nested == 1 and 'a nested repository' or out.nested .. ' nested repositories')) end
+  drawer.note(d, #words > 0 and { { table.concat(words, ' · '), row and changes.drafts[row.path] and 'SfAsk' or 'SfNote' } } or nil)
+end
+
+-- Show the change of the current row above the list.
+local function follow(d)
+  if not alive(d) or d.view ~= 'list' or not d.all then return end
+  local at = api.nvim_win_get_cursor(d.win)[1]
+  local row = d.all.rows[at]
+  if row then left = { path = row.path, line = row.line } end
+  notes(d)
+  if api.nvim_get_current_win() == d.win then preview.show(drawer.above(d), changes.root, d.all, at) end
+end
+
+-- The row of a file at or after a line, or its last one.
+local function find(rows, path, line)
+  local found
+  for i, row in ipairs(rows) do
     if row.path == path then
-      pos = i
-      if prev and prev.xy == row.xy then exact = i end
+      found = i
+      if not line or row.line and row.line + math.max(1, row.hunk[4]) > line then break end
     end
-    local where, state, group = describe(row)
-    rows[i] = { fn.strtrans(row.old and row.old .. ' → ' .. row.path or row.path), where, state, group }
-    if state == 'disk changed' then notes[i] = { { 'The file changed under your draft. b compares the two.', 'SfAsk' } }
-    elseif state == 'conflict' then notes[i] = { { 'Git needs you to resolve this file.', 'SfAsk' } } end
   end
-  local lines, spans, states = drawer.columns(rows)
-  if #lines == 0 then
-    lines[1] = ' ' .. (changes.error or (changes.ready and 'No changes in this checkout.' or 'No Git status available.'))
-  end
-  drawer.counts.changes = #d.rows
-  paint(d, lines, nil, {
-    line = exact or pos, spans = spans, states = states, notes = notes,
-    note = #rows > 0 and { { 'Enter opens the file. v shows its patch.' } } or nil,
-    hints = 'Enter open · v patch · s staged · w disk · b draft · Tab next',
-  })
+  return found
 end
+
+local function draw(d, at)
+  local all, rows, lines, spans, states = d.all, {}, {}, {}, {}
+  local more, less = 0, 0
+  for _, row in ipairs(all.rows) do
+    more = math.max(more, row.hunk and row.added > 0 and #tostring(row.added) or 0)
+    less = math.max(less, row.hunk and row.removed > 0 and #tostring(row.removed) or 0)
+  end
+  local room = math.max(5, api.nvim_win_get_width(d.win) - more - less - 14)
+  for i, row in ipairs(all.rows) do
+    local name = (row.file.old and row.file.old .. ' → ' or '') .. row.path .. (row.line and ':' .. row.line or '')
+    rows[i] = { fn.strtrans(name), fn.strtrans(fn.strcharpart(row.symbol or row.text or '', 0, room)), '' }
+  end
+  lines, spans = drawer.columns(rows)
+  for i, row in ipairs(all.rows) do
+    -- The status letter goes before the path that columns() has placed.
+    local name = spans[i]
+    lines[i] = ' ' .. row.status .. ' ' .. lines[i]
+    name[2], name[3] = name[2] + 3, name[3] + 3
+    if i > 1 and all.rows[i - 1].path == row.path then name[4] = 'SfNote' end
+    if fn.strdisplaywidth(lines[i]) > room then
+      local count = room - 1
+      while fn.strdisplaywidth(fn.strcharpart(lines[i], 0, count)) >= room do count = count - 1 end
+      lines[i] = fn.strcharpart(lines[i], 0, count) .. '…'
+      name[3] = math.min(name[3], #lines[i])
+    end
+    table.insert(spans, { i, 1, 2, letters[row.status] })
+    table.insert(spans, { i, name[3], #lines[i], row.symbol and 'SfText' or 'SfNote' })
+    -- Two columns of numbers; one that would stay empty takes no room.
+    local function count(sign, n, wide)
+      local text = (n or 0) > 0 and sign .. n or ''
+      return wide == 0 and '' or (' '):rep(wide + 2 - fn.strdisplaywidth(text)) .. text
+    end
+    states[i] = { { changes.drafts[row.path] and '  ●' or '   ', 'SfAsk' }, { count('+', row.added, more), 'SfNew' }, { count('−', row.removed, less), 'SfGone' }, { ' ' } }
+  end
+  local asked = all.scope == 'asked'
+  local since = all.at and 'your message at ' .. clock(all.at)
+  if #lines == 0 then
+    lines[1] = asked and ' No changes since ' .. since .. '. S shows uncommitted work.'
+      or ' Nothing uncommitted.' .. (since and ' S shows what changed since your message.' or '')
+  end
+  drawer.counts.changes = #all.rows
+  local name, files = { asked and 'Since ' .. since or 'Uncommitted', 'SfAgent' }, { ' · ' .. plural(#all.files, 'file'), 'SfNote' }
+  local sums = { { '  +' .. all.added, 'SfNew' }, { ' −' .. all.removed, 'SfGone' } }
+  if all.removed == 0 then sums[2] = nil end
+  if all.added == 0 then table.remove(sums, 1) end
+  local brief = { asked and 'Since ' .. clock(all.at) or 'Uncommitted', 'SfAgent' }
+  local about = #all.rows == 0 and { { name }, { brief } } or { { name, files, unpack(sums) }, { name, unpack(sums) }, { brief, unpack(sums) }, { brief } }
+  paint(d, lines, nil, {
+    line = at, spans = spans, states = states, room = 1, about = about,
+    hints = (#rows > 0 and 'j/k next change · Enter open · ' or '') .. (asked and 'S uncommitted · ' or since and 'S since your message · ' or '')
+      .. (#rows > 0 and 'Ctrl-D/U scroll · Space pa to Pi · ' or 'r refresh · ') .. 'Tab next',
+  })
+  follow(d)
+end
+
+-- Compare now. at is where to start: { path, line }, in the order to try them.
+local function list(d, at)
+  if not alive(d) then return end
+  d.revision = d.revision + 1
+  local revision = d.revision
+  changes.refresh()
+  changes.compare(scope, function(all)
+    if not alive(d) or d.view ~= 'list' or d.revision ~= revision then return end
+    d.stale, d.seen = false, nil
+    if not all then
+      d.all = nil
+      preview.hide()
+      return paint(d, { ' ' .. (changes.error or 'No Git checkout to compare here.') }, nil, { hints = 'r refresh · Tab next' })
+    end
+    d.all, d.seen = all, changes.seen(all)
+    local start
+    for _, place in ipairs(at) do
+      local line, before = place.line, place.file and place.file.after
+      -- The current buffer or a previous snapshot can be ahead of disk, or behind it.
+      if line and (before or place.buf and api.nvim_buf_is_loaded(place.buf)) then
+        for _, f in ipairs(all.files) do
+          if f.path == place.path and f.after and f.status ~= 'D' then
+            before = before or api.nvim_buf_get_lines(place.buf, 0, -1, false)
+            line = SourceFirstFollow.locate(SourceFirstFollow.hunks(before, f.after), line)
+            break
+          end
+        end
+      end
+      start = place.path and find(all.rows, place.path, line)
+      if start then break end
+    end
+    draw(d, start or 1)
+  end)
+end
+
+-- From the current change, or the row that a new list puts in its place.
+local function relist(d) list(d, { selected(d) or left }) end
 
 local function patch(d, row, mode)
   if not row or not alive(d) then return end
-  d.view, d.path, d.row, d.mode = 'patch', row.path, row, mode
+  d.view, d.row, d.mode = 'patch', row, mode
+  preview.hide()
   d.revision = d.revision + 1
   local revision = d.revision
   local title = labels[mode] .. ' · snapshot'
@@ -108,15 +207,16 @@ local function patch(d, row, mode)
 end
 
 local function open_file(d)
-  local row = d.view == 'list' and selected(d) or d.row
+  local change = d.view == 'list' and selected(d)
+  local row = change or d.row
   if not row then return end
   local path = changes.root .. '/' .. row.path
   local buf = changes.drafts[row.path]
   local real = vim.uv.fs_realpath(path)
   if not buf and (not real or not vim.startswith(real, changes.root .. '/') or fn.getftype(real) ~= 'file') then
-    warn('Not a file in this checkout. Use v to inspect the patch.'); return
+    warn(row.status == 'D' and 'This file is gone. Its old text is above.' or 'Not a file in this checkout. Use v to inspect the patch.'); return
   end
-  local target
+  local target = change and change.line
   if d.view == 'patch' and d.mode ~= 'staged' and not (buf and d.mode ~= 'draft') then
     local cursor = api.nvim_win_get_cursor(d.win)[1]
     for i, line in ipairs(api.nvim_buf_get_lines(d.buf, 0, cursor, false)) do
@@ -130,18 +230,58 @@ local function open_file(d)
   api.nvim_set_current_win(win)
   local dest = buf or fn.bufadd(path)
   if dest < 1 then warn('Unable to open file.'); return end
+  vim.cmd("normal! m'")
   vim.bo[dest].buflisted = true
   if dest ~= api.nvim_get_current_buf() then api.nvim_set_current_buf(dest) end
-  if target then
-    local n = math.max(1, math.min(target, api.nvim_buf_line_count(dest)))
-    api.nvim_win_set_cursor(0, { n, 0 })
+  if not target then return end
+  changes.check_disk(dest)
+  -- The file can have moved on since the list was made, on disk or in your draft.
+  local after = change and change.status ~= 'D' and change.file.after
+  if after then target = SourceFirstFollow.locate(SourceFirstFollow.hunks(after, api.nvim_buf_get_lines(dest, 0, -1, false)), target) end
+  local n = math.max(1, math.min(target, api.nvim_buf_line_count(dest)))
+  api.nvim_win_set_cursor(0, { n, 0 })
+  vim.cmd('normal! ^zv')
+  fn.winrestview({ topline = math.max(1, n - math.floor(fn.winheight(0) / 4)) })
+end
+
+-- Stage one change from the list, with a few lines around it that other changes left alone.
+local function share_change(row)
+  local h, f = row.hunk, row.file
+  if not h then warn('No changed lines here to share. Space pb shares the path.'); return end
+  local from, to = h[2] == 0 and h[1] + 1 or h[1], h[4] == 0 and h[3] + 1 or h[3]
+  local over, under = math.min(3, from - 1), math.min(3, #f.before - from - h[2] + 1)
+  for i, other in ipairs(f.hunks) do
+    if other == h then
+      local last, next = f.hunks[i - 1], f.hunks[i + 1]
+      if last then over = math.min(over, from - (last[2] == 0 and last[1] + 1 or last[1] + last[2])) end
+      if next then under = math.min(under, (next[2] == 0 and next[1] + 1 or next[1]) - from - h[2]) end
+    end
   end
+  local lines = { '' }
+  local function put(sign, side, first, count)
+    for i = first, first + count - 1 do table.insert(lines, sign .. visible(side[i])) end
+  end
+  put(' ', f.before, from - over, over)
+  put('-', f.before, from, h[2])
+  put('+', f.after, to, h[4])
+  put(' ', f.before, from + h[2], under)
+  local function range(first, count) return (count == 0 and first - 1 or first) .. ',' .. count end
+  lines[1] = '@@ -' .. range(from - over, h[2] + over + under) .. ' +' .. range(to - over, h[4] + over + under) .. ' @@'
+  return {
+    kind = 'patch', path = changes.root .. '/' .. row.path, clipped = false, modified = false,
+    first = row.line, last = row.line + math.max(1, h[4]) - 1, text = table.concat(lines, '\n'),
+  }
 end
 
 -- Stage part of the patch exactly as shown: the hunk under the cursor, a Visual
 -- selection of lines, or from the heading, the whole patch.
 local function share_patch(d, visual)
-  if d.view ~= 'patch' then warn('Open the patch with v first, or use Space pb for the path.'); return end
+  if d.view == 'list' then
+    local row = selected(d)
+    local request = row and share_change(row)
+    if request then request.side = d.all.scope; SourceFirstPi.send(request) end
+    return
+  end
   local lines = api.nvim_buf_get_lines(d.buf, 0, -1, false)
   local from, to = fn.line('.'), fn.line('.')
   if visual then
@@ -237,23 +377,30 @@ local function inspect(d)
   end))
 end
 
-local function show_changes(path, mode)
+local function show_changes(path, mode, at)
   local d = drawer.open('changes', 'list')
-  d.path, d.from_list = path, not mode
+  d.from_list = not mode
+  drawer.changes = d
   local function back()
     if d.view == 'patch' and d.from_list then
-      d.view, d.rows = 'list', nil
-      list(d)
-      d.row = nil
+      local row = d.row
+      d.view, d.revision, d.row = 'list', d.revision + 1, nil
+      if d.all then draw(d, find(d.all.rows, row.path, row.line) or 1) else relist(d) end
     else close(d) end
   end
   drawer.bind(d, 'q', back, 'Back')
   drawer.bind(d, '<Esc>', back, 'Back')
   drawer.bind(d, 'r', function()
-    if d.view == 'patch' then patch(d, d.row, d.mode) else changes.refresh() end
+    if d.view == 'patch' then patch(d, d.row, d.mode) else relist(d) end
   end, 'Refresh')
+  drawer.bind(d, 'S', function()
+    if d.view ~= 'list' or not d.all then return end
+    if d.all.scope == 'all' and not d.all.at then return warn('There is no snapshot of your last message here.') end
+    scope = d.all.scope == 'all' and 'asked' or 'all'
+    relist(d)
+  end, 'Since your message, or uncommitted')
   drawer.bind(d, '<CR>', function() open_file(d) end, 'Open')
-  drawer.bind(d, '<leader>pa', function() share_patch(d) end, 'Pi: stage this hunk')
+  drawer.bind(d, '<leader>pa', function() share_patch(d) end, 'Pi: stage this change')
   drawer.bind(d, '<leader>pa', function() share_patch(d, true) end, 'Pi: stage these patch lines', 'x')
   drawer.bind(d, '<leader>pb', function() share_path(d) end, 'Pi: stage file path')
   for key, choice in pairs({ v = 'all', w = 'work', s = 'staged', b = 'draft' }) do
@@ -262,27 +409,65 @@ local function show_changes(path, mode)
       if row then patch(d, row, choice) end
     end, 'Compare ' .. labels[choice])
   end
-  for key, flags in pairs({ [']h'] = 'w', ['[h'] = 'bw' }) do
-    drawer.bind(d, key, function() if d.view == 'patch' then fn.search('^@@', flags) end end, 'Hunk')
+  for key, step in pairs({ [']h'] = 1, ['[h'] = -1, j = 1, k = -1 }) do
+    drawer.bind(d, key, function()
+      if d.view == 'patch' and #key == 2 then return fn.search('^@@', step > 0 and 'w' or 'bw') end
+      local line = api.nvim_win_get_cursor(d.win)[1] + step * vim.v.count1
+      api.nvim_win_set_cursor(d.win, { math.max(1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
+      follow(d)
+    end, step > 0 and 'Next change' or 'Previous change')
   end
-  if mode then
-    patch(d, { path = path }, mode)
-  else
-    list(d)
-    changes.refresh()
+  -- The keys stay in the list; these move the text above it.
+  for _, key in ipairs({ '<C-d>', '<C-u>', '<C-f>', '<C-b>', '<C-e>', '<C-y>' }) do
+    drawer.bind(d, key, function()
+      if d.view == 'list' then preview.scroll(key) else vim.cmd('normal! ' .. api.nvim_replace_termcodes(key, true, false, true)) end
+    end, 'Scroll')
   end
-  drawer.changes = d
+  for key, by in pairs({ ['<ScrollWheelDown>'] = '3<C-e>', ['<ScrollWheelUp>'] = '3<C-y>' }) do
+    drawer.bind(d, key, function()
+      local over = d.view == 'patch' or fn.getmousepos().winid == d.win
+      if over then vim.cmd('normal! ' .. api.nvim_replace_termcodes(by, true, false, true)) else preview.scroll(by) end
+    end, 'Scroll')
+  end
+  api.nvim_create_autocmd('CursorMoved', { buffer = d.buf, callback = function() follow(d) end })
+  -- However the list goes away, so does what it covers.
+  api.nvim_create_autocmd('BufWinLeave', { buffer = d.buf, callback = function()
+    preview.hide()
+    if drawer.changes == d then drawer.changes = nil end
+  end })
+  if mode then patch(d, { path = path }, mode); return end
+  paint(d, { ' Comparing…' }, nil, { room = 1, hints = 'Tab next' })
+  list(d, at)
 end
+
+-- In the source it is your own file again. Back in the list, the change returns.
+local group = api.nvim_create_augroup('SourceFirstPreview', { clear = true })
+api.nvim_create_autocmd('TabLeave', { group = group, callback = function()
+  if not alive(drawer.changes) then return end
+  preview.hide()
+  close(drawer.changes)
+  drawer.changes = nil
+end })
+api.nvim_create_autocmd({ 'WinEnter', 'WinResized' }, {
+  group = group,
+  callback = function()
+    local d, win = drawer.changes, api.nvim_get_current_win()
+    if not alive(d) or api.nvim_win_get_config(win).relative ~= '' then return end
+    if win == d.win then follow(d) else preview.hide() end
+  end,
+})
 
 changes.on_update = function()
   local d = drawer.changes
-  if alive(d) and d.view == 'list' then list(d) end
+  if not alive(d) or d.view ~= 'list' or not d.seen or d.stale then return end
+  d.stale = changes.moved(d.seen)
+  notes(d)
 end
 
 local function review(mode)
   local path = changes.relative(0)
   if mode and not path then warn('Open a source file first, or Space gd for all changes.'); return end
-  show_changes(path, mode)
+  show_changes(path, mode, { { path = path, line = fn.line('.'), buf = api.nvim_get_current_buf() }, left })
 end
 
 checks = dofile(here .. '/checks.lua')(changes, drawer.columns, function(d, state, lines, hl, spans, line, states)
@@ -293,8 +478,8 @@ checks = dofile(here .. '/checks.lua')(changes, drawer.columns, function(d, stat
   })
 end)
 dofile(here .. '/references.lua')(drawer, changes.root)
--- Coming back to a tab shows the file you were on, not a stale patch.
-drawer.views.changes = function() show_changes(drawer.changes and drawer.changes.path) end
+-- Coming back to a tab shows the change you were on, not a stale patch.
+drawer.views.changes = function() show_changes(nil, nil, { left }) end
 drawer.views.agents = function()
   local d = drawer.open('agents', 'agents')
   drawer.bind(d, 'r', function() inspect(d) end, 'Refresh')
@@ -310,7 +495,7 @@ drawer.views.checks = function()
   drawer.bind(d, '<CR>', function() checks.open(d) end, 'Open test or location')
   checks.show(d)
 end
-vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Inspect paired lead and children' })
+vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Pi: agents of the paired conversation' })
 _G.SourceFirstReview = function() review() end
 -- Called by the paired Pi through this editor's own socket: Space gd works there too.
 function _G.SourceFirstShow(pair)
@@ -320,7 +505,7 @@ function _G.SourceFirstShow(pair)
   review()
   return 'ok'
 end
-vim.keymap.set('n', '<leader>gd', _G.SourceFirstReview, { desc = 'Changes in this checkout' })
-vim.keymap.set('n', '<leader>gv', function() review('all') end, { desc = 'Current patch against HEAD' })
-vim.keymap.set('n', '<leader>gu', function() review('draft') end, { desc = 'Compare disk and unsaved draft' })
+vim.keymap.set('n', '<leader>gd', _G.SourceFirstReview, { desc = 'See what changed' })
+vim.keymap.set('n', '<leader>gv', function() review('all') end, { desc = 'Patch of this file since HEAD' })
+vim.keymap.set('n', '<leader>gu', function() review('draft') end, { desc = 'Your unsaved edits in this file' })
 vim.keymap.set('n', '<leader>gt', function() drawer.show('checks') end, { desc = 'Last local check' })

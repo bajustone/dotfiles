@@ -123,6 +123,10 @@ function _G.SourceFirstHighlights()
   hl('SfLanded', nil, c.added)
   hl('SfLandedBar', c.green, nil, true)
   hl('SfLandedGone', c.red, c.removed)
+  hl('SfPreviewPath', c.blue)
+  hl('SfPreviewAt', c.text, nil, true)
+  hl('SfPreviewNew', c.green, c.added)
+  hl('SfPreviewNr', c.text, c.added)
   hl('SfNormal', c.crust, c.mauve, true)
   hl('SfInsert', c.crust, c.green, true)
   hl('SfVisual', c.crust, c.blue, true)
@@ -170,7 +174,7 @@ local panels = {
   NeogitStatus = 'GIT', dbui = 'DATABASES',
 }
 local function current() return tostring(vim.api.nvim_get_current_win()) == vim.g.actual_curwin end
-function _G.SourceFirstEdge() return focused and current() and '%#SfEdge#▎%*' or ' ' end
+function _G.SourceFirstEdge(here) return focused and (here or current()) and '%#SfEdge#▎%*' or ' ' end
 function _G.SourceFirstKind()
   return panels[vim.bo.filetype] or vim.bo.buftype ~= '' and vim.bo.filetype or ''
 end
@@ -234,6 +238,7 @@ vim.o.statusline = '%{%v:lua.SourceFirstMode()%}  %{get(g:,"sf_branch","")}  %#S
 -- Read the branch off the redraw path. The editor can also browse non-Git folders.
 local request, checkout = 0, vim.uv.cwd()
 local function refresh_branch()
+  if vim.fn.executable('git') == 0 then return end
   request = request + 1
   local id = request
   vim.system({ 'git', 'symbolic-ref', '--quiet', '--short', 'HEAD' }, {
@@ -275,18 +280,20 @@ local function hints(buf, mode, active)
   elseif mode == 'i' or mode == 'R' then
     left[1] = { 'Esc normal', 'SfNote' }
   else
+    if (b.sf_landed or '') ~= '' then left = { { ']e new change', 'SfNew' }, { 'Esc seen', 'SfNote' } }
+    elseif vim.g.sf_review then left[1] = { 'Space gd changes', active and 'SfPath' or 'SfNote' } end
     if paired then
-      left[1] = { 'Space pa +line ' .. api.nvim_win_get_cursor(row.host)[1], mine }
-      left[2] = { 'Space pb +path', 'SfNote' }
+      table.insert(left, { 'Space pa +line ' .. api.nvim_win_get_cursor(row.host)[1], mine })
+      table.insert(left, { 'Space pb +path', 'SfNote' })
     end
     local known = #vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/references' }) > 0
     if known then table.insert(left, { 'grr references', 'SfNote' })
     elseif vim.fn.maparg('<leader>sw', 'n') ~= '' then table.insert(left, { 'Space sw find word', 'SfNote' }) end
   end
-  if mode ~= 'n' then right = nil
-  elseif b.sf_conflict == 1 then right = { 'Compare with disk Space gu', 'SfAsk' }
+  if mode ~= 'n' then return left end
+  if b.sf_conflict == 1 then right = { 'Compare with disk Space gu', 'SfAsk' }
   elseif vim.bo[buf].modified then right = { 'Save Space ww', 'SfAsk' }
-  elseif b.sf_changed then right = { 'Review diff Space gv', 'SfPath' } end
+  elseif vim.env.TMUX then right = { 'Space ? keys', 'SfNote' } end
   return left, right
 end
 

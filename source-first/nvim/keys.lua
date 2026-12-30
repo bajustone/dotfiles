@@ -17,6 +17,10 @@ local function map(key, action, desc)
 end
 map('<leader>d', vim.diagnostic.open_float, 'Read diagnostic')
 map('<leader>q', vim.diagnostic.setloclist, 'Buffer diagnostics')
+map('<leader>?', function()
+  if vim.env.TMUX then vim.system({ 'tmux', 'sf-keys' })
+  else vim.notify('The key guide opens in tmux. Press Space and wait for the keys of this editor.') end
+end, 'Key guide')
 vim.keymap.set('t', '<Esc><Esc>', '<C-\\><C-n>', { desc = 'Leave terminal mode' })
 
 map('<leader>tn', '<cmd>tabnext<cr>', 'Next tab')

@@ -3,6 +3,8 @@ local api, uv = vim.api, vim.uv
 local M = { root = vim.fs.root(uv.cwd(), '.git') or uv.cwd(), rows = {}, drafts = {}, ready = false }
 local group = api.nvim_create_augroup('SourceFirstChanges', { clear = true })
 local baseline, busy, again, waiting = {}, false, false, {}
+local turns = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/../turns.py'
+local pair = vim.env.SOURCE_FIRST_PAIR
 local git = { 'git', '--no-optional-locks', '--literal-pathspecs', '-c', 'color.ui=false' }
 
 -- Limit captured output, not merely the number of lines finally drawn.
@@ -92,12 +94,20 @@ local function parse(raw)
   return rows
 end
 
+-- Pi's side counts what differs from the last message when a run ends. That can be all of it committed.
+local function since()
+  if not pair or not pair:match('^%x+$') then return false end
+  local file = io.open((vim.env.XDG_STATE_HOME or vim.env.HOME .. '/.local/state') .. '/source-first/turns/' .. pair .. '/changed')
+  if not file then return false end
+  local count = tonumber(file:read('*a'))
+  file:close()
+  return (count or 0) > 0
+end
+
 local function publish()
-  local drafts, count, conflicts, edited = {}, 0, 0, {}
-  for _, row in ipairs(M.rows) do edited[row.path] = true end
+  local drafts, count, conflicts = {}, 0, 0
   for _, info in ipairs(vim.fn.getbufinfo({ buflisted = 1, bufloaded = 1 })) do
     local path = M.relative(info.bufnr)
-    vim.b[info.bufnr].sf_changed = path and edited[path] or nil
     if path and info.changed == 1 then
       drafts[path] = info.bufnr
       count = count + 1
@@ -107,7 +117,8 @@ local function publish()
     end
   end
   M.drafts = drafts
-  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. ' changed'
+  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. ' uncommitted'
+  vim.g.sf_review = #M.rows > 0 or since()
   vim.g.sf_unsaved = (count > 0 and count .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
   vim.cmd.redrawstatus()
   SourceFirstHints()
@@ -145,6 +156,14 @@ api.nvim_create_autocmd({ 'BufModifiedSet', 'BufEnter', 'CursorHold' }, {
   end,
 })
 
+-- Also called on Enter in Changes: when the destination is the current buffer,
+-- there is no BufEnter to pick up writes made during review.
+function M.check_disk(buf)
+  if vim.bo[buf].modified or not on_disk_changed(buf) then return end
+  vim.cmd('checktime ' .. buf)
+  if on_disk_changed(buf) and not vim.bo[buf].modified then SourceFirstFollow.reload(buf) end
+end
+
 -- Keep the visible source current while the user works in Pi. Never enter
 -- a hidden buffer, prompt for a deletion or reload during an edit/selection.
 local visible_refresh
@@ -161,10 +180,7 @@ function visible_refresh()
           local stat, now = uv.fs_stat(api.nvim_buf_get_name(buf)), uv.clock_gettime('realtime')
           local age = stat and now and (now.sec - stat.mtime.sec) + (now.nsec - stat.mtime.nsec) / 1e9
           if age and age >= 0 and age < 0.25 then settling = true
-          else
-            vim.cmd('checktime ' .. buf)
-            if on_disk_changed(buf) and not vim.bo[buf].modified then SourceFirstFollow.reload(buf) end
-          end
+          else M.check_disk(buf) end
         end
       end
     end
@@ -191,16 +207,92 @@ api.nvim_create_autocmd('VimLeavePre', {
   group = group, callback = function() timer:stop(); timer:close() end,
 })
 
-function M.entries()
-  local rows, seen = {}, {}
+local function split(text)
+  if text == '' then return {} end
+  local lines = vim.split(text:gsub('\n$', ''), '\n', { plain = true })
+  for i, line in ipairs(lines) do lines[i] = line:gsub('\r$', '') end
+  return lines
+end
+
+-- The function around a change. One that starts above it, on a comment, is named by its first line inside.
+local function around(name, lines, first, count)
+  for i = first, math.min(first + math.max(count, 1) - 1, first + 40) do
+    local column = name and (lines[i] or ''):find('%S')
+    local found = column and name(i - 1, column - 1) or ''
+    if found ~= '' then return found end
+  end
+end
+
+-- Everything that differs from the last message ('asked') or from HEAD ('all'), one row for each change. Both sides
+-- come as text from one moment, so nothing here is read again later.
+function M.compare(scope, done)
+  M.run({ 'python3', '-B', turns, 'changes', scope }, { limit = 64 * 1024 * 1024, timeout = 22000 }, function(code, raw, clipped)
+    local stop = raw:find('\n', 1, true)
+    if code ~= 0 or clipped or not stop then return done() end
+    local all, start = vim.json.decode(raw:sub(1, stop), { luanil = { object = true, array = true } }), uv.hrtime()
+    local function cut(at) return at and raw:sub(stop + at[1] + 1, stop + at[1] + at[2]) end
+    all.rows, all.added, all.removed = {}, 0, 0
+    for i, f in ipairs(all.files) do
+      f.path, f.old, f.index = cut(f.path), cut(f.old), i
+      local hunks, names = {}, nil
+      if f.kind == 'text' then
+        local before, after = cut(f.texts[1]), cut(f.texts[2])
+        f.before, f.after, f.texts = split(before), split(after), nil
+        hunks = (vim.text and vim.text.diff or vim.diff)(before, after, { result_type = 'indices', algorithm = 'patience', indent_heuristic = true })
+        -- Parsing is quick but unbounded in number, so later files may go without names.
+        if uv.hrtime() - start < 400e6 and #before + #after < 1024 * 1024 and f.status ~= 'A' and f.status ~= 'D' then
+          local filetype = vim.filetype.match({ filename = f.path })
+          names = { SourceFirstSymbols.reader(before, filetype), SourceFirstSymbols.reader(after, filetype) }
+        end
+      end
+      f.hunks = hunks
+      for _, h in ipairs(#hunks > 0 and hunks or { false }) do
+        local row = { file = f, path = f.path, status = f.conflict and '!' or f.status == 'T' and 'M' or f.status }
+        if h then
+          local gone = h[4] == 0
+          row.hunk, row.removed, row.added = h, h[2], h[4]
+          row.line = math.max(1, gone and math.min(h[3] + 1, #f.after) or h[3])
+          all.added, all.removed = all.added + row.added, all.removed + row.removed
+          local lines, first, count = gone and f.before or f.after, gone and h[1] or h[3], gone and h[2] or h[4]
+          row.symbol = names and around(names[gone and 1 or 2], lines, first, count)
+          for n = first, first + count - 1 do
+            row.text = vim.trim(lines[n])
+            if row.text ~= '' then break end
+          end
+        end
+        if f.status == 'A' then row.text = 'new file' elseif f.status == 'D' then row.text = 'deleted file'
+        elseif not h then
+          row.text = f.kind == 'text' and (f.old and 'renamed' or 'no text changed')
+            or ({ binary = 'binary file', large = 'too large to show', same = 'file mode', submodule = 'submodule', missing = 'old text unavailable' })[f.kind]
+        end
+        table.insert(all.rows, row)
+      end
+    end
+    done(all)
+  end)
+end
+
+-- What a list was made from, to notice when it no longer describes the files.
+function M.seen(all)
+  local known = {}
+  for _, rows in ipairs({ all.files, M.rows }) do
+    for _, row in ipairs(rows) do
+      if row.path:sub(-1) ~= '/' then known[row.path] = stamp(M.root .. '/' .. row.path) end
+    end
+  end
+  return { files = known, count = #M.rows, scope = all.scope }
+end
+
+function M.moved(seen)
+  -- A commit alone changes nothing since your message, but what it holds is no longer uncommitted.
+  if seen.scope == 'all' and #M.rows ~= seen.count then return true end
+  for path, was in pairs(seen.files) do
+    if stamp(M.root .. '/' .. path) ~= was then return true end
+  end
   for _, row in ipairs(M.rows) do
-    table.insert(rows, row)
-    seen[row.path] = true
+    if row.path:sub(-1) ~= '/' and not seen.files[row.path] then return true end
   end
-  for path in vim.spairs(M.drafts) do
-    if not seen[path] then table.insert(rows, { path = path, xy = '  ' }) end
-  end
-  return rows
+  return false
 end
 
 function M.patch(row, mode, done)

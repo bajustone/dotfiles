@@ -74,7 +74,8 @@ local function tint(buf)
     end
   end
   if blocks > 0 then
-    vim.b[buf].sf_landed = ' ' .. blocks .. (blocks == 1 and ' new change' or ' new changes') .. ' · ]e · Esc '
+    vim.b[buf].sf_landed = ' ' .. blocks .. (blocks == 1 and ' new change' or ' new changes') .. ' '
+    SourceFirstHints()
   end
 end
 
@@ -171,8 +172,8 @@ end
 
 vim.keymap.set('n', '<Esc>', function()
   vim.cmd.nohlsearch()
-  if (vim.b.sf_landed or '') ~= '' then acknowledge(api.nvim_get_current_buf()) end
-end, { desc = 'Clear search and new-change highlights' })
+  if (vim.b.sf_landed or '') ~= '' then acknowledge(api.nvim_get_current_buf()); SourceFirstHints() end
+end, { desc = 'Clear search and mark new changes as seen' })
 
 local function jump(step)
   local rows, row = {}, api.nvim_win_get_cursor(0)[1]
@@ -191,6 +192,6 @@ local function jump(step)
   api.nvim_win_set_cursor(0, { target, 0 })
   vim.cmd('normal! zvzz')
 end
-vim.keymap.set('n', ']e', function() jump(1) end, { desc = 'Next change that just landed' })
-vim.keymap.set('n', '[e', function() jump(-1) end, { desc = 'Previous change that just landed' })
+vim.keymap.set('n', ']e', function() jump(1) end, { desc = 'Next new change' })
+vim.keymap.set('n', '[e', function() jump(-1) end, { desc = 'Previous new change' })
 return M

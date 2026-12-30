@@ -40,7 +40,9 @@ local function restore()
     if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == saved.buf then
       api.nvim_win_call(win, function()
         -- Leave a window alone once its cursor has moved on.
-        if fn.line('.') == saved.view.lnum then fn.winrestview(saved.view) end
+        if vim.b.changedtick == saved.tick and fn.line('.') == saved.view.lnum and fn.col('.') == saved.view.col + 1 then
+          fn.winrestview(saved.view)
+        end
       end)
     end
   end
@@ -49,7 +51,7 @@ end
 
 function M.close(d)
   if not M.alive(d) then return end
-  local win, back = d.win, d.back
+  local win, back = d.win, api.nvim_get_current_win() == d.win and d.back or api.nvim_get_current_win()
   current = nil
   keeping(function() api.nvim_win_close(win, true) end)
   restore()
@@ -79,7 +81,18 @@ function _G.SourceFirstDrawer()
     local label = id:sub(1, 1):upper() .. id:sub(2) .. (count ~= '' and ' ' .. count or '')
     table.insert(parts, ('%%#%s#%%%d@v:lua.SourceFirstTab@ %s %%X'):format(id == d.tab and 'SfTabOn' or 'SfTab', i, label))
   end
-  return table.concat(parts) .. '%#SfTab#%=' .. (d.nested and 'Esc back ' or 'Esc close ')
+  if not d.about then return table.concat(parts) .. '%#SfTab#%=' .. (d.nested and 'Esc back ' or 'Esc close ') end
+  -- The most that fits, so the tabs never lose a letter.
+  local room = api.nvim_win_get_width(d.win) - #table.concat(tabs, '  ') - #tostring(M.counts[d.tab] or '') - 5
+  for _, chunks in ipairs(d.about) do
+    local wide, text = 0, ''
+    for _, chunk in ipairs(chunks) do
+      wide = wide + fn.strdisplaywidth(chunk[1])
+      text = text .. '%#' .. chunk[2] .. '#' .. chunk[1]
+    end
+    if wide <= room then return table.concat(parts) .. '%#SfTab#%=' .. text .. ' ' end
+  end
+  return table.concat(parts)
 end
 function _G.SourceFirstTab(i) M.show(tabs[i]) end
 
@@ -91,7 +104,12 @@ function _G.SourceFirstMark()
 end
 
 -- What the current row needs you to know, under the list.
-local function annotate(d)
+local annotate
+function M.note(d, note)
+  d.notes, d.note = {}, note
+  annotate(d)
+end
+function annotate(d)
   local note = d.notes[api.nvim_win_get_cursor(d.win)[1]] or d.note
   if note and note == d.noted then return end
   d.noted = note
@@ -128,11 +146,12 @@ function M.columns(rows)
 end
 
 -- opts: tall, note, notes by row, hints, nested, line, spans of { row, from, to, group }
--- and states by row, { text, group }, which stay at the right edge.
+-- and states by row, { text, group } or a list of those, which stay at the right edge. room keeps lines for a
+-- later note; about is what the tab strip says at the right, longest first.
 function M.paint(d, lines, highlights, opts)
   if not M.alive(d) then return end
-  d.tall, d.note, d.nested = opts.tall, opts.note, opts.nested
-  d.notes, d.states, d.noted, d.most = opts.notes or {}, opts.states or {}, nil, #(opts.note or {})
+  d.tall, d.note, d.nested, d.about = opts.tall, opts.note, opts.nested, opts.about
+  d.notes, d.states, d.noted, d.most = opts.notes or {}, opts.states or {}, nil, math.max(opts.room or 0, #(opts.note or {}))
   for _, note in pairs(d.notes) do d.most = math.max(d.most, #note) end
   vim.bo[d.buf].modifiable = true
   api.nvim_buf_set_lines(d.buf, 0, -1, false, lines)
@@ -146,7 +165,9 @@ function M.paint(d, lines, highlights, opts)
     api.nvim_buf_set_extmark(d.buf, ns, s[1] - 1, s[2], { end_col = s[3], hl_group = s[4], priority = 90 })
   end
   for n, state in pairs(d.states) do
-    if state[1] and state[1] ~= '' then
+    if type(state[1]) == 'table' then
+      api.nvim_buf_set_extmark(d.buf, ns, n - 1, 0, { virt_text = state, virt_text_pos = 'right_align', hl_mode = 'combine', priority = 90 })
+    elseif state[1] and state[1] ~= '' then
       api.nvim_buf_set_extmark(d.buf, ns, n - 1, 0, {
         virt_text = { { '  ' .. state[1] .. ' ', state[2] } }, virt_text_pos = 'right_align', hl_mode = 'combine', priority = 90,
       })
@@ -180,7 +201,8 @@ function M.open(tab, view)
   else
     d.back, before = api.nvim_get_current_win(), {}
     for _, win in ipairs(others()) do
-      before[win] = { buf = api.nvim_win_get_buf(win), view = api.nvim_win_call(win, fn.winsaveview) }
+      local buf = api.nvim_win_get_buf(win)
+      before[win] = { buf = buf, tick = vim.b[buf].changedtick, view = api.nvim_win_call(win, fn.winsaveview) }
     end
     d.win = keeping(function()
       return api.nvim_open_win(d.buf, true, { split = 'below', win = -1, height = 6 })
@@ -220,6 +242,13 @@ function M.target(d)
   local tree = api.nvim_win_is_valid(d.back) and vim.bo[api.nvim_win_get_buf(d.back)].filetype == 'NvimTree'
   if api.nvim_win_is_valid(d.back) and not tree then return d.back end
   return SourceFirstWindow()
+end
+
+-- The same, without ever making a window for it.
+function M.above(d)
+  for _, win in ipairs(vim.list_extend({ d.back }, others())) do
+    if api.nvim_win_is_valid(win) and vim.bo[api.nvim_win_get_buf(win)].filetype ~= 'NvimTree' then return win end
+  end
 end
 
 -- Close, and stand in the window where a file should open.

@@ -258,11 +258,19 @@ def exercise(tmp, port):
         wait(pi, 'PATH  main.go', '4 staged · F6', '… 2 more')
         assert active() == source and 'HEAD → disk' in screen(source)
         keys(source, 'q')
-        # The list has a path to share, but no patch yet. A staged view says what it compares.
+        # This file was committed after the message. Compare just its later edits, then share one.
         keys(source, 'Space', 'g', 'd')
-        wait(source, 'main.go')
+        wait(source, 'Since', 'A  main.go:1')
         keys(source, 'Space', 'p', 'a')
-        wait(source, 'Open the patch with v first')
+        wait(pi, 'main.go:1–41 (before your message → now)', '5 staged · F6', 'half a thought')
+        assert active() == source
+        keys(pi, 'F6', 'd', 'Escape')
+        wait(pi, '4 staged · F6')
+        keys(source, 'S')
+        wait(source, 'Uncommitted', 'M  main.go:5', 'main.go:31')
+        keys(source, 'g', 'g', 'Space', 'p', 'a')
+        wait(pi, 'CODE  main.go:5 (HEAD → disk)', '5 staged · F6', 'half a thought')
+        assert active() == source
         keys(source, 'q')
         count = len(requests)
         keys(pi, 'S-Enter')
@@ -271,7 +279,9 @@ def exercise(tmp, port):
         until(lambda: len(requests) > count, 'nothing sent')
         sent = requests[-1]['messages'][-1]['content']
         sent = sent if isinstance(sent, str) else ''.join(part.get('text', '') for part in sent)
-        hunk, lines, whole, path = sent.split('[Source context]\n\n')[1].replace('\n\nReference', '\n\nPatch').split('\n\nPatch: ')
+        hunk, lines, whole, path, change = sent.split('[Source context]\n\n')[1].replace('\n\nReference', '\n\nPatch').split('\n\nPatch: ')
+        assert change.startswith('main.go:5 (HEAD → disk)\n```diff\n@@ -2,6 +2,7 @@'), change
+        assert '\n+\tretry()\n' in change and 'done' not in change, change
         assert hunk.startswith('Patch: main.go:2–8 (HEAD → disk)\n```diff\n@@ -2,6 +2,7 @@'), hunk
         assert '\n+\tretry()\n' in hunk and 'done' not in hunk and hunk.endswith('\n```'), hunk
         assert lines == 'main.go:31 (HEAD → disk)\n````diff\n-\tstep30()\n+\tdone() // ```\n````', lines

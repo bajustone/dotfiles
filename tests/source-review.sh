@@ -6,7 +6,7 @@ tmp=$(mktemp -d /tmp/sf-review-test.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 export NVIM_APPNAME=nvim-source-first GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state"
-unset NVIM VIMINIT GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset NVIM VIMINIT GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE TMUX TMUX_PANE SOURCE_FIRST_PAIR
 mkdir "$tmp/review"
 cd "$tmp/review"
 git init -q
@@ -39,6 +39,23 @@ nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-rev
 git diff --cached --binary | cmp ../index.patch -
 grep -Fxq 'new disk version' tracked.txt
 grep -Fxq 'external' stamp.txt
+mkdir ../changes && cd ../changes && git init -q
+seq 1 100 > from.txt
+printf 'return "before"\n' > alpha.lua
+seq 1 60 > beta.txt
+git add .
+git -c user.name=test -c user.email=test@example.invalid commit -qm baseline
+printf 'earlier work\n' > earlier.txt
+pair=0123456789abcdef0123456789abcdef
+SOURCE_FIRST_PAIR=$pair python3 -B "$root/source-first/turns.py" mark
+printf 'return "after"\n' > alpha.lua
+sed -e '30s/.*/replacement/' -e '60d' beta.txt > next && mv next beta.txt
+git add alpha.lua beta.txt
+git -c user.name=test -c user.email=test@example.invalid commit -qm during
+printf 'new file\n' > gamma.txt
+# The list and preview also work without the pinned plugins.
+SOURCE_FIRST_PAIR=$pair XDG_DATA_HOME="$tmp/data" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-changes.lua"
+echo
 mkdir ../follow && cd ../follow && git init -q
 SF_NVIM="$root/source-first/nvim" nvim --headless -u "$root/source-first/nvim/init.lua" -l "$root/tests/source-follow.lua"
 echo
