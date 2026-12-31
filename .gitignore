@@ -5,5 +5,8 @@ zsh/.zsh/secrets.zsh
 tmux-client-*.log
 tmux-server-*.log
 tmux-out*
+omniwm/.config/omniwm/.backups/
+omniwm/.config/omniwm/.install-*
+omniwm/.config/omniwm/omniwm-config.d.luau
 __pycache__/
 *.py[cod]

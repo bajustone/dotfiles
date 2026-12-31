@@ -173,6 +173,9 @@ backup_if_exists "$HOME/.p10k.zsh"
 backup_if_exists "$HOME/.tmux.conf"
 backup_if_exists "$HOME/.config/nvim"
 backup_if_exists "$HOME/.config/tmux"
+if [[ "$OS" == "Darwin" ]]; then
+    backup_if_exists "$HOME/.config/omniwm"
+fi
 
 cd "$DOTFILES"
 stow -R zsh
@@ -180,6 +183,9 @@ stow -R tmux
 stow -R nvim
 stow -R scripts
 stow -R mise
+if [[ "$OS" == "Darwin" ]]; then
+    stow -R omniwm
+fi
 
 # --- Phase 9: TPM ---
 echo "--- Installing TPM ---"
