@@ -25,7 +25,7 @@ hl('Type DiagnosticWarn', c.yellow)
 hl('DiagnosticInfo', c.blue)
 hl('ErrorMsg DiagnosticError', c.red)
 
-local focused = true
+local focused, received_focus = true, false
 
 -- Statusline and winbar evaluation temporarily changes the current window.
 function _G.SourceFirstFocused(win)
@@ -212,15 +212,41 @@ local function source_rail(active)
 end
 
 local focus_group = api.nvim_create_augroup('SourceFirstFocus', { clear = true })
+local function paint_focus(active)
+  focused = active
+  highlight_focus()
+  source_rail(active)
+  SourceFirstHints()
+end
 api.nvim_create_autocmd({ 'FocusGained', 'FocusLost' }, {
   group = focus_group,
   callback = function(event)
-    focused = event.event == 'FocusGained'
-    highlight_focus()
-    source_rail(focused)
-    SourceFirstHints()
+    received_focus = true
+    paint_focus(event.event == 'FocusGained')
   end,
 })
+
+-- The first event may never come: a pane restored behind Pi has no focus to lose.
+-- Check tmux after startup and once more after the layout settles. Real terminal
+-- events take precedence, including a loss of focus outside tmux.
+if vim.env.SOURCE_FIRST_PAIR and vim.env.TMUX and vim.env.TMUX_PANE then
+  local function check_pane_focus()
+    if received_focus then return end
+    local query = '#{@sf-pair}:#{@sf-role}:#{&&:#{window_active},#{pane_active}}'
+    vim.system({ 'tmux', 'display-message', '-pt', vim.env.TMUX_PANE, query }, { text = true, timeout = 1000 },
+      vim.schedule_wrap(function(result)
+        if received_focus or result.code ~= 0 then return end
+        local pair, active = (result.stdout or ''):match('^(%x+):SOURCE:([01])%s*$')
+        if pair ~= vim.env.SOURCE_FIRST_PAIR or focused == (active == '1') then return end
+        paint_focus(active == '1')
+        api.nvim_exec_autocmds('User', { pattern = 'SourceFirstPaneFocus' })
+      end))
+  end
+  api.nvim_create_autocmd('VimEnter', { group = focus_group, once = true, callback = function()
+    check_pane_focus()
+    vim.defer_fn(check_pane_focus, 400)
+  end })
+end
 
 -- The terminal focus updates the palette, splits remap only their own stock colours.
 local quiet = 'CursorLine:SfLine,CursorLineNr:SfLineNr,CursorLineSign:SfLine,SignColumn:SfQuiet,EndOfBuffer:SfQuiet'

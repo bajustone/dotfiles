@@ -223,6 +223,18 @@ def later(p, source, pi):
     assert p.ask(source, 'getbufvar("src/queue.txt","sf_conflict")') == '1'
     print('PASS: an edit whose file changed meanwhile is marked')
 
+    # Pi was selected before the client attached. Neovim may never receive an initial FocusLost.
+    assert p.mx('list-clients', '-F', '#{@sf-role}') == 'PI'
+    mauve = '48;2;203;166;247'
+    def lit(pane):
+        return mauve in p.mx('capture-pane', '-ept', pane, '-S', '0', '-E', '1')
+    p.until('restored Pi alone appears focused', lambda: p.pump() or lit(pi) and not lit(source))
+    p.mx('select-pane', '-t', source)
+    p.until('Neovim alone appears focused', lambda: p.pump() or lit(source) and not lit(pi))
+    p.mx('select-pane', '-t', pi)
+    p.until('Pi alone appears focused again', lambda: p.pump() or lit(pi) and not lit(source))
+    print('PASS: only the pane receiving keys is highlighted after restore and when switching')
+
     # Thrown away on purpose stays thrown away. Ctrl-S r is the same task again.
     p.keys(source, 'Escape', ':', 'q', 'a', '!', 'Enter')
     p.until('exited', lambda: p.mx('display-message', '-pt', source, '#{pane_dead}') == '1')

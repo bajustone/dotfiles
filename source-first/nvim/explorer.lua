@@ -166,6 +166,10 @@ function M.setup()
     local active = event.event == 'FocusGained' or (event.event == 'WinEnter' and SourceFirstFocused())
     style(api.nvim_get_current_win(), active)
   end })
+  api.nvim_create_autocmd('User', { group = group, pattern = 'SourceFirstPaneFocus', callback = function()
+    local win = tree.tree.winid()
+    if win then style(win, SourceFirstFocused(win)) end
+  end })
   -- :e typed in the tree moves the file to a source window, along with the tree's colours.
   api.nvim_create_autocmd('BufWinEnter', { group = group, callback = function(event)
     if vim.bo[event.buf].buftype == '' and vim.wo.winhl:find('NvimTree', 1, true) then
