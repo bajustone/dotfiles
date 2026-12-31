@@ -97,7 +97,7 @@ export class Agents {
   private report?: (state: State, children: number | undefined) => void;
   private activity?: ActivityObserver;
   private sampled = false;
-  private health = "agents.ok"; // logged when it changes, not at every sample
+  private health?: string; // logged when it changes, not at every sample
   private trouble?: string;
   private readonly id: string;
   // A confirmation names this particular adapter and lead run, even across a

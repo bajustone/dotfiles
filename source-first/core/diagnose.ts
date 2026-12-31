@@ -14,7 +14,8 @@ import { canonical, execute, fail, socket } from "./system.ts";
 const names: Record<Source, string> = { pi: "Pi", nvim: "Neovim", launcher: "source-first" };
 const levels: Level[] = ["info", "warn", "error"];
 const PROBLEMS = 12,
-  TIMELINE = 40;
+  TIMELINE = 40,
+  BRIEF = 5000; // a warning that is over sooner is only noted
 
 const help = `Usage: source-first --diagnose [--since 15m] [--here] [--json]
        source-first --explain CODE
@@ -109,6 +110,8 @@ export interface Problem {
   code: Code; level: Level; means: string; unknown?: string;
   who: string; count: number; first: number; last: number; ops: string[];
   longest?: number; status?: number[];
+  /** When it was over, if the last one is. */
+  recovered?: number;
 }
 export interface Unfinished { code: Code; who: string; op: string; kind?: string; at: number; ms: number; note: string }
 export interface Report {
@@ -168,13 +171,26 @@ export function analyse(
     notes.push(`Several programs paused together until ${clock(e.at)} for up to ${duration(longest)}. The computer slept or was overloaded.`);
   }
 
+  // What is over already is no reason to look for a cause.
+  const over = (e: Entry) => {
+    const { clears } = meaning(e.code);
+    return clears ? all.slice(all.indexOf(e) + 1).find((o) => o.pid === e.pid && o.code === clears)?.at : undefined;
+  };
+  const brief = new Map<Code, number>();
+
   const groups = new Map<string, Problem>();
   for (const e of [...entries, ...extra]) {
     const { level, means, unknown } = meaning(e.code);
     if (level === "info" || asleep.has(e)) continue;
+    const recovered = over(e);
+    if (recovered !== undefined && recovered - e.at < BRIEF) {
+      brief.set(e.code, (brief.get(e.code) ?? 0) + 1);
+      continue;
+    }
     const key = e.code + who(e);
     const p = groups.get(key) ?? { code: e.code, level, means, unknown, who: who(e), count: 0, first: e.at, last: e.at, ops: [] };
     p.count++;
+    p.recovered = recovered; // entries are in order, so the last one decides
     p.first = Math.min(p.first, e.at);
     p.last = Math.max(p.last, e.at);
     if (e.op && p.ops.length < 5) p.ops.push(e.op);
@@ -182,7 +198,9 @@ export function analyse(
     if (e.status !== undefined && !p.status?.includes(e.status)) (p.status ??= []).push(e.status);
     groups.set(key, p);
   }
-  const problems = [...groups.values()].sort((a, b) => levels.indexOf(b.level) - levels.indexOf(a.level) || b.last - a.last);
+  for (const [code, count] of brief) notes.push(`${code} was over within ${BRIEF / 1000} seconds${count > 1 ? `, ${count} times` : ""}, so it is not listed as a problem.`);
+  const problems = [...groups.values()].sort((a, b) => levels.indexOf(b.level) - levels.indexOf(a.level) ||
+    Number(a.recovered !== undefined) - Number(b.recovered !== undefined) || b.last - a.last);
 
   // What started and never ended. A session's end takes everything in it along.
   const unfinished: Unfinished[] = [];
@@ -203,13 +221,13 @@ export function analyse(
     if (!running && (last.get(start.from + start.pid)?.at ?? 0) < from) continue;
     const ms = to - start.at;
     if (running && ms < 2000) continue;
-    const answered = start.code === "provider.sent" && all.some((e) => e.op === start.op && e.code === "provider.responded");
-    const received = start.code === "bridge.sent" && all.some((e) => e.op === start.op && e.code === "bridge.received");
+    const reached = (code: Code) => all.some((e) => e.op === start.op && e.code === code);
     unfinished.push({
       code: start.code, who: who(start), op: start.op!, kind: start.kind, at: start.at, ms,
       note: !running ? "its process ended first"
-        : start.code === "provider.sent" ? (answered ? "the provider began to answer, but has not finished" : "the provider has not begun to answer")
-        : start.code === "bridge.sent" ? (received ? "Pi received it" : "Pi did not log receiving it")
+        : start.code === "provider.sent" ? (reached("provider.output") ? "the model began to answer, but has not finished"
+          : reached("provider.responded") ? "the request was accepted, but no output from the model was logged" : "nothing has come back from the provider")
+        : start.code === "bridge.sent" ? (reached("bridge.received") ? "Pi received it" : "Pi did not log receiving it")
         : start.code === "dialog.opened" ? "Pi is waiting for you" : "still going",
     });
   }
@@ -270,7 +288,8 @@ export function render(r: Report, versions: string[]): string {
     const when = p.count === 1 ? clock(p.last) : `${p.count} times, ${clock(p.first)} to ${clock(p.last)}`;
     const facts = [p.longest !== undefined && "up to " + duration(p.longest), p.status && "HTTP " + p.status.join(", "), p.ops.length && "op " + p.ops.join(", ")].filter(Boolean);
     out.push(`  ${p.level.toUpperCase().padEnd(5)}  ${p.code}  ${p.who} · ${when}${facts.length ? " · " + facts.join(" · ") : ""}`, `         ${p.means}.`.replace(/\.\.$/, "."));
-    if (p.unknown) out.push("         UNKNOWN  " + p.unknown);
+    if (p.recovered !== undefined) out.push(`         Recovered at ${clock(p.recovered)}, after ${duration(p.recovered - p.last)}.`);
+    else if (p.unknown) out.push("         UNKNOWN  " + p.unknown);
   }
   if (r.moreProblems) out.push(`  ${r.moreProblems} more. See: source-first --logs --level warn`);
   if (r.unfinished.length) {

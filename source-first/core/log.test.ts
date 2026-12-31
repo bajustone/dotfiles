@@ -31,7 +31,8 @@ test("every code that is written has an explanation, and every explanation is us
   expect([...written].filter((code) => !isCode(code))).toEqual([]);
   expect(Object.keys(codes).filter((code) => !meaning(code as Code).derived && !written.has(code))).toEqual([]);
   for (const code of Object.keys(codes) as Code[]) {
-    const { source: file, ends } = meaning(code);
+    const { source: file, ends, clears } = meaning(code);
+    if (clears) expect(isCode(clears)).toBe(true);
     expect(existsSync(join(root, file.replace(/^source-first\//, "")))).toBe(true);
     for (const end of ends ?? []) expect(isCode(end)).toBe(true);
   }
@@ -156,8 +157,11 @@ test("a request that Pi never logged is told apart from one it received", () => 
 });
 test("what Pi waits for is named, and a closed session leaves nothing open", () => {
   const open = [e("run.started", { op: "11111111" }), e("provider.sent", { op: "22222222" })];
-  expect(look(open).unfinished.map((u) => u.note)).toEqual(["the provider has not begun to answer", "still going"]);
-  expect(look([...open, e("provider.responded", { op: "22222222", status: 200 })]).unfinished[0].note).toContain("began to answer");
+  expect(look(open).unfinished.map((u) => u.note)).toEqual(["nothing has come back from the provider", "still going"]);
+  // A proxy accepts at once. That must never read as an answer from the model.
+  const accepted = [...open, e("provider.responded", { op: "22222222", status: 200 })];
+  expect(look(accepted).unfinished[0].note).toBe("the request was accepted, but no output from the model was logged");
+  expect(look([...accepted, e("provider.output", { op: "22222222" })]).unfinished[0].note).toContain("the model began to answer");
   expect(look([...open, e("session.ended", { kind: "new" })]).unfinished).toEqual([]);
   expect(look([e("dialog.opened", { op: "33333333" })]).unfinished[0].note).toBe("Pi is waiting for you");
   // It started before the period and still runs.
@@ -177,6 +181,22 @@ test("a tab that nobody closed vanished", () => {
   expect(look([gone()]).problems.map((p) => p.code)).toEqual(["tab.vanished"]);
   expect(look([e("tab.closed", { ref: "0000000a" }), gone()]).problems).toEqual([]);
   expect(look([e("session.ended", { pid: 5, kind: "quit", tab: "0000000a" }), gone()]).problems).toEqual([]);
+});
+test("a warning that is over is not reported as if it still lasted", () => {
+  const brief = look([e("agents.mismatch"), e("agents.ok")]);
+  expect(brief.problems).toEqual([]);
+  expect(brief.notes[0]).toContain("agents.mismatch was over within 5 seconds");
+  const mismatch = e("agents.mismatch"), later = look([mismatch, e("agents.ok", { at: mismatch.at + 20_000 })]);
+  expect(later.problems).toMatchObject([{ code: "agents.mismatch", recovered: mismatch.at + 20_000 }]);
+  expect(render(later, [])).toContain("after 20.0 s");
+  expect(render(later, [])).not.toContain("UNKNOWN  Whether any agents");
+  // Still so, again so, or fine only in another Pi.
+  clock = 0;
+  for (const entries of [[e("agents.mismatch")], [e("agents.mismatch"), e("agents.ok"), e("agents.mismatch")], [e("tab.lost"), e("tab.restored", { pid: 5 })]]) {
+    const [problem] = look(entries).problems;
+    expect(problem).toMatchObject({ count: 1 });
+    expect(problem.recovered).toBeUndefined();
+  }
 });
 test("programs that pause together point at the computer", () => {
   const one = look([e("pi.paused", { ms: 5000, cpu: 4900 })]);

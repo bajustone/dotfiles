@@ -21,10 +21,47 @@ def load(name):
 
 
 tabs = load('tabs')
-e2e, Provider = tabs.e2e, tabs.Provider
+e2e = tabs.e2e
+
+
+class Provider(tabs.Provider):
+    """A model behind a proxy: the proxy accepts, starts a message and pings long before the model says anything."""
+    accept, rest = threading.Event(), threading.Event()
+
+    def do_POST(self):
+        def send(delta, reason=None):
+            body = dict(id='sf', model='no-send-fixture', object='chat.completion.chunk', choices=[dict(index=0, delta=delta, finish_reason=reason)])
+            self.wfile.write(f'data: {json.dumps(body)}\n\n'.encode())
+            self.wfile.flush()
+        self.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.started.set()
+        self.accept.wait(35)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        self.wfile.write(b': ping\n\n')
+        send(dict(role='assistant', content=''))
+        self.release.wait(35)
+        send(dict(content='Completed in '))
+        self.rest.wait(35)
+        send(dict(content='the background.'))
+        send({}, 'stop')
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
 # tmux wakes a stopped program at once, so block Pi's event loop from inside instead.
 FREEZE = '''import { existsSync } from "node:fs";
 export default () => { setInterval(() => { while (existsSync(PATH)); }, 50).unref(); };
+'''
+# Like the real extension for a moment after a session change: it still reports for the one before.
+AGENTS = '''export default pi => {
+  const rpc = "subagents:rpc:v1:";
+  let session = "before";
+  pi.on("session_start", (_, ctx) => { setTimeout(() => { session = ctx.sessionManager.getSessionId(); pi.events.emit(rpc + "ready", {}); }, 700); });
+  pi.events.on(rpc + "request", r => pi.events.emit(rpc + "reply:" + r.requestId, { version: 1, requestId: r.requestId, success: true, data: r.method === "ping"
+    ? { version: 1, session: { sessionId: session }, capabilities: { fleetStatus: { version: 1 } } }
+    : { fleet: { version: 1, totalActive: 0, omitted: 0, entries: [] } } }));
+};
 '''
 SECRETS = ('canary', 'checkout', '/tmp', str(Path.home()), 'demo.txt', 'no-send-fixture', 'loopback')
 
@@ -35,6 +72,7 @@ def exercise(tmp, port):
     freeze = tmp / 'freeze'
     (tmp / 'agent/extensions').mkdir()
     (tmp / 'agent/extensions/freeze.ts').write_text(FREEZE.replace('PATH', json.dumps(str(freeze))))
+    (tmp / 'agent/extensions/agents.ts').write_text(AGENTS)
     project = tmp / 'checkout'
     project.mkdir()
     (project / 'demo.txt').write_text('canary source line\n')
@@ -95,7 +133,9 @@ def exercise(tmp, port):
         keys(source, 'Space', 'p', 'a')
         until('staged', lambda: '1 staged' in screen(pi))
 
+        until('agents seen', lambda: [e['code'] for e in entries() if e['code'].startswith('agents.')] == ['agents.mismatch', 'agents.ok'])
         report = diagnose()
+        assert any('agents.mismatch was over' in note for note in report['notes']), report['notes']
         assert {p['from'] for p in report['now']} == {'pi', 'nvim'} and all(isinstance(p['answer'], (int, float)) for p in report['now']), report['now']
         assert not report['gaps'] and not report['problems'] and not report['unfinished'], report
         sent = next(e for e in entries() if e['code'] == 'bridge.sent' and e['kind'] == 'code')
@@ -138,14 +178,22 @@ def exercise(tmp, port):
         keys(pi, 'C-y')
         until('request', Provider.started.is_set)
         time.sleep(2.2)
-        waiting = {u['code']: u['note'] for u in diagnose()['unfinished']}
-        assert waiting['provider.sent'] == 'the provider has not begun to answer' and 'run.started' in waiting, waiting
+
+        def waiting():
+            return {u['code']: u['note'] for u in diagnose()['unfinished']}
+        assert waiting()['provider.sent'] == 'nothing has come back from the provider' and 'run.started' in waiting(), waiting()
+        Provider.accept.set()
+        until('accepted', lambda: any(e['code'] == 'provider.responded' for e in entries()))
+        time.sleep(.5)
+        assert 'no output from the model' in waiting()['provider.sent'], waiting()
         assert 'source-first-diagnose' in json.dumps(Provider.requests[0]), 'Pi was not told about the skill'
         Provider.release.set()
+        until('first words', lambda: 'the model began' in waiting().get('provider.sent', ''))
+        Provider.rest.set()
         until('answered', lambda: 'Completed in the background.' in screen(pi))
         until('run ended', lambda: any(e['code'] == 'run.done' for e in entries()))
         assert not [u for u in diagnose()['unfinished'] if u['who'] == f'Pi {pid}'], diagnose()
-        print('PASS: a silent provider is named while Pi waits for it, and cleared once it answers')
+        print('PASS: a silent provider, a proxy without a model and a model that stopped halfway are told apart')
 
         # A frozen process logs nothing, so Neovim and --diagnose have to say it.
         freeze.touch()
@@ -197,7 +245,8 @@ def exercise(tmp, port):
         assert any('has no log' in gap for gap in diagnose()['gaps']), diagnose()['gaps']
         print('PASS: off, clear and on; a program without a log is reported as unknown')
     finally:
-        Provider.release.set()
+        for event in (Provider.accept, Provider.release, Provider.rest):
+            event.set()
         processes = subprocess.run(['tmux', '-S', sock, 'list-panes', '-a', '-F', '#{pane_pid}'], env=env, capture_output=True, text=True)
         pids = [int(pid) for pid in processes.stdout.split() if pid.isdigit()]
         subprocess.run(['tmux', '-S', sock, 'kill-server'], env=env, capture_output=True)

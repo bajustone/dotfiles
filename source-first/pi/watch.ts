@@ -25,7 +25,7 @@ export function watch(pi: ExtensionAPI) {
   const span = (): Span => ({ op: newOp(), at: performance.now() });
   const since = ({ op, at }: Span) => ({ op, ms: performance.now() - at });
   let timer: ReturnType<typeof setInterval> | undefined;
-  let run: Span | undefined, request: Span | undefined, dialog: Span | undefined;
+  let run: Span | undefined, request: (Span & { answered?: true }) | undefined, dialog: Span | undefined;
   let failed = false;
   const tools = new Map<string, Span & { kind: string }>();
 
@@ -66,6 +66,12 @@ export function watch(pi: ExtensionAPI) {
   });
   pi.on("after_provider_response", event => {
     if (request) log.write(event.status >= 400 ? "provider.http_error" : "provider.responded", { ...since(request), status: event.status });
+  });
+  // A proxy accepts a request at once, starts a message and sends pings before the model has said anything.
+  pi.on("message_update", ({ assistantMessageEvent: { type } }) => {
+    if (!request || request.answered || !/^(text|thinking|toolcall)_/.test(type)) return;
+    request.answered = true;
+    log.write("provider.output", since(request));
   });
   pi.on("message_end", ({ message }) => {
     if (!request || message.role !== "assistant") return;

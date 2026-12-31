@@ -267,6 +267,8 @@ The report lists problems first, then what never finished, what runs now and a s
 
 - **UNKNOWN means unknown.** A period without entries is not an all-clear. A program that started before logging was added has no log, and the report says so.
 - **A timeout is not proof that nothing happened.** Pi can still carry out the request later. Look for `bridge.received` with the same op.
+- `provider.responded` only means that the request was accepted, often by a local proxy. The model has started at `provider.output`. A model can also think for a while without sending anything.
+- A warning that is over within five seconds is a NOTE, not a problem. One that lasted longer says when it recovered.
 - Logs cannot say why a process was killed, or name the plugin behind a slow editor. `pi.paused` and `editor.paused` tell how long it did nothing and how much processor time it used. If several programs pause together, the computer slept or was overloaded.
 - Logging is best effort and never holds up your work. If entries are lost, the next one says how many. After a full disk or a crash, a cut-off line is skipped and counted.
 

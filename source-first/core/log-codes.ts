@@ -10,6 +10,8 @@ export interface Meaning {
   next?: string;
   /** The codes that end what this one starts. */
   ends?: readonly string[];
+  /** The code that says this is over. */
+  clears?: string;
   /** Concluded by --diagnose, never written. */
   derived?: true;
 }
@@ -99,7 +101,11 @@ export const codes = define({
     level: "info", means: "Pi sent a request to the model provider", source: "source-first/pi/watch.ts",
     ends: ["provider.done", "provider.failed", "provider.aborted"],
   },
-  "provider.responded": { level: "info", means: "The provider began to answer", source: "source-first/pi/watch.ts" },
+  "provider.responded": {
+    level: "info", means: "The provider, or a proxy in front of it, accepted the request", source: "source-first/pi/watch.ts",
+    unknown: "Whether the model has started. A local proxy accepts at once; provider.output is the first sign of the model.",
+  },
+  "provider.output": { level: "info", means: "The first text, thinking or tool call from the model arrived", source: "source-first/pi/watch.ts" },
   "provider.done": { level: "info", means: "The provider's answer was complete", source: "source-first/pi/watch.ts" },
   "provider.aborted": { level: "info", means: "The provider's answer was interrupted", source: "source-first/pi/watch.ts" },
   "provider.http_error": {
@@ -124,19 +130,22 @@ export const codes = define({
     level: "warn", means: "Pi did nothing at all for a while, then continued", source: "source-first/pi/watch.ts",
     causes: ["High cpu: Pi was busy computing", "Low cpu: it waited for the disk or another program, or the computer slept"],
   },
-  "agents.ok": { level: "info", means: "Pi can see its background agents again", source: "source-first/pi/agents.ts" },
+  "agents.ok": { level: "info", means: "Pi can see its background agents", source: "source-first/pi/agents.ts" },
   "agents.no_reply": {
     level: "info", means: "Nothing answered when Pi asked about background agents", source: "source-first/pi/agents.ts",
     causes: ["pi-subagents is not installed or has not loaded yet"], unknown: "Whether any agents are running.",
   },
   "agents.rejected": {
+    clears: "agents.ok",
     level: "warn", means: "pi-subagents refused to report its agents", source: "source-first/pi/agents.ts", unknown: "Whether any agents are running.",
   },
   "agents.mismatch": {
+    clears: "agents.ok",
     level: "warn", means: "pi-subagents reported for another session or an unknown version", source: "source-first/pi/agents.ts",
     causes: ["The session had just changed", "pi-subagents was updated"], unknown: "Whether any agents are running.",
   },
   "agents.bad_data": {
+    clears: "agents.ok",
     level: "warn", means: "The report about background agents was not understood", source: "source-first/pi/agents.ts",
     causes: ["pi-subagents was updated"], unknown: "Whether any agents are running.",
   },
@@ -169,6 +178,7 @@ export const codes = define({
     causes: ["Its process was killed", "Its tmux session was closed by hand"], next: "Space tr in Pi lists saved conversations",
   },
   "tab.lost": {
+    clears: "tab.restored",
     level: "warn", means: "Pi could not read its list of tabs", source: "source-first/pi/tab-host.ts",
     causes: ["tmux did not answer", "The Neovim or Pi pane was closed or moved"],
   },
