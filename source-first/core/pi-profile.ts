@@ -94,6 +94,8 @@ function complete(dir: string) {
     !!(statSync(join(dir, "run")).mode & 0o100)
   );
 }
+/** The name of the version that these files make. A running Pi reports its own as @sf-adapter. */
+export const version = () => basename(revision());
 export function installed() {
   return complete(revision());
 }

@@ -16,7 +16,19 @@ spec.loader.exec_module(restore)
 e2e, Provider = restore.e2e, restore.tabs.Provider
 
 
+# What an MCP server looks like from outside: a process of its own under Pi, for as long as Pi runs.
+HELPER = '''import { spawn } from "node:child_process";
+export default function (pi) {
+  let child;
+  pi.on("session_start", () => { child ??= spawn("sleep", ["987"], { detached: true, stdio: "ignore" }); });
+  pi.on("session_shutdown", () => { child?.kill(); child = undefined; });
+}
+'''
+
+
 def exercise(p):
+    (p.tmp / 'agent/extensions').mkdir()
+    (p.tmp / 'agent/extensions/helper.ts').write_text(HELPER)
     p.open()
     source, pi = p.ready()
     p.terminal = e2e.Terminal(p.launcher, p.env, p.root)
@@ -36,6 +48,7 @@ def exercise(p):
     def replaced(pane, old):
         p.until('replaced', lambda: p.pump() or pid(pane) != old and p.mx('display-message', '-pt', pane, '#{@sf-pid}#{pane_dead}') == pid(pane) + '0')
 
+    p.until('a helper runs under Pi', lambda: subprocess.run(['pgrep', '-P', pid(pi), 'sleep'], capture_output=True).returncode == 0)
     p.do(source, 'wincmd l', 'edit src/send.txt', '120', 'vsplit src/retry.txt', '80', 'call setline(81, "not saved yet")')
     p.mx('select-pane', '-t', pi)
     p.type(pi, 'first question')
@@ -106,7 +119,20 @@ def exercise(p):
     (p.root / 'shell-release').touch()
     replaced(pi, old)
     p.until('no longer waiting', lambda: not p.mx('display-message', '-pt', pi, '#{@sf-reload}'))
-    print('PASS: a shell command inside Pi finishes before reload')
+    print('PASS: a shell command inside Pi finishes before reload; a helper process of an extension does not hold it up')
+
+    # A Pi from before it could tell the two apart is not killed, and says why it refuses what is new.
+    p.ready()
+    p.mx('set-option', '-pu', '-t', pi, '@sf-shell')
+    p.mx('set-option', '-p', '-t', pi, '@sf-adapter', 'profile-older')
+    old = pid(pi)
+    reload('too old to say what runs in it')
+    assert pid(pi) == old
+    p.ready()
+    p.do(source, 'messages clear', r'lua SourceFirstPi.send({ kind = "plan", name = "", text = "x" })')
+    p.until('another version', lambda: 'this Pi runs another version. Ctrl-S R updates it' in p.ask(source, 'execute("messages")'))
+    p.mx('set-option', '-p', '-t', pi, '@sf-shell', '0')
+    print('PASS: an older Pi with a process under it is left alone; a request it cannot understand names the cause')
 
     # What would be lost is not replaced.
     p.ready()

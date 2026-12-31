@@ -94,7 +94,8 @@ export class Agents {
   private timer?: ReturnType<typeof setTimeout>;
   private cancel?: () => void;
   private off: Array<() => void> = [];
-  private report?: (state: State, children: number | undefined) => void;
+  private report?: (state: State, children: number | undefined, shell: boolean) => void;
+  private shell?: string; // your own ! command while it runs. Pi has no state for it
   private activity?: ActivityObserver;
   private sampled = false;
   private health?: string; // logged when it changes, not at every sample
@@ -168,10 +169,18 @@ export class Agents {
 
   get status(): State { return this.waiting && this.state === "working" ? "waiting" : this.state; }
 
+  shellStarted(command: string) { this.shell = command; this.update(); }
+  /** Also called for commands that are drawn again from the history. */
+  shellEnded(command: unknown) {
+    if (this.shell === undefined || command !== this.shell) return;
+    this.shell = undefined;
+    this.update();
+  }
+
   update() {
     if (this.stopped) return;
     this.activity?.lead(this.status);
-    this.report?.(this.status, this.summary?.total);
+    this.report?.(this.status, this.summary?.total, this.shell !== undefined);
     this.redraw(); // The title and the prompt show them even while the list is closed.
   }
 

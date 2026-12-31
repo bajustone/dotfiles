@@ -510,7 +510,8 @@ Run `source-first --doctor` to see the discovered binaries. Both project/session
 **`Ctrl-S R` reloads the tmux config and restarts Neovim and Pi in this task window.** Use it after you change or update the configuration, a plugin, an extension, Pi or Neovim. If your tmux server does not have the key yet, open a shell pane in the task and run `source-first --reload` once.
 
 - The state covered by session restore comes back in the same panes. Shell panes and Lazygit are not touched.
-- **A Pi that is working, has reported active children or needs your answer is left alone.** It reloads when it reports idle, for up to two hours.
+- **A Pi that is working, runs your `!` command, has reported active children or needs your answer is left alone.** It reloads when it reports idle, for up to two hours. MCP servers do not hold it up; they start again with Pi.
+- `/reload` in Pi loads the same version of Source First again. Only `Ctrl-S R`, or a restart of that Pi, loads a newer one.
 - Neovim stays open if it is running a check or a terminal, or if it cannot restore an unsaved edit. Fix the issue and press the key again.
 - An outdated Pi prompt is brought up to date first, without a download. Neovim plugins still need `source-first --setup-editor`.
 - It reloads this window only. Press it in each task window that you want to update. tmux settings apply everywhere at once. A setting that was **removed** from `tmux.conf` stays until the last project is closed.

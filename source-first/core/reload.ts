@@ -8,7 +8,7 @@ import { canonical, execute, lines, output, profile, type Env } from "./system.t
 import { conversation, editor, launchLock, saved, taskWindow, type Tools } from "./workspace.ts";
 
 const fields = [
-  "pid", "session_id", "window_id", "pane_id", "pane_pid", "pane_dead", "@sf-role", "@sf-pid", "@sf-state", "@sf-children", "@sf-keeps", "@sf-server",
+  "pid", "session_id", "window_id", "pane_id", "pane_pid", "pane_dead", "@sf-role", "@sf-pid", "@sf-state", "@sf-children", "@sf-shell", "@sf-keeps", "@sf-server",
   "@sf-pair", "@sf-tabs-home", "@sf-tab-owner", "@sf-tab-name", "@sf-tab-conversation", "@sf-tab-file", "@sf-tab-draft", "@sf-tab-staged",
 ] as const;
 type Pane = Record<(typeof fields)[number], string>;
@@ -80,8 +80,10 @@ function reloadPi(tmux: string[], tools: Tools, env: Env, task: Task, home: stri
     if (pane["@sf-state"] === "waiting") return { wait: "Pi needs your answer" };
     if (!["idle", "done", "stopped", "error"].includes(pane["@sf-state"]) || Number(pane["@sf-children"]) > 0)
       return { wait: "Pi is working" };
-    // Pi's lead status does not report a user-entered ! shell command.
-    if (descendants([pane.pane_pid]).length > 1) return { wait: "Pi is working" };
+    // Your own ! command. An MCP server also runs under Pi, always, and looks the same from outside.
+    if (pane["@sf-shell"] === "1") return { wait: "Pi is working" };
+    if (!pane["@sf-shell"] && descendants([pane.pane_pid]).length > 1)
+      return { skip: "this Pi is too old to say what runs in it: exit it with Ctrl-D, then Ctrl-S r" };
     if (!pane["@sf-keeps"] && (pane["@sf-tab-draft"] === "1" || Number(pane["@sf-tab-staged"]) > 0))
       return { skip: "this Pi is too old to keep its draft: send or clear it, then reload again" };
   }
@@ -99,7 +101,7 @@ function reloadPi(tmux: string[], tools: Tools, env: Env, task: Task, home: stri
         ["rename-window", "-t", pane.pane_id, "tab-" + id],
       ]
     : [];
-  const checks = same(pane, ["@sf-pid", "@sf-state", "@sf-children", "@sf-keeps", "@sf-tab-owner", "@sf-tab-conversation",
+  const checks = same(pane, ["@sf-pid", "@sf-state", "@sf-children", "@sf-shell", "@sf-keeps", "@sf-tab-owner", "@sf-tab-conversation",
     "@sf-tab-name", "@sf-tab-draft", "@sf-tab-staged"]);
   return respawn(tmux, env, pane, checks, task.path, pane.pane_dead === "1" ? command : after(pane.pane_pid, command), before)
     ? {} : { wait: "Pi changed meanwhile" };

@@ -1,5 +1,5 @@
 /** Loaded explicitly for the Source First lead. No settings writes or tool toggles. */
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { BashExecutionComponent, CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, decodePrintableKey, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ModalEditor } from "../package/index.ts";
 import { pasteNewest } from "./clipboard.ts";
@@ -8,7 +8,7 @@ import { Agents, observe } from "./agents.ts";
 import { mentioned, named, Places, show, visit } from "./places.ts";
 import { Effort, Engine, Tools } from "./engine.ts";
 import { badge, binding, clean as cleanRow, EDGES, fill, Popup, recipient, route, sides, surfaces, type View } from "./modal.ts";
-import { look } from "./look.ts";
+import { look, wrap } from "./look.ts";
 import { Tabs } from "./tabs.ts";
 import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
@@ -535,6 +535,13 @@ export default function sourceFirst(pi: ExtensionAPI) {
   const worked = follow(pi, () => head()?.refresh());
   const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "", worked);
   observe(pi, () => panel);
+  // Pi says when a ! command starts, but not when it ends. A reload must not cut it off.
+  pi.on("user_bash", event => { panel?.shellStarted(event.command); });
+  wrap(BashExecutionComponent, "shell.setComplete", (self, original, args) => {
+    const drawn = original(...args);
+    panel?.shellEnded(self.command);
+    return drawn;
+  });
   watch(pi);
   // Only Source First's own Pi learns how to read these logs.
   pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));

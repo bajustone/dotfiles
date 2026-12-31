@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { isAbsolute, relative } from "node:path";
 import type { ContextReply, ContextRequest, EditorRequest } from "../pi/protocol.ts";
 import { exits } from "./log-codes.ts";
+import { version } from "./pi-profile.ts";
 import { checkout, identity } from "./projects.ts";
 import { canonical, isFile, lines, output, socket, within, worktrees } from "./system.ts";
 
@@ -18,6 +19,7 @@ const fields = [
   "pane_dead",
   "@sf-role",
   "@sf-context",
+  "@sf-adapter",
 ] as const;
 const reads = new Set(["inspect", "places", "engine"]);
 const settings = new Set(["model", "effort", "hold", "release"]);
@@ -187,7 +189,12 @@ async function send({ endpoint, ...request }: Request) {
     },
     control ? 3500 : 1500,
   );
-  if (!reply.ok) throw new Refusal("bridge.refused", reply.message);
+  if (!reply.ok) {
+    // An older Pi rejects what it does not know, in words that do not say so. /reload loads that version again.
+    if (reply.message.startsWith("Invalid") && lead["@sf-adapter"] !== version())
+      throw new Refusal("bridge.refused", "this Pi runs another version. Ctrl-S R updates it, /reload does not");
+    throw new Refusal("bridge.refused", reply.message);
+  }
   if (kind === "engine" && "lines" in reply) {
     const choices = reply.lines;
     requireThat(choices && typeof choices === "object" && "models" in choices && Array.isArray(choices.models),

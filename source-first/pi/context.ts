@@ -6,6 +6,7 @@ import type { Engine } from "./engine.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
+import { basename } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { log, validOp } from "./log.ts";
@@ -249,6 +250,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     try {
       const [pid, role, win] = tmux("display-message", "-p", "-t", pane, "#{pane_pid}:#{@sf-role}:#{window_id}").split(":");
       if (pid !== String(process.pid) || !["PI", "PI-PARKED"].includes(role) || !/^@\d+$/.test(win)) return failed();
+      tmux("set-option", "-p", "-t", pane, "@sf-adapter", basename(__dirname));
       tmux("set-option", "-p", "-t", pane, "@sf-context", token);
       // Reopening this task's Pi returns to this conversation, wherever its file is.
       const file = ctx.sessionManager.getSessionFile();
@@ -256,12 +258,13 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
       // Only fixed state labels, a public count and pane identity cross into tmux.
       // Nothing here prints terminal output, rings a bell or moves focus.
       let previous = "";
-      agents.connect((state, total) => {
+      agents.connect((state, total, shell) => {
         const count = total === undefined ? "?" : String(total);
-        const key = state + "|" + count;
+        const key = state + "|" + count + "|" + shell;
         if (!active || key === previous) return;
         const values = {
           "@sf-state": state, "@sf-children": count, "@sf-pid": String(process.pid),
+          "@sf-shell": shell ? "1" : "0",
           "@sf-owner": token,
         };
         const guard = "#{&&:#{==:#{pane_pid}," + process.pid + "},#{==:#{@sf-context}," + token + "}}";
