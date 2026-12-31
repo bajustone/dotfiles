@@ -15,6 +15,7 @@ vim.opt.ruler = false -- mode, keys and facts share the global status row
 vim.opt.shortmess:append('I')
 -- Resolve the link that makes this the default Neovim: siblings are found from here.
 local config = vim.uv.fs_realpath(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h'))
+SourceFirstLog = dofile(config .. '/log.lua')
 dofile(config .. '/ui.lua')
 SourceFirstSymbols = dofile(config .. '/symbol.lua')
 dofile(config .. '/keys.lua')
@@ -35,3 +36,4 @@ vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter', 'CursorHold' }, {
     end
   end,
 })
+SourceFirstLog.loaded = true

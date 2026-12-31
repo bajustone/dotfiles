@@ -10,10 +10,12 @@ local leads = {
 local labels = { 'Now', 'Goal', 'Model', 'Started', 'May do' }
 
 local function request(kind, ticket, done)
-  local input = { version = 1, kind = kind, ticket = ticket, pid = fn.getpid(), parent = vim.uv.os_getppid() }
+  local op, finish = SourceFirstLog.request(kind)
+  local input = { version = 1, op = op, kind = kind, ticket = ticket, pid = fn.getpid(), parent = vim.uv.os_getppid() }
   vim.system({ helper, 'context' }, {
     stdin = vim.json.encode(input), text = true, timeout = 5500,
   }, vim.schedule_wrap(function(result)
+    finish(result)
     if result.code == 0 then return done(result.stdout) end
     local msg = vim.trim(result.stderr or '')
     msg = fn.strtrans(msg:match('^[^\n]*')):gsub('^source%-first: ', ''):gsub('^%l', string.upper):gsub('([^.])$', '%1.')

@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import * as closing from "./closing.ts";
 import * as fleet from "./fleet.ts";
+import type { Code } from "./log-codes.ts";
 import * as picker from "./picker.ts";
 import * as pi from "./pi-profile.ts";
 import * as projects from "./projects.ts";
@@ -22,6 +23,7 @@ import {
   worktrees,
   type Env,
 } from "./system.ts";
+import { Log, prune } from "../pi/log.ts";
 import {
   app,
   checkOrigin,
@@ -54,6 +56,9 @@ Open an independent Neovim and Pi workspace for a checkout.
   --history          List recent activity; --history --help for filters and privacy
   --keys             Show the keyboard guide
   --doctor           Check the toolchain without starting a workspace
+  --diagnose         Report recent problems and what runs now; --diagnose --help
+  --logs             List diagnostic log entries; --logs --help for filters and privacy
+  --explain CODE     Say what a code in the log means and what to try
   --default MODE     Set on, off or status for Ghostty, nvim, pi and jt
   --setup-editor     Install pinned plugins from the local cache [--cache PATH]
   --setup-pi         Install the pinned Pi prompt
@@ -233,7 +238,19 @@ function askTask(directory: string, env: Env) {
   return prompt("Task (main for original, blank to cancel) >")?.trim();
 }
 
+// Only which action failed is logged, not its message: that can name files.
+let failure: Code = "launcher.failed";
 export async function main(args: string[]) {
+  try {
+    return await dispatch(args);
+  } catch (error) {
+    const action = args.find((arg) => /^--[a-z-]+$/.test(arg))?.slice(2).replaceAll("-", "_");
+    new Log("launcher").write(failure, { kind: action ?? "open" });
+    throw error;
+  }
+}
+
+async function dispatch(args: string[]) {
   // Never parse Pi's own arguments as launcher switches.
   if (args[0] === "--typed-pi") return typedPi(args[1], args.slice(2));
   if (args.length === 1 && args[0] === "--check-pi") {
@@ -242,6 +259,8 @@ export async function main(args: string[]) {
   }
   if (args[0] === "--history" || args[0] === "--timeline")
     return (await import("./history-cli.ts")).main(args);
+  if (args[0] === "--logs" || args[0] === "--diagnose" || args[0] === "--explain")
+    return (await import("./diagnose.ts")).main(args);
   const opts = parse(args);
   if (opts.help) return console.log(help);
   if (opts["setup-pi"]) return pi.install();
@@ -252,8 +271,11 @@ export async function main(args: string[]) {
   if (opts["setup-editor"]) return (await import("./setup-editor.ts")).install(opts.cache);
   if (opts.keys) return (await import("./key-guide.ts")).show();
 
+  failure = "launcher.check_failed";
   const tools = checkTools(!!opts.doctor);
+  failure = "launcher.failed";
   if (opts.doctor) return;
+  prune();
   const env = workspaceEnvironment(tools.git);
   const tmux = [tools.tmux, "-u", "-S", socket, "-f", join(profile, "tmux.conf")];
   const current = currentSocket(),

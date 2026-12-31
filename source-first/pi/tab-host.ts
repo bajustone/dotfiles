@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { LeadState } from "./activity.ts";
+import { log } from "./log.ts";
 
 export type Tab = {
   id: string; paneId: string; name: string; state: "visible" | "parked" | "exited";
@@ -23,6 +24,7 @@ const activity = new Set<string>(["idle", "working", "waiting", "done", "error",
 const limit = 16;
 const unavailable: TabSnapshot = { available: false, tabs: [] };
 const changed = "Pi tabs changed. Focus the visible Pi and try again.";
+const unstarted = "The new Pi tab did not start. The visible conversation is unchanged.";
 const denied = "sf-tabs-changed";
 const key = {
   home: "@sf-tabs-home", owner: "@sf-tab-owner", name: "@sf-tab-name", file: "@sf-tab-file",
@@ -38,6 +40,7 @@ type Pane = Record<typeof fields[number], string>;
 type Target = { pane: Pane; tab: Tab };
 type Group = { visible: Target; parked: Target[]; hidden: Pane[]; source: Pane };
 type Launch = { pane: string; window: string; id: string };
+const ref = (id: string) => id.slice(0, 8);
 const number = (v: string) => /^\d+$/.test(v);
 const encode = (value: string) => Buffer.from(value).toString("base64url");
 const decode = (value: string) => Buffer.from(value, "base64url").toString("utf8");
@@ -103,6 +106,8 @@ export class TabHost {
   private stopped = false;
   private busy = false;
   private launching?: Launch;
+  private seen?: readonly Tab[];
+  private leaving = false;
 
   constructor(ctx: ExtensionContext, redraw: () => void) {
     this.ctx = ctx;
@@ -149,6 +154,7 @@ export class TabHost {
       ];
       this.runGuard(local, parked ? this.hiddenChecks() : this.taskChecks(), updates.join(" ; "));
       this.label = savedName;
+      log.tab = ref(this.localId);
       this.update();
       this.timer = setInterval(() => this.poll(), 1200);
       this.timer.unref();
@@ -213,8 +219,13 @@ export class TabHost {
       if (id === this.localId) {
         const fallback = group.parked.find(({ tab }) => tab.state === "parked");
         if (!fallback) throw new Error("The last live Pi stays in the task. Quit Pi normally to close it.");
+        log.write("tab.closed", { ref: ref(id) }); // before tmux ends this process
+        this.leaving = true;
         this.swap(group, fallback, "kill");
-      } else this.onTarget(group, target, item => command("kill-pane", "-t", item.pane.pane_id));
+      } else {
+        this.onTarget(group, target, item => command("kill-pane", "-t", item.pane.pane_id));
+        log.write("tab.closed", { ref: ref(id) });
+      }
     });
   }
 
@@ -357,8 +368,25 @@ export class TabHost {
       }
     } catch { /* Stale or outside Source First. */ }
     if (JSON.stringify(this.view) === JSON.stringify(next)) return false;
+    this.report(this.view, next);
     this.view = next;
     return true;
+  }
+
+  private report(before: TabSnapshot, now: TabSnapshot) {
+    if (this.leaving) return;
+    if (before.available !== now.available) {
+      if (before.available) log.write("tab.lost");
+      else if (this.seen) log.write("tab.restored");
+    }
+    if (!now.available) return;
+    // Compare with the last list that could be read, so nothing is missed in between.
+    for (const old of this.seen ?? []) {
+      const tab = now.tabs.find(({ id }) => id === old.id);
+      if (!tab) log.write("tab.gone", { ref: ref(old.id) });
+      else if (tab.state === "exited" && old.state !== "exited") log.write("tab.exited", { ref: ref(old.id) });
+    }
+    this.seen = now.tabs;
   }
 
   private taskChecks() {
@@ -431,6 +459,7 @@ export class TabHost {
     this.withVisible(group, command(...guarded(to, [...identity(next.pane), ...this.hiddenChecks(),
       eq(key.file, next.pane[key.file]), eq(key.conversation, next.pane[key.conversation])], body.join(" ; "))),
       retiring === "kill" ? this.tabChecks(group.visible) : [], retiring !== "quit");
+    log.write("tab.switched", { ref: ref(next.tab.id) });
   }
 
   private flag<K extends "draft" | "staged">(optionName: string, value: string, field: K, flag: Tab[K]) {
@@ -451,7 +480,11 @@ export class TabHost {
     this.busy = true;
     try { await action(); }
     catch (error) {
-      if (error instanceof Error && !("status" in error) && !("code" in error)) throw error;
+      if (error instanceof Error && !("status" in error) && !("code" in error)) {
+        if (error.message !== unstarted) log.write("tab.refused");
+        throw error;
+      }
+      log.write("tab.tmux_failed");
       throw new Error(changed);
     } finally {
       this.busy = false;
@@ -515,12 +548,14 @@ export class TabHost {
         if (ready && endpoint && endpoint.startsWith(this.pair + ":" + ready.pane.pane_pid + ":") &&
             /^[0-9a-f]{32}:\d+:[a-zA-Z0-9]{6}$/.test(endpoint)) {
           if (!ready.tab.sessionId || (saved && ready.tab.sessionId !== saved.id)) break;
+          log.write("tab.opened", { ref: ref(id) });
           this.swap(current, ready);
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 75));
       }
-      throw new Error("The new Pi tab did not start. The visible conversation is unchanged.");
+      log.write("tab.open_failed", { ref: ref(id) });
+      throw new Error(unstarted);
     } catch (error) {
       this.cancelLaunch({ pane, window, id });
       throw error;

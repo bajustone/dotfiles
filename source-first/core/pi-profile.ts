@@ -51,9 +51,12 @@ const adapter = [
   "turns",
   "reader",
   "protocol",
+  "log",
+  "watch",
 ];
 const files = [
   ...adapter.map((name) => "pi/" + name + ".ts"),
+  "pi/skills/source-first-diagnose/SKILL.md",
   "run",
   "bootstrap.ts",
   "bunfig.toml",

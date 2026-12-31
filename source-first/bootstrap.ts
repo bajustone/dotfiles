@@ -9,6 +9,6 @@ try {
   await helper.main(args);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  process.exitCode = (error as { exitCode?: number } | undefined)?.exitCode ?? 1;
 }
 export {};

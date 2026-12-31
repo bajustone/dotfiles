@@ -7,6 +7,7 @@ export type ContextRequest = {
   first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
   provider?: string; id?: string; level?: string;
   version?: number; ticket?: string;
+  op?: string; // the same action in both logs
 };
 
 export type EditorRequest = Omit<ContextRequest, "token" | "source" | "target" | "project" | "task" | "window" | "cwd" | "kind"> & {

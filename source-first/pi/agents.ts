@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ActivityObserver, isTerminalState, type LeadState as State } from "./activity.ts";
+import { log } from "./log.ts";
 import { binding, type Color, route, type View } from "./modal.ts";
 
 // The title and detail lines also go to Neovim; the rest is for the pop-up.
@@ -96,6 +97,8 @@ export class Agents {
   private report?: (state: State, children: number | undefined) => void;
   private activity?: ActivityObserver;
   private sampled = false;
+  private health = "agents.ok"; // logged when it changes, not at every sample
+  private trouble?: string;
   private readonly id: string;
   // A confirmation names this particular adapter and lead run, even across a
   // /reload of the same session. Never store or automatically replay a hold.
@@ -185,12 +188,14 @@ export class Agents {
       };
       const off = this.pi.events.on(rpc + "reply:" + requestId, reply => {
         if (!object(reply) || reply.version !== 1 || reply.requestId !== requestId) return;
-        finish(reply.success === true && object(reply.data) ? reply.data : undefined);
+        const data = reply.success === true && object(reply.data) ? reply.data : undefined;
+        if (!data) this.trouble = "agents.rejected";
+        finish(data);
       });
-      const timeout = setTimeout(finish, 1000);
+      const timeout = setTimeout(() => { this.trouble = "agents.no_reply"; finish(); }, 1000);
       this.cancel = finish;
       try { this.pi.events.emit(rpc + "request", { version: 1, requestId, method, params: {} }); }
-      catch { finish(); }
+      catch { this.trouble = "agents.rejected"; finish(); }
     });
   }
 
@@ -220,6 +225,7 @@ export class Agents {
   }
 
   private async sample() {
+    this.trouble = undefined;
     const ping = await this.request("ping");
     if (this.stopped || this.ctx.sessionManager.getSessionId() !== this.id) return;
     const linked = ping?.version === 1 && object(ping.session) && ping.session.sessionId === this.id &&
@@ -230,6 +236,8 @@ export class Agents {
     const previous = this.summary?.rows[this.selected]?.key;
     this.summary = data && project(data);
     this.sampled = true;
+    const health = this.summary ? "agents.ok" : this.trouble ?? (linked ? "agents.bad_data" : "agents.mismatch");
+    if (health !== this.health) log.write(this.health = health);
     this.activity?.fleet(this.summary);
     this.note = this.summary ? "" : "Child status unavailable · r retry";
     const index = this.summary?.rows.findIndex(row => row.key === previous) ?? -1;

@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { isAbsolute, relative } from "node:path";
 import type { ContextReply, ContextRequest, EditorRequest } from "../pi/protocol.ts";
+import { exits } from "./log-codes.ts";
 import { checkout, identity } from "./projects.ts";
 import { canonical, isFile, lines, output, socket, within, worktrees } from "./system.ts";
 
@@ -23,12 +24,25 @@ const settings = new Set(["model", "effort", "hold", "release"]);
 // The endpoint that listed the choices. Checked here, so Pi panes with an older adapter are covered too.
 type Request = EditorRequest & { endpoint?: string };
 
-class Refusal extends Error {}
-function requireThat(ok: unknown, reason: string): asserts ok {
-  if (!ok) throw new Refusal(reason);
+// Neovim logs the exit code, not the message. Old editors only see that it failed.
+type Outcome = keyof typeof exits;
+class Failure extends Error {
+  exitCode: number;
+  constructor(outcome: Outcome, message = outcome as string) {
+    super(message);
+    this.exitCode = exits[outcome];
+  }
+}
+class Refusal extends Failure {}
+function requireThat(ok: unknown, reason: string, outcome: Outcome = "bridge.unpaired"): asserts ok {
+  if (!ok) throw new Refusal(outcome, reason);
 }
 function tmux(...args: string[]) {
-  return output(["tmux", "-N", "-S", socket, ...args], process.env, 1000);
+  try {
+    return output(["tmux", "-N", "-S", socket, ...args], process.env, 1000);
+  } catch {
+    throw new Failure("bridge.tmux_failed");
+  }
 }
 
 function panes(source: string, request: EditorRequest) {
@@ -41,7 +55,7 @@ function panes(source: string, request: EditorRequest) {
   const editors = records.filter((p) => p["@sf-role"] === "SOURCE");
   const leads = records.filter((p) => p["@sf-role"] === "PI");
   if (editors.length === 1 && !leads.length)
-    throw new Refusal("conversation pane is closed; Ctrl-S | then p reopens it");
+    throw new Refusal("bridge.unpaired", "conversation pane is closed; Ctrl-S | then p reopens it");
   requireThat(editors.length === 1 && leads.length === 1, "missing or ambiguous Source First pair");
   const [editor] = editors,
     [lead] = leads;
@@ -66,7 +80,7 @@ function panes(source: string, request: EditorRequest) {
 function exchange(path: string, request: ContextRequest, timeout: number): Promise<ContextReply> {
   return new Promise((resolve, reject) => {
     const client = createConnection(path);
-    const timer = setTimeout(() => client.destroy(new Error("timeout")), timeout);
+    const timer = setTimeout(() => client.destroy(new Failure("bridge.timeout")), timeout);
     const chunks: Buffer[] = [];
     let size = 0;
     client.once("connect", () => client.write(JSON.stringify(request) + "\n"));
@@ -77,15 +91,15 @@ function exchange(path: string, request: ContextRequest, timeout: number): Promi
       if (!chunk.includes(10)) return;
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch (error) {
-        reject(error);
+      } catch {
+        reject(new Failure("bridge.bad_reply"));
       }
       client.destroy();
     });
-    client.on("error", reject);
+    client.on("error", (error) => reject(error instanceof Failure ? error : new Failure("bridge.unreachable")));
     client.once("close", () => {
       clearTimeout(timer);
-      reject(new Error("incomplete reply"));
+      reject(new Failure("bridge.bad_reply"));
     });
   });
 }
@@ -113,7 +127,8 @@ async function send({ endpoint, ...request }: Request) {
     "paired lead unavailable; check the Pi adapter and task",
   );
   const directory = "/tmp/sf-ctx-" + suffix;
-  const info = lstatSync(directory);
+  const info = lstatSync(directory, { throwIfNoEntry: false });
+  if (!info) throw new Failure("bridge.unreachable");
   requireThat(
     info.isDirectory() && info.uid === process.getuid!() && !(info.mode & 0o077),
     "unsafe context directory",
@@ -121,9 +136,9 @@ async function send({ endpoint, ...request }: Request) {
 
   const { kind } = request;
   if (kind === "model" || kind === "effort") {
-    requireThat(endpoint, "restart Neovim to change model or effort: :qa, then Ctrl-S r");
+    requireThat(endpoint, "restart Neovim to change model or effort: :qa, then Ctrl-S r", "bridge.stale");
     // Each Pi process and session has its own token. Two tabs can share a task, model and label.
-    requireThat(endpoint === token, "conversation changed; nothing applied. Open the list again");
+    requireThat(endpoint === token, "conversation changed; nothing applied. Open the list again", "bridge.stale");
   }
   if (kind === "focus") {
     // The client must still be here when tmux executes the command.
@@ -131,6 +146,7 @@ async function send({ endpoint, ...request }: Request) {
     requireThat(
       !tmux("if-shell", "-F", "-t", source, test, "select-pane -Z -t " + target, "display-message -p cancelled"),
       "source is no longer active",
+      "bridge.refused",
     );
     return "focused " + task;
   }
@@ -144,10 +160,12 @@ async function send({ endpoint, ...request }: Request) {
         !path.split("/").includes("..") &&
         [path, canonical(path)].every((p) => within(cwd, p) && !relative(cwd, p).split("/").includes(".git")),
       "file outside this checkout or in Git metadata",
+      "bridge.bad_request",
     );
     requireThat(
       kind === "code" || kind === "patch" || isFile(path),
       "save the file first or attach a code snapshot",
+      "bridge.bad_request",
     );
     request.path = relative(cwd, path);
   }
@@ -167,16 +185,16 @@ async function send({ endpoint, ...request }: Request) {
     },
     control ? 3500 : 1500,
   );
-  if (!reply.ok) throw new Refusal(reply.message);
+  if (!reply.ok) throw new Refusal("bridge.refused", reply.message);
   if (kind === "engine" && "lines" in reply) {
     const choices = reply.lines;
     requireThat(choices && typeof choices === "object" && "models" in choices && Array.isArray(choices.models),
-      "model list unavailable; check the paired Pi adapter");
+      "model list unavailable; check the paired Pi adapter", "bridge.bad_reply");
     return JSON.stringify({ ...choices, endpoint: token });
   }
   if (reads.has(kind) && "lines" in reply) return JSON.stringify(reply.lines);
   if (!reads.has(kind) && "session" in reply) return reply.message + " · " + task + " · " + reply.session;
-  throw new Error("invalid reply");
+  throw new Failure("bridge.bad_reply");
 }
 
 export async function main() {
@@ -186,6 +204,7 @@ export async function main() {
     console.log(await send(JSON.parse(raw)));
   } catch (error) {
     if (error instanceof Refusal) throw error;
-    throw new Error("context link unavailable; check the paired Pi draft before retrying");
+    const message = "context link unavailable; check the paired Pi draft before retrying";
+    throw Object.assign(new Error(message), { exitCode: error instanceof Failure ? error.exitCode : 1 });
   }
 }

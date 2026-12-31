@@ -15,10 +15,13 @@ local function send(request, done)
     return vim.notify('Pi: choose up to 32 KiB of text', vim.log.levels.WARN)
   end
   pending = true
+  local op, finish = SourceFirstLog.request(request.kind)
+  request.op = op
   vim.system({ helper, 'context' }, {
-    stdin = vim.json.encode(request), text = true, timeout = done and 5500 or 3500,
+    stdin = vim.json.encode(request), text = true, timeout = 5500, -- the helper gives up first, and can say why
   }, vim.schedule_wrap(function(result)
     pending = false
+    finish(result)
     local ok = result.code == 0
     if ok and done then return done(vim.json.decode(result.stdout, { luanil = { object = true } })) end
     local message = vim.trim((ok and result.stdout or result.stderr) or '')

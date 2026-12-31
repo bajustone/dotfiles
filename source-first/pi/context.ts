@@ -8,6 +8,7 @@ import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { log, validOp } from "./log.ts";
 import { binding, sides as justify, tail, type View } from "./modal.ts";
 
 type Item = { name: string; label: string; body: string; sample?: string };
@@ -132,7 +133,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
   const sockets = new Set<Socket>();
   let active = true;
 
-  async function receive(r: Request): Promise<ContextReply> {
+  async function receive(r: Request, accepted: () => void): Promise<ContextReply> {
     if (!active || r.token !== token || r.target !== pane || r.cwd !== cwd ||
         !/^%\d+$/.test(r.source) || ctx.sessionManager.getSessionId() !== id) throw Error();
     // Recheck both live pane identities at delivery, independent of layout or focus.
@@ -141,6 +142,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     const prefix = [r.project, r.window, r.project, r.task].join("|") + "|";
     if (!panes.includes(prefix + [pane, process.pid, 0, "PI", token].join("|")) ||
         !panes.includes(prefix + [r.source, r.pid, 0, "SOURCE", ""].join("|"))) throw Error();
+    accepted();
     if (r.kind === "places") return { ok: true, lines: places() };
     if (r.kind === "inspect") return { ok: true, lines: await agents.snapshot(r.version === 1) };
     if (r.kind === "hold" || r.kind === "release") {
@@ -173,10 +175,20 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
       if (frame.length > 128 * 1024) return socket.destroy();
       if (!frame.includes("\n")) return;
       socket.pause();
-      let reply;
+      let reply: ContextReply, r: Partial<Request> | undefined;
+      const began = performance.now();
       socket.setTimeout(3500);
-      try { reply = await receive(JSON.parse(frame)); }
-      catch { reply = { ok: false, message: "Invalid snapshot or changed workspace; check the paired lead" }; }
+      try {
+        r = JSON.parse(frame) as Request;
+        // Neovim asks for the agents every two seconds; only its own log has the failures of that.
+        const said = (code: string, more = {}) => { if (r!.kind !== "inspect") log.write(code, { op: validOp(r!.op), kind: r!.kind, ...more }); };
+        reply = await receive(r as Request, () => said("bridge.received"));
+        said(reply.ok ? "bridge.answered" : "bridge.declined", { ms: performance.now() - began });
+      } catch {
+        reply = { ok: false, message: "Invalid snapshot or changed workspace; check the paired lead" };
+        // --diagnose sends an empty request to see whether Pi still answers.
+        if (r?.token) log.write("bridge.invalid", { op: validOp(r.op) });
+      }
       socket.end(JSON.stringify(reply) + "\n");
     });
   });
@@ -195,7 +207,10 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     }));
   };
   const failed = () => {
-    if (active) ctx.ui.notify("Source link unavailable; prompt editing still works.", "warning");
+    if (active) {
+      log.write("link.failed");
+      ctx.ui.notify("Source link unavailable; prompt editing still works.", "warning");
+    }
     stop();
   };
   server.on("error", failed);
@@ -230,6 +245,7 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
         } catch { /* a disconnected server must never interfere with Pi */ }
       });
       agents.startActivity();
+      log.write("link.ready");
     } catch { failed(); }
   });
   return stop;

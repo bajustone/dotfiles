@@ -1,6 +1,7 @@
 import { execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { log } from "./log.ts";
 
 // The packaged Node adapter only has Pi's subset of core/activity.ts's wire format.
 export type LeadState = "idle" | "working" | "waiting" | "done" | "error" | "stopped";
@@ -40,6 +41,7 @@ export class ActivityObserver {
   private pending: Observation[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private writing?: ChildProcess;
+  private failing = false;
   private lastFleet?: string;
   private recentBaseline = false;
   private children = new Map<string, ChildState | "pending">();
@@ -137,8 +139,10 @@ export class ActivityObserver {
       this.pending = [];
       try {
         const child = this.writing = execFile(__dirname + "/run", ["history", "record"],
-          { cwd: this.cwd, timeout: 2500, maxBuffer: 16 * 1024 }, () => {
+          { cwd: this.cwd, timeout: 2500, maxBuffer: 16 * 1024 }, error => {
             this.writing = undefined;
+            if (error && !this.closed && !this.failing) log.write("history.failed");
+            this.failing = !!error;
             this.schedule();
           });
         child.stdin?.on("error", () => { /* timeout, early exit or missing helper */ });

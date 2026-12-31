@@ -171,7 +171,7 @@ const connect = () => listen(ctx, new Tray(), () => true, () => {}, agents, () =
 test("native Pi only records verified, deduped and bounded activity", () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "sf-pi-activity."));
   try {
-    for (const name of ["agents", "activity", "context", "modal"]) {
+    for (const name of ["agents", "activity", "context", "modal", "log"]) {
       const source = readFileSync(new URL(`../pi/${name}.ts`, import.meta.url), "utf8");
       const { outputText } = ts.transpileModule(source, { fileName: name + ".ts", compilerOptions: {
         target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, rewriteRelativeImportExtensions: true,

@@ -28,6 +28,10 @@ There is nothing to import: [Activity history](README.md#activity-history) start
 2. Replace the editor and Pi when it is safe; don't restart working agents for this. Save buffers, quit Neovim with `:qa` and use `Ctrl-S r` in its exited pane. For Pi, let work finish, save your draft, close its pane and reopen it with `Ctrl-S |`, then `p`. `/reload` is not enough. Until then, expect missing keys and gaps.
 3. For `Ctrl-S y` on a tmux server that is already running, load the profile into it as shown in [step 5](#5-move-work-over-one-task-at-a-time).
 
+## Adding the diagnostic log to an existing installation
+
+[Diagnostic logging](README.md#when-something-goes-wrong) is on by default in paired workspaces and starts empty. Run `source-first --setup-pi`, then replace Neovim and Pi as described above. Until then `source-first --diagnose` lists them as running without a log.
+
 ## 1. Before you start
 
 - [ ] Install the pinned Bun and Node.js versions with `mise install bun@1.5.0 node@26.15.1`. The acceptance drivers also need Python 3.9+.

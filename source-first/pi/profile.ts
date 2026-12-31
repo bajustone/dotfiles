@@ -11,7 +11,9 @@ import { look } from "./look.ts";
 import { Tabs } from "./tabs.ts";
 import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
+import { watch } from "./watch.ts";
 import { execFile } from "node:child_process";
+import { join } from "node:path";
 
 // What the prompt needs from Pi 1.12 and pi-vim 0.16 beyond their public types.
 type Host = {
@@ -528,6 +530,9 @@ export default function sourceFirst(pi: ExtensionAPI) {
   pi.on("agent_settled", () => { void turns?.compare(); });
   const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "");
   observe(pi, () => panel);
+  watch(pi);
+  // Only Source First's own Pi learns how to read these logs.
+  pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));
   pi.on("session_before_switch", (event, ctx) => {
     if (event.reason === "resume" && conversations?.alreadyOpen(event.targetSessionFile)) {
       ctx.ui.notify("Already open in another Pi tab. Use Space t to switch.", "warning");

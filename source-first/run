@@ -15,6 +15,14 @@ if [ ! -x "$data/installs/bun/$pin/bin/bun" ] && [ -z "${MISE_DATA_DIR:-}" ]; th
 fi
 bun=$data/installs/bun/$pin/bin/bun
 if [ ! -x "$bun" ]; then
+    # Nothing else can log this. Keep only the last time, and never fail over it.
+    (
+        logs=${XDG_STATE_HOME:-"$HOME/.local/state"}/source-first/logs
+        umask 077
+        [ -d "$logs" ] && [ ! -L "$logs" ] && [ ! -e "$logs/off" ] &&
+            printf '{"at":%s000,"from":"launcher","pid":%s,"code":"launcher.missing_bun"}\n' "$(date +%s)" "$$" \
+                > "$logs/launcher-missing-bun.jsonl"
+    ) 2>/dev/null || :
     printf 'source-first: missing mise Bun %s; run mise install bun@%s\n' "$pin" "$pin" >&2
     exit 1
 fi

@@ -36,7 +36,15 @@ function M.run(argv, opts, done)
 end
 
 local function run(args, opts, done)
-  return M.run(vim.list_extend(vim.list_slice(git, 1), args), opts, done)
+  local began = uv.hrtime()
+  return M.run(vim.list_extend(vim.list_slice(git, 1), args), opts, function(code, ...)
+    local ms = (uv.hrtime() - began) / 1e6
+    -- Some Git commands answer with an error code, so only what is never an answer counts here.
+    if code == 124 then SourceFirstLog.write('git.timeout', { ms = ms })
+    elseif code == -1 then SourceFirstLog.write('git.failed')
+    elseif ms > 2000 then SourceFirstLog.write('git.slow', { ms = ms }) end
+    done(code, ...)
+  end)
 end
 
 function M.relative(buf)
@@ -77,6 +85,7 @@ api.nvim_create_autocmd('BufWipeout', {
 })
 vim.keymap.set('n', '<leader>ww', function()
   if on_disk_changed(api.nvim_get_current_buf()) then
+    SourceFirstLog.write('save.refused')
     vim.notify('Disk changed. Compare with Space gu before resolving manually.', vim.log.levels.WARN)
     return
   end
@@ -138,10 +147,12 @@ function M.refresh(done)
       busy = false
       local had_git = M.ready or M.error
       M.ready = code == 0 and signal == 0 and not clipped
+      local failed = M.error ~= nil
       M.error = nil
       if clipped then M.error = 'Status exceeds 2 MiB; inspect with git status'
       elseif not M.ready and (had_git or uv.fs_stat(M.root .. '/.git')) then
         M.error = 'Git status unavailable; press r to retry'
+        if not failed and code > 0 and code ~= 124 then SourceFirstLog.write('git.failed', { kind = 'status' }) end
       end
       M.rows = M.ready and parse(raw) or {}
       publish()

@@ -29,6 +29,7 @@ source-first --pick-session # switch to an existing project session only
 source-first --fleet        # list existing tasks, leads and active entry counts
 source-first --pick-agent   # switch to an existing task; never send or start one
 source-first --timeline     # browse recorded activity across projects; not live
+source-first --diagnose     # what went wrong recently, and what runs now
 source-first --task retry . # open/create an independent task
 source-first --task main .  # return to the original checkout
 ```
@@ -250,6 +251,29 @@ source-first --history --help               # also --limit and --json
 
 Reads are limited to the newest 5,000 observations from the last 30 days. Older ones are pruned when something is written, so with recording off they stay on disk until you clear. Clearing does not touch Pi conversations, review checkpoints or snapshots.
 
+## When something goes wrong
+
+If Pi stops responding, a tab vanishes or `Space pa` times out, ask Pi: “Pi froze about five minutes ago. Investigate, but change nothing.” Source First gives its own Pi a skill for this. If that Pi is the one that is stuck, use another tab or a terminal:
+
+```sh
+source-first --diagnose                     # the last 15 minutes; also --since 2h, --here, --json
+source-first --explain bridge.timeout       # meaning, likely causes, source file and next check
+source-first --logs --op a7c93e21           # one action through Neovim and Pi
+source-first --logs --since 1h --level warn # also --component, --code, --limit and --json
+source-first --logs status                  # also on, off and clear --yes
+```
+
+The report lists problems first, then what never finished, what runs now and a short timeline. It asks each running Pi and Neovim for a sign of life, because a frozen program cannot log that it is frozen. This sends no message and changes nothing.
+
+- **UNKNOWN means unknown.** A period without entries is not an all-clear. A program that started before logging was added has no log, and the report says so.
+- **A timeout is not proof that nothing happened.** Pi can still carry out the request later. Look for `bridge.received` with the same op.
+- Logs cannot say why a process was killed, or name the plugin behind a slow editor. `pi.paused` and `editor.paused` tell how long it did nothing and how much processor time it used. If several programs pause together, the computer slept or was overloaded.
+- Logging is best effort and never holds up your work. If entries are lost, the next one says how many. After a full disk or a crash, a cut-off line is skipped and counted.
+
+**Privacy:** entries have a time, a [code](core/log-codes.ts), durations, HTTP status numbers, random IDs, process IDs, short hashes of the checkout and pair, and fixed words such as `bash` or `model`. There is no field for text, so prompts, source, commands, file and task names, model names and error messages cannot get in. The reader rejects anything else it finds in a log file. The report itself shows the task names of open windows.
+
+**Storage:** one owner-only file per process and day in `$XDG_STATE_HOME/source-first/logs/` (default `~/.local/state/source-first/logs/`), up to 1 MB each and 20 MB in total. Files are removed seven days after their last entry, when a Source First program next starts. Only paired workspaces and failed launches are logged. This is separate from [activity history](#activity-history), with its own `off` and `clear`.
+
 ## Share source with the lead
 
 Use a **new task or project window** after installing the current adapter. Both panes must have launched together with a pair ID. Existing windows stay untouched. For example, in a Git repository with a commit, use `source-first --task context-demo .` for a separate worktree at HEAD. It will not include uncommitted edits from the original checkout.
@@ -451,7 +475,7 @@ From the dotfiles root, use `bash tests/source-acceptance.sh --check` for prefli
 
 For individual checks run `bash tests/source-first.sh` for the baseline and `bash tests/source-editor.sh` for the installed runtime (requires TypeScript, Pyright and Lua language servers). Run `bash tests/source-search.sh` for the file and text search frame, preview, resize and navigation. To capture the startup layout without sending a message, use `python3 tests/source-scene.py /tmp/sf-start --startup --size 240x63 --keys 'tmux:editor=C-l' --keys 'tmux:pi=C-l'`.
 
-Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
+Run `python3 tests/source-logs.py` to freeze a Pi, kill a tab and break an editor, and check what the diagnostic log says about it. Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
 
 Detaching leaves agents running. Before resuming edits in the same checkout, verify that any agents writing there have finished or deliberately stop them. Then detach and launch your regular tools. To retire this profile, first save your work and exit all applications, including utility panes and windows, in **every project**. Keep the state directory: it can contain real working copies, not just caches. Inspect the dedicated server before stopping it. Never use a bare `tmux kill-server`.
 
