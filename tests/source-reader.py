@@ -32,6 +32,7 @@ look.TURNS['Read'] = ([
     ('bash', dict(command=COMMAND))],
     f'{PARAGRAPH.replace("src/pay.ts:3", "`src/pay.ts:3`")}\n\n{ITEM}\n- It sends one `GET`, 漢字 and 👩‍💻 included.\n\n```ts\n{CODE}```\n\n> {QUOTE}\n\n'
     '| Case | Result |\n|---|---|\n| 404 | null |\n\nNothing else changed.')
+look.TURNS['› Letters'] = ([], 'π is a letter, and here π is text.\n\n› typed by hand\n\nπ is first again.\n\nSeen it.')
 # The real clipboard belongs to whoever runs this.
 look.EXTENSION = look.EXTENSION.replace('export default function (pi) {', """
 import { getNativeClipboard } from "@earendil-works/pi-tui";
@@ -86,12 +87,12 @@ class Reading(look.Stage):
         """The row with the current-line colour and the text under the block cursor."""
         for y, row in enumerate(self.screen('-e').split('\n')):
             if '48;2;64;53;84' in row:
-                under = re.search(r'\x1b\[7m(?:\x1b\[[\d;]*m)*([^\x1b]+)', row)
+                under = re.search(r'48;2;203;166;247m(?:\x1b\[[\d;]*m)*([^\x1b]+)', row)
                 return y, under and under[1]
         raise AssertionError('no cursor:\n' + self.screen())
 
     def badge(self):
-        return next(row for row in self.rows() if re.match(r' {1,2}(CHAT|INSERT|NORMAL)', row)).strip()
+        return next(row for row in self.rows() if re.match(r' (CHAT|INSERT|NORMAL) ', row + ' ')).strip()
 
 
 def exercise(s):
@@ -105,18 +106,21 @@ def exercise(s):
     s.keys('Escape')
     s.wait('Space c chat')
     s.keys('Space')
-    s.wait('c chat', 'gd changes', 'ph history', 'm model', 'r effort', '? keys')
+    s.wait('Space… t tabs')
+    assert 'Space… t tabs c chat gd changes ph history m model r effort ? keys' in ' '.join(s.badge().split()), s.badge()
     s.keys('p')
-    s.wait('Space p…  ph history')
+    s.wait('Space p… ph history')
     s.keys('Escape')
     s.wait('i insert')
     s.keys('Space', 'c')
     s.wait(' CHAT ', 'Draft · not sent', 'my draft')
     row, under = s.cursor()
-    assert s.rows()[row].startswith('▎π The retry loop') and under == 'T', (row, under, s.screen())
+    assert s.screen().split('\n')[row].startswith('█π The retry loop') and under == 'T', (row, under, s.screen())
+    assert '\x1b[38;2;140;122;181m█' in s.screen('-e'), s.screen('-e')
+    assert '🭽' not in s.screen(), s.screen()  # the prompt has no frame while you read
     # None of these may reach the draft, and none of them exists here.
     s.keys('x', 'd', 'd', 'c', 'p', 'P', 'u', 'r', 'z', ':', 's', '~', 'C-r', 'BTab')
-    assert s.badge().startswith('CHAT') and ' ▏my draft ' in s.screen(), s.screen()
+    assert s.badge().startswith('CHAT') and '▍  my draft\n' in s.screen(), s.screen()
     print('PASS: Space c, block cursor at the last reply, the draft stays')
 
     # Wrapped rows come back as the line they were, without margins, marks or line numbers.
@@ -142,9 +146,9 @@ def exercise(s):
     assert s.yank('y', 'y') == COMMAND + '\n' and 'Yanked the command' in s.badge()
     assert s.yank('y', '$') == COMMAND[COMMAND.index('printf'):]
     s.keys('0', 'k')
-    assert s.yank('y', 'y') == 'src/pay.ts\n' and s.yank('2', 'y', 'w') == 'edit src'
+    assert s.yank('y', 'y') == 'src/pay.ts\n' and s.yank('2', 'y', 'w') == 'edit      src'
     s.keys('Enter')
-    s.wait('+2 two, and')
+    s.wait('2 + two, and')
     s.find('two, and')
     assert s.yank('y', 'y') == ADDED + '\n'
     s.keys('[', '[')
@@ -162,13 +166,14 @@ def exercise(s):
     print('PASS: yanks are exact: paragraphs, lists, code, quotes, tables, commands, diffs, messages, wide characters')
 
     s.keys('g', 'g', 'v', 'e')
-    s.wait('CHAT VISUAL', '4 characters')
+    s.wait(' CHAT ', 'y yank   o other end   Esc cancel', '4 characters')
     s.keys('V')
-    s.wait('CHAT V-LINE', '1 line')
+    s.wait('1 line')
     s.keys('}', '}')
     s.wait(' lines')
+    assert '48;2;67;56;95' in s.screen('-e')
     s.keys('Escape')
-    s.gone('V-LINE')
+    s.gone('y yank')
     assert s.badge().startswith('CHAT')
     s.keys('g', 'g')
     assert s.yank('v', '$', 'y') == ASK
@@ -188,7 +193,8 @@ def exercise(s):
     s.mx('send-keys', '-t', s.pane, '-l', 'receipt')
     s.wait('/receipt', '1 of 4')
     s.keys('Enter')
-    s.wait('1 of 4 · n N next')
+    s.wait('n N next', '/receipt  1 of 4')
+    assert len(re.findall('48;2;93;79;138', s.screen('-e'))) >= 3, s.screen('-e')
     s.keys('n', 'n')
     s.wait('3 of 4')
     s.keys('N', 'N', 'N')
@@ -202,7 +208,7 @@ def exercise(s):
     s.keys('*')
     s.keys('/')
     s.mx('send-keys', '-t', s.pane, '-l', 'xyz')
-    s.wait('not found')
+    s.wait('not in shown text')
     s.keys('Escape')
     s.gone('xyz')
     print('PASS: search as you type, both directions, across rows, capitals, not found, cancel')
@@ -211,26 +217,27 @@ def exercise(s):
     assert 'folded-only-47' not in s.screen(), s.screen()
     s.keys('g', 'g', 'v', 'e', '/')
     s.mx('send-keys', '-t', s.pane, '-l', 'folded-only-47')
-    s.wait('shown text · not found', 'Ctrl-Alt-T results')
+    s.wait('not in shown text', 'Ctrl-Alt-T results')
     s.keys('C-M-t')
     s.wait('› folded-only-47', 'read src/pay.ts', 'Result · audit: folded-only-47', 'Ctrl-U clear')
     s.keys('Enter')
-    s.wait('Tool call  /  read', 'Result match', 'audit: folded-only-47 missing record')
+    s.wait('Tool call  read', 'Result match', 'audit: folded-only-47 missing record')
     s.keys('Escape', 'C-u')
     s.wait('Filter calls, recorded results')
     s.mx('send-keys', '-t', s.pane, '-l', 'read FOLDED-ONLY-47')
-    s.wait('Result · audit: folded-only-47', '1/1')
+    s.wait('Result · audit: folded-only-47', '1 shown')
     s.keys('Escape')
-    s.wait('/folded-only-47', 'shown text · not found', 'my draft')
+    s.wait('/folded-only-47', 'not in shown text', 'my draft')
     s.keys('Escape')
-    s.wait('CHAT VISUAL', '4 characters')
+    s.wait('y yank', '4 characters')
     assert 'folded-only-47' not in s.screen() and s.yank('y') == 'Read'
     print('PASS: folded read result via Ctrl-Alt-T, mixed filter, search, selection and draft restored')
 
     # Moving through a page that is longer than the pane.
     s.size(80, 30)
     s.keys('g', 'g')
-    assert s.rows()[5].startswith('▎▎ YOU   Read the retry loop'), s.screen()
+    # Only the title remains above the conversation; model and checkout moved to the prompt.
+    assert s.rows()[2].startswith(' › Read the retry loop'), s.screen()
     s.keys('G')
     row, _ = s.cursor()
     assert 'Nothing else changed.' in s.rows()[row]
@@ -246,14 +253,14 @@ def exercise(s):
     for _ in range(4):
         s.mx('send-keys', '-t', s.pane, '-l', '\x1b[<65;5;10M')  # the wheel takes the cursor along
         time.sleep(.1)
-    assert s.cursor()[0] == 6 and 'YOU' not in s.screen(), s.screen()
+    assert s.cursor()[0] == 4 and '›' not in s.screen(), s.screen()
     s.keys('g', 'g', 'PageDown')
-    assert 'YOU' not in s.screen()
+    assert '›' not in s.screen()
     s.size(80, 100)
     print('PASS: pages, halves, screen positions, wheel')
 
     # Calls open and close under the cursor, which stays where it is.
-    s.find('bash cd')
+    s.find('cd src')
     row, _ = s.cursor()
     s.wait('Enter open')
     s.keys('Enter')
@@ -266,18 +273,18 @@ def exercise(s):
     s.keys('C-o')
     s.wait('Tool output: expanded')
     held = s.cursor()[0]
-    assert 'bash cd' in s.rows()[held], s.screen()
+    assert 'cd src' in s.rows()[held], s.screen()
     s.keys('C-o')
     s.wait('Tool output: collapsed')
-    assert 'bash cd' in s.rows()[s.cursor()[0]], s.screen()
+    assert 'cd src' in s.rows()[s.cursor()[0]], s.screen()
     # Pop-ups open above it and give the keys back.
     s.keys('F9')
     s.wait('Code mentioned')
     s.keys('j', 'Escape')
     s.gone('Code mentioned')
-    assert s.badge().startswith('CHAT') and 'bash cd' in s.rows()[s.cursor()[0]], s.screen()
+    assert s.badge().startswith('CHAT') and 'cd src' in s.rows()[s.cursor()[0]], s.screen()
     s.keys('C-M-t')
-    s.wait('› bash cd', 'Ctrl-U clear')
+    s.wait('bash cd src', 'Ctrl-U clear')
     s.keys('Escape')
     s.gone('Ctrl-U clear')
     s.focus(False)
@@ -297,20 +304,20 @@ def exercise(s):
     s.size(80, 40)
     s.keys('Escape', 'd', 'd', 'i')
     s.send('slow please')
-    s.wait('● bash echo compiling')
+    s.wait('Running echo compiling')
     s.keys('Escape', 'Space', 'c', '[', '[', '[', '[')
     row, _ = s.cursor()
-    before = s.rows()[3:row + 1]
+    before = s.rows()[2:row + 1]
     assert 'Read the retry loop' in before[-1] or 'retry loop repeats' in before[-1], s.screen()
     s.gone('New below')
     (s.project / 'go').touch()
     s.wait('↓ New below G')
     s.keys('v', 'e')
-    s.wait('CHAT VISUAL')
+    s.wait('y yank')
     s.keys('C-M-g')
     time.sleep(1)
     after = s.rows()
-    assert after[3:row] == before[:-1] and 'CHAT VISUAL' in s.screen(), s.screen()
+    assert after[2:row] == before[:-1] and 'y yank' in s.screen(), s.screen()
     s.keys('Escape', 'G')
     s.wait('Slow work is over.')
     s.gone('New below')
@@ -318,6 +325,20 @@ def exercise(s):
     s.send('Look again')
     s.wait('Seen it.')
     print('PASS: reading while text arrives, following again from the end')
+
+    # The signs before a message are not text, but the same signs in its words are.
+    s.send('› Letters please')
+    s.wait('π is first again.')
+    s.keys('Escape', 'Space', 'c')
+    for text, count in (('π is', 3), ('π', 3), ('›', 2), ('› Letters', 1), ('› typed', 1)):
+        s.keys('g', 'g')
+        s.find(text)
+        s.wait(f'/{text}  1 of {count}')
+        assert s.cursor()[1] == text[0], s.screen()
+    s.find('π is first')
+    assert s.yank('y', 'y') == 'π is first again.\n'
+    s.keys('Escape', 'i')
+    print('PASS: a literal π or › is found, the signs of the conversation are not')
 
     s.keys('Escape', 'Space', 'c', 'g', 'g')
     for columns, rows in ((46, 40), (24, 40), (80, 16), (80, 12), (80, 9), (80, 100)):

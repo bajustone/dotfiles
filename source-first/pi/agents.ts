@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ActivityObserver, isTerminalState, type LeadState as State } from "./activity.ts";
-import { type Color, route, type View } from "./modal.ts";
+import { binding, type Color, route, type View } from "./modal.ts";
 
 // The title and detail lines also go to Neovim; the rest is for the pop-up.
 type Row = {
@@ -313,7 +313,7 @@ export class Agents {
         text: width => said.flatMap((line, i) => wrapTextWithAnsi(fg(now && i ? "muted" : "text", line), width)),
         scroll: this.scroll,
         foot: "Inspecting a child does not redirect your prompt.",
-        hint: fg("muted", "Read only"), keys: [fg("muted", "F7 close")], leave: "Esc back",
+        hint: fg("muted", "Read only"), keys: [binding(theme, "j k scroll"), binding(theme, "F7 close")], leave: "Esc back",
       };
     }
     const { summary } = this;
@@ -330,7 +330,7 @@ export class Agents {
       pick: index => { this.selected = index; this.input("\r"); },
       // F8 is not read here, so that it can never look like stopping a child.
       hint: fg("muted", "r refresh" + (this.state === "working" ? " · Esc, then F8 stops " + lead : "")),
-      keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ details")],
+      keys: [binding(theme, "↑ ↓ move"), binding(theme, "Enter details")],
     };
   }
 }

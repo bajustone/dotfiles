@@ -2,7 +2,7 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { decodePrintableKey, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { clean, cleanLines, type Color, route, type Row, type View } from "./modal.ts";
+import { binding, clean, cleanLines, type Color, route, type Row, type View } from "./modal.ts";
 
 export type Choice = { provider?: unknown; id?: unknown; level?: unknown };
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -91,7 +91,7 @@ export class Effort {
       title: "Reasoning effort", about: clean(this.choice?.id ?? ""),
       rows: this.levels.map(level => ({ title: level, status: level === this.ctx.thinkingLevel ? "current" : undefined })),
       selected: this.selected, pick: index => this.pick(index),
-      hint: fg("muted", "This conversation"), keys: [fg("muted", "j/k move"), fg("border", "↵ choose")],
+      hint: fg("muted", "This conversation"), keys: [binding(this.ctx.ui.theme, "j k move"), binding(this.ctx.ui.theme, "Enter choose")],
     };
   }
 }
@@ -103,7 +103,7 @@ type Call = {
 type Entry = Row & { more: () => View };
 type Match = { text: string; at: number; length: number; cut: boolean };
 const looks: Record<Call["status"], [string, Color]> = {
-  done: ["✓ done", "success"], failed: ["failed", "error"], running: ["running", "warning"], "no result": ["no result", "muted"],
+  done: ["ok", "muted"], failed: ["failed", "error"], running: ["running", "syntaxType"], "no result": ["no result", "muted"],
 };
 const reach: Record<string, string> = {
   direct: "declared to the model", "model-only": "declared to the model", codemode: "called from scripts",
@@ -198,7 +198,7 @@ export class Tools {
           const text = cleanLines(result.slice(0, size));
           call.output = { text, folded: fold(text) };
         }
-        const label = fold(clean([title, detail, status].join(" ")));
+        const label = fold(clean([title, detail, status, call.status].join(" ")));
         const missing = words.filter(word => !label.includes(word));
         const { text = "", folded = "" } = call.output ?? {};
         if (!missing.every(word => folded.includes(word))) continue;
@@ -211,7 +211,7 @@ export class Tools {
           snippet = "Result · " + (start && text[start - 1] !== "\n" ? "…" : "") + text.slice(start, at + 100).split("\n", 1)[0];
         }
       }
-      rows.push({ title, detail: snippet ?? detail, status, color, more: () => this.callView(call, detail, color, status, match) });
+      rows.push({ title, tool: call.name, detail: snippet ?? detail, status, color, more: () => this.callView(call, detail, color, status, match) });
     }
     return this.filtered = { idle, lead, query, rows, partial };
   }
@@ -220,11 +220,13 @@ export class Tools {
     const { theme } = this.ctx.ui;
     const fg = theme.fg.bind(theme);
     const scroll = { offset: 0 };
-    const hint = match ? "Result match" + (match.cut || match.text.length > LIMIT ? " · excerpt" : "") : "Read only";
+    const shortened = match ? match.cut || match.text.length > LIMIT : (call.result?.length ?? 0) > LIMIT;
+    const hint = match ? "Result match" + (shortened ? " · excerpt" : "") + " · read only" : "Read only";
     let drawn: { width: number; rows: string[] } | undefined;
     return {
       title: "Tool call", about: call.name, head: [fg("muted", detail + " · ") + fg(color, status)], scroll,
-      hint: fg("muted", hint), keys: [], leave: "Esc back",
+      hint: fg("muted", hint), keys: [binding(theme, "j k scroll")], leave: "Esc back",
+      foot: shortened ? "This is an excerpt. A word missing here may still be in the output." : undefined,
       text: width => {
         if (drawn?.width === width) return drawn.rows;
         const rows = Object.entries(call.args ?? {}).flatMap(([key, value]) => wrapTextWithAnsi(
@@ -236,7 +238,7 @@ export class Tools {
           const after = text.slice(at + length, start + LIMIT) + (cut || start + LIMIT < text.length ? "\n… cut short here" : "");
           rows.push("");
           scroll.offset = rows.length + wrapTextWithAnsi(before, width).length - 2;
-          rows.push(...wrapTextWithAnsi(fg("muted", before) + theme.inverse(fg("warning", text.slice(at, at + length))) + fg("muted", after), width));
+          rows.push(...wrapTextWithAnsi(fg("muted", before) + theme.bg("searchMatchBg", fg("searchMatchText", text.slice(at, at + length))) + fg("muted", after), width));
         } else if (call.result) rows.push("", ...wrapTextWithAnsi(fg("muted", excerpt(call.result)), width));
         drawn = { width, rows };
         return rows;
@@ -258,9 +260,9 @@ export class Tools {
       const origin = source === "builtin" ? "Built-in" : "Extension · " + clean(source.replace(/^npm:/, ""));
       const how = !on && /direct|model-only/.test(tool.exposure) ? "not declared" : reach[tool.exposure];
       const status = on ? "active" : /codemode|deferred/.test(tool.exposure) ? "deferred" : tool.exposure === "hidden" ? "hidden" : "off";
-      const color: Color = on ? "toolTitle" : status === "deferred" ? "syntaxType" : "muted";
+      const color: Color = on ? "toolTitle" : "muted";
       return {
-        title: tool.name, detail: origin + " · " + how, status, color,
+        title: tool.name, tool: tool.name, detail: origin + " · " + how, status, color,
         more: (): View => ({
           ...back, title: "Tool", about: tool.name, head: [fg("muted", origin + " · " + how + " · ") + fg(color, status)], scroll: { offset: 0 },
           text: width => {
@@ -311,11 +313,12 @@ export class Tools {
     const { rows, partial } = this.entries();
     return {
       title: "Tools", about: "calls, results and inventory", brief: "calls",
-      query: { text: this.query, ghost: "Filter calls, recorded results or inventory…" },
+      query: { text: this.query, ghost: "Filter calls, recorded results or inventory…", results: true },
+      foot: "This conversation branch only. No other sessions, no logs.",
       head: partial ? [fg("warning", "Partial results · first 64k per call · 4M total, newest first")] : [],
       rows, selected: this.selected, empty: partial ? "No match in searched text." : "No matching calls, results or tools.",
       pick: index => { this.selected = index; this.input("\r"); },
-      hint: fg("muted", this.query ? "Ctrl-U clear" : "Not a permission list"), keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ details")],
+      hint: fg("muted", this.query ? "Ctrl-U clear" : "Not a permission list"), keys: [binding(this.ctx.ui.theme, "↑ ↓ move"), binding(this.ctx.ui.theme, "Enter details")],
     };
   }
 }

@@ -7,10 +7,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
-import { sides as justify, type View } from "./modal.ts";
+import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { binding, sides as justify, tail, type View } from "./modal.ts";
 
-type Item = { label: string; body: string; sample?: string };
+type Item = { name: string; label: string; body: string; sample?: string };
 
 // What a patch compares. The line numbers in its label belong to the right-hand side.
 const sides: Record<string, string> = {
@@ -29,17 +29,18 @@ function itemFor(r: Request): Item {
         || first < 1 || last < first) throw Error();
     label += ":" + first + (first === last ? "" : "–" + last);
   }
+  const name = label;
   if (r.kind === "patch") {
     if (typeof r.side !== "string" || !Object.hasOwn(sides, r.side)) throw Error();
     label += " (" + sides[r.side] + (r.clipped ? ", patch cut short" : "") + ")";
   } else if (r.modified) label += r.kind === "code" ? " (unsaved)" : " (disk only; buffer modified)";
-  if (r.kind === "path" || r.kind === "location") return { label, body: "Reference: " + label };
+  if (r.kind === "path" || r.kind === "location") return { name, label, body: "Reference: " + label };
   if ((r.kind !== "code" && r.kind !== "patch") || typeof r.text !== "string" || Buffer.byteLength(r.text) > 32768 ||
       /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(r.text)) throw Error();
   // Delimit literal snippets even when they contain Markdown fences.
   const fence = "`".repeat(Math.max(3, ...Array.from(r.text.matchAll(/`+/g), m => m[0].length + 1)));
   const sample = r.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
-  return { label, body: [(r.kind === "patch" ? "Patch: " : "Snapshot: ") + label,
+  return { name, label, body: [(r.kind === "patch" ? "Patch: " : "Snapshot: ") + label,
     fence + (r.kind === "patch" ? "diff" : ""), r.text, fence].join("\n"), sample: sample || "(blank)" };
 }
 
@@ -63,14 +64,27 @@ export class Tray {
     return [text, "[Source context]", ...this.items.map(i => i.body)].filter(Boolean).join("\n\n");
   }
 
-  /** Compact rows between the mode badge and the input, newest last. */
+  /** Inside the draft, newest last. Keep the name and any safety marks at its end. */
   rows(ctx: ExtensionContext, width: number, limit: number) {
     const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
     const hidden = this.count > limit ? this.count - limit + Number(limit > 1) : 0;
-    const rows = this.items.slice(hidden).map(item =>
-      fg(item.sample ? "accent" : "toolTitle", item.sample ? "CODE" : "PATH") + "  " + fg("text", item.label));
-    if (hidden && limit > 1) rows.unshift(fg("muted", "… " + hidden + " more"));
-    return rows.map((row, i) => justify(row, i ? "" : fg("muted", this.count + " staged · ") + fg("accent", "F6"), width));
+    const count = this.count + " staged · F6";
+    const rows = hidden && limit > 1 ? [fg("muted", "… " + hidden + " more")] : [];
+    for (const item of this.items.slice(hidden)) {
+      // Never trade a filename or a disk/draft warning for the item count.
+      const short = item.label.slice(item.name.lastIndexOf("/") + 1);
+      if (!rows.length && visibleWidth(short) + count.length + 7 > width) rows.push("");
+      const room = Math.max(1, width - 6 - (rows.length ? 0 : count.length + 1));
+      const kind = item.sample ? fg("accent", "CODE") : fg("toolTitle", "PATH");
+      const name = visibleWidth(item.label) <= room ? item.label : short;
+      if (visibleWidth(name) <= room) rows.push(kind + "  " + fg("text", name));
+      else {
+        rows.push(kind + "  " + fg("text", tail(item.name, room)));
+        const note = item.label.slice(item.name.length).trim();
+        if (note) rows.push(...wrapTextWithAnsi(note, room).map(line => "      " + fg("muted", line)));
+      }
+    }
+    return rows.map((row, i) => justify(row, i ? "" : fg("muted", count), width));
   }
 
   view(ctx: ExtensionContext): View {
@@ -78,11 +92,11 @@ export class Tray {
     return {
       title: "Staged source", about: this.count + (this.count === 1 ? " item" : " items"),
       rows: this.items.map(item => ({
-        title: item.label, detail: item.sample ?? "Reference only · no file contents",
+        path: true, title: item.label, detail: item.sample ?? "Reference only · no file contents",
         status: item.sample ? "code" : "path", color: item.sample ? "accent" : "toolTitle",
       })),
       selected: this.selected, pick: index => { this.selected = index; },
-      hint: fg("muted", "Goes with your next message"), keys: [fg("muted", "↑ ↓ move"), fg("border", "d remove")],
+      hint: fg("muted", "Goes with your next message"), keys: [binding(ctx.ui.theme, "↑ ↓ move"), binding(ctx.ui.theme, "d remove")],
     };
   }
 
@@ -189,11 +203,11 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
     if (!active) return;
     try {
       const [pid, role, win] = tmux("display-message", "-p", "-t", pane, "#{pane_pid}:#{@sf-role}:#{window_id}").split(":");
-      if (pid !== String(process.pid) || role !== "PI" || !/^@\d+$/.test(win)) return failed();
+      if (pid !== String(process.pid) || !["PI", "PI-PARKED"].includes(role) || !/^@\d+$/.test(win)) return failed();
       tmux("set-option", "-p", "-t", pane, "@sf-context", token);
       // Reopening this task's Pi returns to this conversation, wherever its file is.
       const file = ctx.sessionManager.getSessionFile();
-      if (file) tmux("set-option", "-w", "-t", pane, "@sf-session", file);
+      if (file && role === "PI") tmux("set-option", "-w", "-t", pane, "@sf-session", file);
       // Only fixed state labels, a public count and pane identity cross into tmux.
       // Nothing here prints terminal output, rings a bell or moves focus.
       let previous = "";
@@ -203,11 +217,13 @@ export function listen(ctx: ExtensionContext, tray: Tray, available: () => boole
         if (!active || key === previous) return;
         const values = {
           "@sf-state": state, "@sf-children": count, "@sf-pid": String(process.pid),
-          "@sf-owner": token, "@sf-window": win,
+          "@sf-owner": token,
         };
         const guard = "#{&&:#{==:#{pane_pid}," + process.pid + "},#{==:#{@sf-context}," + token + "}}";
         const command = Object.entries(values).map(([name, value]) =>
-          "set-option -p -t " + pane + " " + name + " '" + value + "'").join(" ; ");
+          "set-option -p -t " + pane + " " + name + " '" + value + "'").join(" ; ") +
+          // A Pi tab may have moved to a different window since registration.
+          " ; set-option -pF -t " + pane + " @sf-window '#{window_id}'";
         try {
           tmux("if-shell", "-F", "-t", pane, guard, command);
           previous = key;

@@ -1,15 +1,16 @@
 -- Pi and Neovim use one named palette. No dependency on the daily profile.
 local root = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h')
 local c = vim.json.decode(table.concat(vim.fn.readfile(root .. '/source-first-mocha.json'), '\n')).vars
+local api, fn = vim.api, vim.fn
 vim.o.background = 'dark'
 vim.g.netrw_banner = 0
 vim.o.cursorline = true
 vim.o.showmode = false
 vim.opt.fillchars:append({ eob = ' ' })
 
-local function hl(groups, fg, bg, bold)
+local function hl(groups, fg, bg, bold, underline)
   for name in groups:gmatch('%S+') do
-    vim.api.nvim_set_hl(0, name, { fg = fg, bg = bg, bold = bold })
+    api.nvim_set_hl(0, name, { fg = fg, bg = bg, bold = bold, underline = underline, sp = underline and c.edge or nil })
   end
 end
 
@@ -24,43 +25,63 @@ hl('Type DiagnosticWarn', c.yellow)
 hl('DiagnosticInfo', c.blue)
 hl('ErrorMsg DiagnosticError', c.red)
 
--- Shades of the design that Pi's theme file has no use for.
-local shade = { line = '#403554', head = '#29253c' }
 local focused = true
 
--- The keys go to one pane only. Keep the cursor's line visible when that is Pi, but
--- leave the colour to the pane that has them.
+-- Statusline and winbar evaluation temporarily changes the current window.
+function _G.SourceFirstFocused(win)
+  local current = api.nvim_get_current_win()
+  return focused and (win ~= 0 and win or current) == (tonumber(vim.g.actual_curwin) or current)
+end
+
 local function highlight_focus()
-  hl('CursorLine', nil, focused and shade.line or c.panel)
-  hl('CursorLineNr', focused and c.crust or c.muted, focused and c.mauve or c.surface, true)
-  hl('CursorLineSign', nil, focused and shade.line or c.panel)
-  hl('WinBar', c.blue, focused and shade.head or c.mantle)
+  local body = focused and c.base or c.inset
+  hl('Normal', c.text, body)
+  -- Empty rows and the gutter must inherit *this window's* background.
+  -- Painting them with Normal leaves a bright rectangle below inactive text.
+  hl('SignColumn', c.text)
+  hl('EndOfBuffer', c.edge)
+  hl('CursorLine CursorLineSign', nil, focused and c.line or c.base)
+  hl('CursorLineNr', focused and c.crust or c.text, focused and c.mauve or c.base, true)
+  hl('WinBar', c.muted, body)
+  hl('NvimTreeNormal NvimTreeSignColumn NvimTreeEndOfBuffer', c.muted, body)
+  hl('NvimTreeNormalNC', c.muted, c.inset)
+  hl('NvimTreeCursorLine', nil, focused and c.selection or c.inset)
 end
 
 -- Everything specific to this workspace, applied again on top of Catppuccin.
 function _G.SourceFirstHighlights()
   vim.g.colors_name = 'source-first-mocha'
-  hl('Normal NormalNC SignColumn', c.text, c.base)
-  hl('NormalFloat Pmenu', c.text, c.mantle)
-  hl('FloatBorder', c.divider, c.mantle)
-  hl('WinSeparator', c.divider)
-  hl('SfLine', nil, c.panel)
-  hl('SfLineNr', c.muted, c.surface, true)
+  hl('NormalNC', c.text, c.inset)
+  hl('NormalFloat', c.text, c.mantle)
+  hl('Pmenu BlinkCmpMenu BlinkCmpDoc', c.text, c.panel)
+  hl('FloatBorder', c.edge, c.mantle)
+  -- A cell of canvas separates adjacent panes, including the empty space
+  -- below the last buffer line. Match the tmux split to the right.
+  hl('WinSeparator', c.crust, c.crust)
+  hl('MsgArea', c.text, c.crust)
+  hl('SfQuiet', c.text, c.inset)
+  hl('SfLine', nil, c.base)
+  hl('SfLineNr', c.text, c.base, true)
   hl('LineNr NonText', c.subtle)
-  hl('Comment', c.subtle)
+  hl('Comment', c.comment)
   hl('Visual PmenuSel', c.text, c.selection)
-  hl('Search', c.crust, c.yellow)
-  hl('IncSearch CurSearch', c.crust, c.peach)
+  hl('Search', c.text, c.found)
+  hl('IncSearch CurSearch', c.crust, c.mauve)
   hl('Title', c.blue)
   hl('WarningMsg', c.peach)
-  hl('WinBarNC', c.muted, c.mantle)
-  hl('StatusLineNC', c.muted, c.mantle)
-  hl('StatusLine', c.text, c.surface)
+  hl('WinBarNC', c.muted, c.inset)
+  hl('StatusLineNC StatusLine', c.text, c.crust)
+  hl('SfTitleOn', c.crust, c.mauve, true)
+  hl('SfTitleOff', c.text, c.inset, true)
+  hl('SfTitleRule', c.muted, c.base, false, true)
+  hl('SfTitleDirty', c.peach, c.base, true, true)
+  hl('SfTitleLanded', c.green, c.base, true, true)
   hl('DiffAdd', c.green, c.added)
   hl('DiffDelete', c.red, c.removed)
   hl('DiffChange', c.text, c.pending)
   hl('DiffText', c.yellow, c.selection, true)
   hl('GitSignsAdd', c.green)
+  hl('GitSignsStagedAdd GitSignsStagedChange GitSignsStagedDelete GitSignsStagedTopdelete GitSignsStagedChangedelete', c.subtle)
   hl('GitSignsUntracked', c.divider) -- marks every line, so it stays in the background
   hl('GitSignsChange', c.yellow)
   hl('GitSignsDelete GitSignsTopdelete', c.red)
@@ -71,8 +92,8 @@ function _G.SourceFirstHighlights()
   hl('SfDrawer', c.text, c.mantle)
   hl('SfDrawerLine', nil, c.selection)
   hl('SfTab', c.muted, c.mantle)
-  hl('SfTabOn', c.mauve, c.mantle, true)
-  hl('SfRowOn', c.mauve, c.selection, true)
+  hl('SfTabOn SfRowOn', c.crust, c.mauve, true)
+  hl('SfTabOff', c.text, c.mantle, true, true)
   hl('SfNote', c.muted)
   hl('SfText', c.text)
   hl('SfAsk', c.peach)
@@ -87,37 +108,50 @@ function _G.SourceFirstHighlights()
   hl('SfReviewAdd', c.green, c.added)
   hl('SfReviewDel', c.red, c.removed)
   hl('SfReviewWarn', c.peach, c.mantle, true)
-  hl('TelescopeNormal', c.text, c.mantle)
-  hl('TelescopeBorder TelescopePromptBorder TelescopeResultsBorder TelescopePreviewBorder', c.mauve, c.mantle)
-  hl('TelescopeTitle TelescopePromptTitle TelescopeResultsTitle TelescopePreviewTitle TelescopePromptPrefix',
-    c.mauve, c.mantle, true)
+  hl('TelescopeNormal', c.text, c.panel)
+  hl('TelescopePreviewNormal', c.text, c.inset)
+  hl('TelescopeBorder TelescopePromptBorder TelescopeResultsBorder TelescopePreviewBorder', c.edge, c.panel)
+  hl('TelescopeTitle TelescopePromptTitle TelescopeResultsTitle', c.crust, c.mauve, true)
+  hl('TelescopePreviewTitle TelescopePromptPrefix', c.mauve, c.panel, true)
   hl('TelescopeSelection', c.text, c.selection, true)
-  hl('TelescopeSelectionCaret', c.mauve, c.selection, true)
+  hl('TelescopeSelectionCaret', c.crust, c.mauve, true)
   hl('TelescopeMatching', c.blue, nil, true)
-  hl('WhichKeyBorder BlinkCmpMenuBorder BlinkCmpDocBorder', c.mauve, c.mantle)
-  hl('WhichKeyTitle', c.mauve, c.mantle, true)
-  -- The sidebar sits a shade deeper than the source, so the split needs no border.
-  hl('NvimTreeNormal NvimTreeNormalNC NvimTreeEndOfBuffer', c.text, c.mantle)
-  hl('NvimTreeWinSeparator', c.mantle, c.mantle)
-  hl('NvimTreeCursorLine', nil, c.selection)
+  hl('WhichKeyNormal', c.text, c.panel)
+  hl('WhichKeyBorder BlinkCmpMenuBorder BlinkCmpDocBorder', c.edge, c.panel)
+  hl('WhichKeyTitle', c.crust, c.mauve, true)
+  hl('BlinkCmpMenuSelection', c.text, c.selection, true)
+  hl('WhichKey WhichKeyDesc', c.text, c.panel)
+  hl('WhichKeyGroup WhichKeySeparator', c.muted, c.panel)
+  hl('NvimTreeQuiet', c.muted, c.inset)
+  hl('SfTreeEnd', c.edge, c.base)
+  hl('NvimTreeCursorQuiet', nil, c.inset)
+  hl('NvimTreeWinSeparator', c.crust, c.crust)
   hl('NvimTreeIndentMarker', c.divider)
-  hl('NvimTreeFolderName NvimTreeOpenedFolderName NvimTreeEmptyFolderName NvimTreeFolderIcon', c.blue)
+  hl('NvimTreeFileIcon', c.subtle)
+  -- Folders stay one colour whatever changed inside them; their badges say what.
+  hl('NvimTreeFolderName NvimTreeOpenedFolderName NvimTreeEmptyFolderName NvimTreeSymlinkFolderName'
+    .. ' NvimTreeFolderIcon NvimTreeOpenedFolderIcon NvimTreeClosedFolderIcon NvimTreeGitFolderDirtyHL'
+    .. ' NvimTreeGitFolderNewHL NvimTreeGitFolderStagedHL NvimTreeGitFolderRenamedHL'
+    .. ' NvimTreeGitFolderDeletedHL NvimTreeGitFolderMergeHL', c.sapphire)
+  hl('NvimTreeOpenedHL', c.text, nil, true)
   hl('NvimTreeExecFile NvimTreeSpecialFile NvimTreeImageFile NvimTreeSymlink', c.text)
   hl('NvimTreeModifiedIcon', c.peach)
-  hl('NvimTreeGitDirtyIcon NvimTreeGitFileDirtyHL NvimTreeGitFolderDirtyHL', c.yellow)
-  hl('NvimTreeGitNewIcon NvimTreeGitFileNewHL NvimTreeGitFolderNewHL', c.green)
-  hl('NvimTreeGitStagedIcon NvimTreeGitFileStagedHL NvimTreeGitFolderStagedHL', c.teal)
-  hl('NvimTreeGitDeletedIcon NvimTreeGitFileDeletedHL NvimTreeGitFolderDeletedHL', c.red)
-  hl('NvimTreeGitMergeIcon NvimTreeGitFileMergeHL NvimTreeGitFolderMergeHL', c.peach)
+  hl('NvimTreeGitDirtyIcon', c.text)
+  hl('NvimTreeGitNewIcon', c.green)
+  hl('NvimTreeGitStagedIcon', c.teal)
+  hl('NvimTreeGitDeletedIcon NvimTreeGitMergeIcon', c.red)
+  hl('NvimTreeGitFileDirtyHL NvimTreeGitFileStagedHL NvimTreeGitFileRenamedHL', c.text)
+  hl('NvimTreeGitFileNewHL', c.green)
+  hl('NvimTreeGitFileDeletedHL NvimTreeGitFileMergeHL', c.red)
   hl('NvimTreeGitFileIgnoredHL NvimTreeGitFolderIgnoredHL', c.subtle)
-  hl('SfTitle', c.mauve, nil, true)
+  hl('SfTitle SnacksDashboardTitle', c.text, nil, true)
   hl('SnacksDashboardDesc SnacksDashboardFile', c.text)
-  hl('SnacksDashboardIcon', c.blue)
-  hl('SnacksDashboardKey SnacksDashboardDir', c.subtle)
-  hl('SnacksDashboardTitle', c.mauve, nil, true)
-  hl('SfHints', c.muted, c.mantle)
+  hl('SnacksDashboardIcon', c.subtle)
+  hl('SnacksDashboardKey SnacksDashboardDir', c.muted)
   hl('SfHintPi', c.mauve)
-  hl('SfEdge', c.mauve)
+  hl('SfEdge', c.edge)
+  hl('SfLandedSign', c.green)
+  hl('SfLandedGoneSign', c.red)
   hl('SfSymbol', c.text)
   hl('SfDirty', c.peach, nil, true)
   hl('SfLanded', nil, c.added)
@@ -128,112 +162,311 @@ function _G.SourceFirstHighlights()
   hl('SfPreviewNew', c.green, c.added)
   hl('SfPreviewNr', c.text, c.added)
   hl('SfNormal', c.crust, c.mauve, true)
-  hl('SfInsert', c.crust, c.green, true)
-  hl('SfVisual', c.crust, c.blue, true)
+  hl('SfInsert', c.crust, c.text, true)
+  hl('SfVisual', c.crust, c.mauve, true)
   hl('SfOther', c.crust, c.peach, true)
-  hl('SfInactive', c.muted, c.panel, true)
+  hl('SfInactive', c.muted, c.surface, true)
   highlight_focus()
 end
 SourceFirstHighlights()
 
-vim.api.nvim_create_autocmd({ 'FocusGained', 'FocusLost' }, {
-  group = vim.api.nvim_create_augroup('SourceFirstFocus', { clear = true }),
+-- Only these file types carry a colour; every other file icon stays quiet.
+local icon_colors = {}
+for color, names in pairs({
+  blue = 'TypeScript TypeScriptDeclaration Tsx Cts Mts TestTs SpecTs TypeScriptReactTest TypeScriptReactSpec Dockerfile',
+  yellow = 'Js Cjs Mjs Jsx TestJs SpecJs JavaScriptReactTest JavaScriptReactSpec Py'
+    .. ' Json Jsonc PackageJson PackageLockJson TSConfig',
+  lavender = 'Lua Conf',
+  teal = 'Md Mdx Readme',
+  green = 'Sh Bash Zsh Bashrc Zshrc Tmux',
+  peach = 'GitLogo GitIgnore GitAttributes GitConfig GitModules GitBlameIgnore GitCommit Html Rs',
+  mauve = 'Css',
+  sapphire = 'Go',
+}) do
+  for name in names:gmatch('%S+') do icon_colors[name] = c[color] end
+end
+
+-- Devicons repaints from its own data after a colorscheme change, so recolour that.
+function _G.SourceFirstIcons(devicons)
+  for _, icon in pairs(devicons.get_icons()) do icon.color = icon_colors[icon.name] or c.subtle end
+  devicons.set_up_highlights(true)
+end
+
+-- Keep the invalidation hook used by reviews and by landed edits.
+local status_queued = false
+function _G.SourceFirstHints()
+  if status_queued or #api.nvim_list_uis() == 0 then return end
+  status_queued = true
+  vim.schedule(function()
+    status_queued = false
+    if #api.nvim_list_uis() > 0 then vim.cmd.redrawstatus() end
+  end)
+end
+
+-- The editor and Start share the same focus pole. The tree and drawers
+-- have their own status columns; do not replace a plugin's window style.
+local function source_rail(active)
+  if vim.bo.filetype ~= 'snacks_dashboard' and vim.bo.buftype ~= '' then return end
+  if api.nvim_win_get_config(0).relative ~= '' then return end
+  vim.opt_local.fillchars:append({ eob = active and '▍' or ' ' })
+end
+
+local focus_group = api.nvim_create_augroup('SourceFirstFocus', { clear = true })
+api.nvim_create_autocmd({ 'FocusGained', 'FocusLost' }, {
+  group = focus_group,
   callback = function(event)
     focused = event.event == 'FocusGained'
     highlight_focus()
-    vim.cmd.redrawstatus()
-  end,
-})
--- The same between splits. Trees and drawers bring their own colours.
-local quiet = 'CursorLine:SfLine,CursorLineNr:SfLineNr,CursorLineSign:SfLine'
-vim.api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'WinLeave' }, {
-  group = 'SourceFirstFocus',
-  callback = function(event)
-    local now = vim.wo.winhl
-    if event.event ~= 'WinLeave' then
-      if now == quiet then vim.wo.winhl = '' end
-    elseif now == '' and vim.bo.buftype == '' then vim.wo.winhl = quiet end
+    source_rail(focused)
+    SourceFirstHints()
   end,
 })
 
--- Only these fixed strings are re-evaluated as statusline formats. Keep paths,
--- branch names and other checkout data in literal fields.
+-- The terminal focus updates the palette, splits remap only their own stock colours.
+local quiet = 'CursorLine:SfLine,CursorLineNr:SfLineNr,CursorLineSign:SfLine,SignColumn:SfQuiet,EndOfBuffer:SfQuiet'
+api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'WinLeave' }, {
+  group = focus_group,
+  callback = function(event)
+    local now = vim.wo.winhl
+    source_rail(focused and event.event ~= 'WinLeave')
+    if event.event ~= 'WinLeave' then
+      if now == quiet then vim.wo.winhl = '' end
+    elseif now == '' and vim.bo.buftype == '' then vim.wo.winhl = quiet end
+    SourceFirstHints()
+  end,
+})
+api.nvim_create_autocmd({ 'ModeChanged', 'BufModifiedSet', 'LspAttach', 'LspDetach' }, {
+  group = focus_group, callback = SourceFirstHints,
+})
+
 local modes = {
   n = { 'Normal', 'NORMAL' }, i = { 'Insert', 'INSERT' },
   v = { 'Visual', 'VISUAL' }, V = { 'Visual', 'V-LINE' }, ['\22'] = { 'Visual', 'V-BLOCK' },
   c = { 'Other', 'COMMAND' }, R = { 'Other', 'REPLACE' }, t = { 'Other', 'TERM' },
 }
-function _G.SourceFirstMode()
-  local mode = vim.fn.mode()
+local panels = {
+  netrw = 'Files', NvimTree = 'Files', snacks_dashboard = 'Start', DiffviewFiles = 'Diff',
+  NeogitStatus = 'Git', dbui = 'Databases',
+}
+local function mode_badge(mode)
+  local panel = vim.b.sf_status_mode or panels[vim.bo.filetype]
+  if panel then return ' ' .. panel:upper() .. ' ', SourceFirstFocused() and 'SfNormal' or 'SfInactive' end
   local badge = modes[mode] or { 'Other', mode:upper() }
-  return '%#Sf' .. (focused and badge[1] or 'Inactive') .. '# ' .. badge[2] .. ' %*'
+  return ' ' .. badge[2] .. ' ', SourceFirstFocused() and 'Sf' .. badge[1] or 'SfInactive'
 end
 
-local panels = {
-  netrw = 'FILES', NvimTree = 'FILES', snacks_dashboard = 'START', DiffviewFiles = 'DIFF',
-  NeogitStatus = 'GIT', dbui = 'DATABASES',
-}
-local function current() return tostring(vim.api.nvim_get_current_win()) == vim.g.actual_curwin end
-function _G.SourceFirstEdge(here) return focused and (here or current()) and '%#SfEdge#▎%*' or ' ' end
-function _G.SourceFirstKind()
-  return panels[vim.bo.filetype] or vim.bo.buftype ~= '' and vim.bo.filetype or ''
+local function literal(text) return fn.strtrans(text):gsub('%%', '%%%%') end
+local function segment(group, text) return '%#' .. group .. '#' .. literal(text) end
+function _G.SourceFirstMode()
+  local label, group = mode_badge(fn.mode():sub(1, 1))
+  return segment(group, label) .. '%*'
+end
+function _G.SourceFirstEdge(here) return focused and (here or SourceFirstFocused()) and '%#SfEdge#▍%*' or ' ' end
+function _G.SourceFirstKind() return panels[vim.bo.filetype] or vim.bo.buftype ~= '' and vim.bo.filetype or '' end
+
+local function source_buffer()
+  return vim.bo.buftype == '' and not panels[vim.bo.filetype]
 end
 
 function _G.SourceFirstPath()
-  if panels[vim.bo.filetype] and vim.bo.filetype ~= 'netrw' then return vim.fs.basename(vim.fn.getcwd()) .. '/' end
-  if vim.bo.filetype == 'netrw' then
-    local dir = vim.b.netrw_curdir or vim.fn.getcwd()
-    if dir == vim.fn.getcwd() then return vim.fs.basename(dir) .. '/' end
-    return vim.fn.fnamemodify(dir, ':~:.')
-  end
-  return vim.api.nvim_buf_get_name(0) == '' and '[New buffer]' or vim.fn.expand('%:~:.')
+  if panels[vim.bo.filetype] then return panels[vim.bo.filetype] end
+  return api.nvim_buf_get_name(0) == '' and '[New buffer]' or fn.expand('%:~:.')
 end
 
 -- tmux puts this in the window title. Trees, pickers and drawers keep the last file.
 local titled = ''
 function _G.SourceFirstTitle()
-  local name = vim.api.nvim_buf_get_name(0)
-  if vim.bo.buftype == '' and name ~= '' and vim.fn.isdirectory(name) == 0 then
-    titled = vim.fn.strtrans(vim.fs.basename(name)) .. (vim.bo.modified and ' ●' or '')
+  local name = api.nvim_buf_get_name(0)
+  if source_buffer() and name ~= '' and fn.isdirectory(name) == 0 then
+    titled = fn.strtrans(vim.fs.basename(name)) .. (vim.bo.modified and ' ●' or '')
   end
   return titled == '' and 'Neovim' or titled
 end
 vim.o.titlestring = '%{v:lua.SourceFirstTitle()}'
 vim.o.title = true
 
-vim.o.winbar = '%{%v:lua.SourceFirstEdge()%}%<%{v:lua.SourceFirstPath()} %{%v:lua.SourceFirstSymbol()%}%#SfDirty#%{&modified ? "[+]" : ""}'
-  .. '%{get(b:,"sf_conflict",0) ? " DISK CHANGED " : ""}'
-  .. '%#SfLandedBar#%{get(b:,"sf_landed","")}%#SfDirty#'
-  .. '%{&readonly && &buftype == "" && &filetype != "netrw" ? "[RO]" : ""}%*%=%#SfNote#%{v:lua.SourceFirstKind()} '
-
--- Left: where you are. Right: what is unfinished, most urgent in colour.
-vim.g.sf_check_group = 'SfNote'
-function _G.SourceFirstState()
-  local parts = {}
-  local function add(group, scope, name)
-    if (vim[scope][name] or '') ~= '' then table.insert(parts, '%#' .. group .. '#%{' .. scope .. ':' .. name .. '}') end
+-- Paths and commands are cut at cell boundaries, preserving the informative tail.
+function _G.SourceFirstClip(text, room, tail)
+  if room < 1 then return '' end
+  if fn.strdisplaywidth(text) <= room then return text end
+  local start, count = 0, fn.strchars(text, 1)
+  while count > 0 and fn.strdisplaywidth(fn.strcharpart(text, start, count, 1)) >= room do
+    count = count - 1
+    if tail then start = start + 1 end
   end
-  add('SfText', 'g', 'sf_changes')
-  add('SfAsk', 'g', 'sf_unsaved')
-  local help = vim.b.sf_hints or ''
-  if help ~= '' then
-    -- Only whole items: a key cut in half helps nobody. 22 cells hold the mode and the gaps.
-    local room, shown = vim.o.columns - 22, {}
-    for _, name in ipairs({ 'sf_branch', 'sf_changes', 'sf_unsaved' }) do room = room - vim.fn.strdisplaywidth(vim.g[name] or '') end
-    for _, item in ipairs(vim.split(help, ' · ', { plain = true })) do
-      room = room - vim.fn.strdisplaywidth(item) - 3
-      if room < 0 then break end
-      table.insert(shown, item)
-    end
-    table.insert(parts, '%#SfNote#' .. table.concat(shown, ' · '):gsub('%%', '%%%%'))
-  else
-    add(vim.g.sf_check_group, 'g', 'sf_check')
-    add('SfNote', 'b', 'sf_lsp')
-  end
-  -- A narrow window cuts the end, which is the quietest part.
-  return table.concat(parts, '   ') .. '%<'
+  local piece = fn.strcharpart(text, start, count, 1)
+  return tail and '…' .. piece or piece .. '…'
 end
-vim.o.statusline = '%{%v:lua.SourceFirstMode()%}  %{get(g:,"sf_branch","")}  %#SfNote#%{&buftype == "" ? line(".") . ":" . charcol(".") : ""}%*  %=%{%v:lua.SourceFirstState()%}  '
+
+local function short_path(path, room)
+  if fn.strdisplaywidth(path) <= room then return path end
+  for start in path:gmatch('()/') do
+    local suffix = '…' .. path:sub(start)
+    if fn.strdisplaywidth(suffix) <= room then return suffix end
+  end
+  return SourceFirstClip(path, room, true)
+end
+
+function _G.SourceFirstWinbar()
+  local info = SourceFirstPath()
+  local active = SourceFirstFocused()
+  local bg = active and 'SfTitleRule' or 'WinBarNC'
+  local warn = active and 'SfTitleDirty' or 'SfDirty'
+  local fresh = active and 'SfTitleLanded' or 'SfLandedBar'
+  local room = api.nvim_win_get_width(0) - 4
+  local marks = {}
+  local function mark(group, text, compact)
+    local size = fn.strdisplaywidth(text) + 2
+    if compact and room - size < 9 then text, size = compact, fn.strdisplaywidth(compact) + 2 end
+    if size > room then return end
+    room = room - size
+    table.insert(marks, segment(bg, '  ') .. segment(group, text))
+  end
+  local dirty = vim.bo.modified and source_buffer()
+  if dirty then mark(warn, 'unsaved') end
+  if vim.b.sf_conflict == 1 then mark(warn, 'changed on disk', 'disk changed') end
+  if vim.bo.readonly and source_buffer() then mark(warn, '[RO]') end
+  if (vim.b.sf_landed or '') ~= '' then
+    local changes = vim.trim(vim.b.sf_landed)
+    if room >= fn.strdisplaywidth(changes) + 24 + 16 then
+      mark(fresh, changes)
+      mark(bg, 'since you looked')
+    else
+      mark(fresh, changes)
+    end
+  end
+  local path, symbol = fn.strtrans(info), fn.strtrans(vim.w.sf_symbol or '')
+  local slash = path:match('^.*()/')
+  local basename = slash and path:sub(slash + 1) or path
+  local symbol_room = room - fn.strdisplaywidth(basename) - 7
+  if symbol_room < 6 or symbol == '' then symbol = ''
+  else symbol = ' › ' .. SourceFirstClip(symbol, math.min(symbol_room, math.floor(room / 3))) end
+  path = short_path(path, room - fn.strdisplaywidth(symbol))
+  local off = path:match('^.*()/')
+  local panel = panels[vim.bo.filetype] ~= nil
+  local pad = panel and '  ' or ' '
+  local title = active and segment('SfTitleOn', pad .. path .. pad)
+    or (panel and segment(bg, pad .. path)
+      or segment(bg, ' ' .. (off and path:sub(1, off) or '')) .. segment('SfTitleOff', off and path:sub(off + 1) or path))
+  return title .. segment(bg, active and symbol:sub(2) or symbol)
+    .. '%=' .. table.concat(marks) .. segment(bg, ' ')
+end
+vim.o.winbar = '%{%v:lua.SourceFirstWinbar()%}'
+
+function _G.SourceFirstStatusColumn()
+  local mark = vim.v.virtnum == 0 and SourceFirstFollow and SourceFirstFollow.mark_at(api.nvim_get_current_buf(), vim.v.lnum)
+  local edge = mark and segment(mark == 'gone' and 'SfLandedGoneSign' or 'SfLandedSign', '▏') .. '%*' or SourceFirstEdge()
+  return edge .. [[%s%{%&number ? "%=%{v:virtnum ? '' : v:relnum ? v:relnum : v:lnum} " : ""%}]]
+end
+
+-- Only advertise a normal-mode action in a context that can actually use it.
+local function keys(mode)
+  local offer = {}
+  local function key(text, hi) table.insert(offer, { text, hi or 'SfNote' }) end
+  if not SourceFirstFocused() or vim.g.sf_key_deck then return offer end
+  local ft = vim.bo.filetype
+  if vim.b.sf_hints then
+    if mode == 'n' then
+      for _, item in ipairs(vim.split(vim.b.sf_hints, ' · ', { plain = true, trimempty = true })) do key(item) end
+    end
+  elseif ft == 'NvimTree' and mode == 'n' then
+    key('Enter open'); key('v in a split'); key('a new file'); key('f filter'); key('Space e hide files')
+  elseif source_buffer() and api.nvim_buf_get_name(0) ~= '' then
+    local paired = vim.env.SOURCE_FIRST_PAIR ~= nil
+    if ('vV\22'):find(mode, 1, true) then
+      if paired then key('Space pa stage selection', 'SfHintPi') end
+      key('Esc cancel')
+    elseif mode == 'i' then
+      local blink = package.loaded['blink.cmp']
+      if blink and blink.is_menu_visible() then key('Ctrl-Y accept'); key('Ctrl-N Ctrl-P choose') end
+      key('Esc normal')
+    elseif mode == 'n' then
+      if vim.b.sf_conflict == 1 then key('Space gu compare draft', 'SfAsk')
+      elseif vim.bo.modified then key('Space ww save', 'SfAsk') end
+      if (vim.b.sf_landed or '') ~= '' then key(']e next change', 'SfNew'); key('Esc seen')
+      elseif vim.g.sf_review then key('Space gd changes') end
+      if paired then key('Space pa line to Pi', 'SfHintPi') end
+      if #vim.lsp.get_clients({ bufnr = 0, method = 'textDocument/references' }) > 0 then key('grr references')
+      elseif vim.g.sf_word_search then key('Space sw find word') end
+    end
+  end
+  if mode == 'n' then key('Space ? keys') end
+  return offer
+end
+
+vim.g.sf_check_group = 'SfNote'
+function _G.SourceFirstState(width)
+  local mode = fn.mode():sub(1, 1)
+  local badge, badge_hl = mode_badge(mode)
+  local room = (width or vim.o.columns) - fn.strdisplaywidth(badge) - 1
+  local left, right = {}, {}
+  local function add(side, group, text)
+    text = fn.strtrans(text or '')
+    local size = fn.strdisplaywidth(text) + 2
+    if text == '' or size > room then return false end
+    room = room - size
+    local key, description
+    if side == left and group == 'SfNote' then
+      key, description = text:match('^(Space %S+)( .+)$')
+      if not key then key, description = text:match('^(%S+)( .+)$') end
+    end
+    local value = key and segment('SfText', key) .. segment(group, description) or segment(group, text)
+    table.insert(side, '%*  ' .. value)
+    return true
+  end
+  local check_group = vim.g.sf_check_group or 'SfNote'
+  local check = (vim.g.sf_check or ''):gsub('^last check ', '')
+  local icon = ({ STALE = '↶ ', unverified = '? ', ['checking…'] = '⋮ ' })[check]
+    or ({ SfPassed = '✓ ', SfFailed = '× ', SfGone = '× ' })[check_group] or ''
+  local urgent = check ~= '' and (check_group ~= 'SfNote' and check_group ~= 'SfPassed' or check == 'STALE' or check == 'unverified')
+  local unsaved = vim.g.sf_unsaved or ''
+  if vim.b.sf_conflict == 1 and not unsaved:find('DISK CHANGED', 1, true) then
+    unsaved = unsaved == '' and 'DISK CHANGED' or unsaved .. ' · DISK CHANGED'
+  end
+  local draft, result = {}, {}
+  local check_room = urgent and fn.strdisplaywidth(check) + 2 or 0
+  if unsaved ~= '' then
+    local compact = unsaved:gsub('^%d+ files? ', ''):gsub('^%d+ ', '')
+    if fn.strdisplaywidth(unsaved) + 2 + check_room > room then unsaved = compact end
+    if fn.strdisplaywidth(unsaved) + 2 + check_room > room then
+      unsaved = compact:find('DISK CHANGED', 1, true) and 'DISK CHANGED' or 'unsaved'
+    end
+    add(draft, 'SfAsk', unsaved)
+  end
+  if urgent then
+    if not add(result, check_group, icon .. check) then add(result, check_group, check) end
+  end
+  local offered = keys(mode)
+  if offered[1] then add(left, offered[1][2], offered[1][1]) end
+  local changes = {}
+  add(changes, 'SfText', vim.g.sf_changes)
+  if not urgent then add(result, check_group, check ~= '' and icon .. check or 'no check yet') end
+  local branch = {}
+  local name = vim.g.sf_branch or ''
+  if name ~= '' and room >= 18 then
+    name = fn.strtrans(name)
+    local limit = math.min(24, room - 4)
+    if fn.strdisplaywidth(name) > limit then
+      local first, last = name:match('^([^/]+)/.*/([^/]+)$')
+      local brief = first and first .. '/…/' .. last or name
+      name = SourceFirstClip(brief, limit, true)
+    end
+    add(branch, 'SfNote', '⎇ ' .. name)
+  end
+  local pos = {}
+  if source_buffer() then add(pos, 'SfNote', 'Ln ' .. fn.line('.') .. ' Col ' .. fn.charcol('.')) end
+  for i = 2, #offered do
+    if not add(left, offered[i][2], offered[i][1]) then break end
+  end
+  local command = vim.g.sf_check_command or ''
+  if command ~= '' and #result > 0 and room >= 8 then
+    add(result, 'SfNote', SourceFirstClip(fn.strtrans(command), room - 2, true))
+  end
+  add(right, 'SfNote', vim.b.sf_lsp)
+  return segment(badge_hl, badge) .. table.concat(branch) .. table.concat(left) .. '%*%='
+    .. table.concat(pos) .. table.concat(changes) .. table.concat(draft) .. table.concat(result) .. table.concat(right) .. '%* '
+end
+vim.o.statusline = '%{%v:lua.SourceFirstState()%}'
 
 -- Read the branch off the redraw path. The editor can also browse non-Git folders.
 local request, checkout = 0, vim.uv.cwd()
@@ -247,131 +480,10 @@ local function refresh_branch()
     if id ~= request then return end
     vim.g.sf_branch = result.code == 0 and vim.trim(result.stdout)
       or (result.code == 1 and 'detached HEAD' or '')
-    vim.cmd.redrawstatus()
+    SourceFirstHints()
   end))
 end
 vim.api.nvim_create_autocmd({ 'VimEnter', 'DirChanged', 'FocusGained', 'ShellCmdPost' }, {
   group = vim.api.nvim_create_augroup('SourceFirstBranch', { clear = true }),
   callback = refresh_branch,
 })
-
--- A row of hints on the last line of the source window. It is a float, because
--- Neovim has no second status row: it takes no space, so nothing scrolls or resizes,
--- and it steps aside whenever it would cover the cursor or the end of the file.
-local api = vim.api
-local ns = api.nvim_create_namespace('SourceFirstHints')
-local row = { shown = '' }
-
-local function is_source(win)
-  local buf = api.nvim_win_get_buf(win)
-  return api.nvim_win_get_config(win).relative == '' and vim.bo[buf].buftype == ''
-    and not panels[vim.bo[buf].filetype] and api.nvim_buf_get_name(buf) ~= ''
-end
-
--- Two lists of { text, group }. Offer only what would work right now.
-local function hints(buf, mode, active)
-  local left, right, b = {}, nil, vim.b[buf]
-  local paired, mine = vim.env.SOURCE_FIRST_PAIR ~= nil, active and 'SfHintPi' or 'SfNote'
-  if ('vV\22'):find(mode, 1, true) then
-    local from, to = vim.fn.line('v'), vim.fn.line('.')
-    if from > to then from, to = to, from end
-    if paired then left[1] = { 'Space pa +line' .. (from == to and ' ' .. from or 's ' .. from .. '–' .. to), mine } end
-    table.insert(left, { 'Esc cancel', 'SfNote' })
-  elseif mode == 'i' or mode == 'R' then
-    left[1] = { 'Esc normal', 'SfNote' }
-  else
-    if (b.sf_landed or '') ~= '' then left = { { ']e new change', 'SfNew' }, { 'Esc seen', 'SfNote' } }
-    elseif vim.g.sf_review then left[1] = { 'Space gd changes', active and 'SfPath' or 'SfNote' } end
-    if paired then
-      table.insert(left, { 'Space pa +line ' .. api.nvim_win_get_cursor(row.host)[1], mine })
-      table.insert(left, { 'Space pb +path', 'SfNote' })
-    end
-    local known = #vim.lsp.get_clients({ bufnr = buf, method = 'textDocument/references' }) > 0
-    if known then table.insert(left, { 'grr references', 'SfNote' })
-    elseif vim.fn.maparg('<leader>sw', 'n') ~= '' then table.insert(left, { 'Space sw find word', 'SfNote' }) end
-  end
-  if mode ~= 'n' then return left end
-  if b.sf_conflict == 1 then right = { 'Compare with disk Space gu', 'SfAsk' }
-  elseif vim.bo[buf].modified then right = { 'Save Space ww', 'SfAsk' }
-  elseif vim.env.TMUX then right = { 'Space ? keys', 'SfNote' } end
-  return left, right
-end
-
-local function covers(height)
-  if vim.fn.winline() >= height then return true end
-  local last = vim.fn.line('$')
-  return vim.fn.line('w$') == last
-    and api.nvim_win_text_height(0, { start_row = vim.fn.line('w0') - 1, end_row = last - 1 }).all >= height
-end
-
-local function hide()
-  if row.win and api.nvim_win_is_valid(row.win) then api.nvim_win_close(row.win, true) end
-  row.win, row.shown = nil, ''
-end
-
-local function draw()
-  local now = api.nvim_get_current_win()
-  local mode = api.nvim_get_mode().mode:sub(1, 1)
-  if is_source(now) then row.host = now
-  -- The drawer belongs to the source above it, so that keeps its row.
-  elseif vim.bo.filetype ~= 'sfReview' or not row.host or not api.nvim_win_is_valid(row.host)
-      or api.nvim_win_get_tabpage(row.host) ~= api.nvim_get_current_tabpage() or not is_source(row.host) then
-    return hide()
-  end
-  local host = row.host
-  local width, height = api.nvim_win_get_width(host), vim.fn.winheight(host)
-  if width < 50 or height < 8 or api.nvim_win_call(host, function() return covers(height) end) then return hide() end
-  local left, right = hints(api.nvim_win_get_buf(host), mode, now == host and focused)
-  local room = width - 3 - (right and #right[1] or 0)
-  local text, spans = ' ', {}
-  local function put(item)
-    table.insert(spans, { #text, #text + #item[1], item[2] })
-    text = text .. item[1]
-  end
-  for i, item in ipairs(left) do
-    if vim.fn.strdisplaywidth(text .. item[1]) + 3 > room then break end
-    if i > 1 then text = text .. '   ' end
-    put(item)
-  end
-  if right then
-    text = text .. (' '):rep(width - 1 - vim.fn.strdisplaywidth(text) - #right[1])
-    put(right)
-  end
-  local key = table.concat({ host, width, height, text, tostring(focused), now }, '|')
-  if key == row.shown and row.win and api.nvim_win_is_valid(row.win) then return end
-  if not row.buf or not api.nvim_buf_is_valid(row.buf) then
-    row.buf = api.nvim_create_buf(false, true)
-    vim.bo[row.buf].undolevels = -1
-  end
-  api.nvim_buf_set_lines(row.buf, 0, -1, false, { text })
-  api.nvim_buf_clear_namespace(row.buf, ns, 0, -1)
-  for _, s in ipairs(spans) do api.nvim_buf_set_extmark(row.buf, ns, 0, s[1], { end_col = s[2], hl_group = s[3] }) end
-  local place = { relative = 'win', win = host, row = height - 1, col = 0, width = width, height = 1 }
-  if row.win and api.nvim_win_is_valid(row.win) and api.nvim_win_get_tabpage(row.win) == api.nvim_get_current_tabpage() then
-    api.nvim_win_set_config(row.win, place)
-  else
-    hide()
-    row.win = api.nvim_open_win(row.buf, false, vim.tbl_extend('error', place, {
-      style = 'minimal', border = 'none', focusable = false, zindex = 10, noautocmd = true,
-    }))
-    vim.wo[row.win].winhl = 'Normal:SfHints,NormalNC:SfHints'
-    vim.wo[row.win].winbar = ''
-  end
-  row.shown = key
-end
-
--- A hint must never interrupt typing, so a window Neovim refuses just stays closed.
-local function refresh()
-  if vim.fn.getcmdwintype() ~= '' or not pcall(draw) then pcall(hide) end
-end
-local waiting = false
-function _G.SourceFirstHints()
-  if waiting then return end
-  waiting = true
-  vim.schedule(function() waiting = false; refresh() end)
-end
-local group = api.nvim_create_augroup('SourceFirstHints', { clear = true })
--- These run just before a redraw, so the row never lags behind the cursor.
-api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'WinScrolled' }, { group = group, callback = refresh })
-api.nvim_create_autocmd({ 'WinEnter', 'BufWinEnter', 'WinClosed', 'WinResized', 'TabEnter', 'ModeChanged', 'BufModifiedSet',
-  'FocusGained', 'FocusLost', 'LspAttach', 'LspDetach', 'FileType' }, { group = group, callback = SourceFirstHints })

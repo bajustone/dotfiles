@@ -4,7 +4,7 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, relative, resolve, sep } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { clean, type View } from "./modal.ts";
+import { binding, clean, type View } from "./modal.ts";
 
 export type Place = { path: string; line?: number; text: string };
 const LIMIT = 40;
@@ -146,12 +146,14 @@ export class Places {
   private rows: Place[] = [];
   private selected = 0;
   private busy = false;
+  private problem?: string;
 
   constructor(private ctx: ExtensionContext, private redraw: () => void) {}
 
   input(data: string) {
     if (!this.open) {
       if (!matchesKey(data, "f9")) return false;
+      this.problem = undefined;
       this.rows = mentioned(this.ctx);
       this.selected = 0;
       this.open = true;
@@ -171,9 +173,22 @@ export class Places {
   private show(place: Place) {
     if (this.busy) return;
     this.busy = true;
+    this.problem = undefined;
+    const list = this.rows;
     show(place, problem => {
       this.busy = false;
-      if (problem) return this.ctx.ui.notify("Neovim: " + clean(problem).slice(0, 160), "warning");
+      // A notification in the transcript can be under this very popup.
+      // Never close a new list or attach an old failure to it.
+      const message = problem && "Neovim: " + clean(problem).slice(0, 160);
+      if (!this.open || list !== this.rows) {
+        if (message) this.ctx.ui.notify(message, "warning");
+        return;
+      }
+      if (message) {
+        this.problem = message;
+        this.redraw();
+        return;
+      }
       this.open = false;
       this.redraw();
     });
@@ -183,11 +198,12 @@ export class Places {
     const fg = this.ctx.ui.theme.fg.bind(this.ctx.ui.theme);
     return {
       title: "Code mentioned", about: this.rows.length + (this.rows.length === 1 ? " place" : " places"),
-      rows: this.rows.map(place => ({ title: place.path + (place.line ? ":" + place.line : ""), detail: place.text })),
+      head: this.problem ? [fg("warning", this.problem)] : undefined,
+      rows: this.rows.map(place => ({ path: true, title: place.path + (place.line ? ":" + place.line : ""), detail: place.text })),
       empty: "No files from this checkout in the latest replies.",
       selected: this.selected,
       pick: index => { this.selected = index; this.input("\r"); },
-      hint: fg("muted", "Your draft stays here"), keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ open in Neovim")],
+      hint: fg("muted", "Your draft stays here"), keys: [binding(this.ctx.ui.theme, "↑ ↓ move"), binding(this.ctx.ui.theme, "Enter open in Neovim")],
     };
   }
 }

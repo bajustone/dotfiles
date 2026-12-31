@@ -12,8 +12,8 @@ vim.diagnostic.config({
   update_in_insert = false,
   underline = { severity = vim.diagnostic.severity.ERROR },
   virtual_text = { source = 'if_many', spacing = 2 },
-  float = { source = 'if_many', border = 'rounded' },
-  signs = { text = { '󰅚 ', '󰀪 ', '󰋽 ', '󰌶 ' } },
+  float = { source = 'if_many', border = 'single' },
+  signs = { text = { '×', '!', 'i', '·' } },
 })
 
 local servers = {}
@@ -79,18 +79,19 @@ require('telescope').setup({
     get_selection_window = SourceFirstWindow, -- never the tree
     layout_strategy = 'flex',
     layout_config = {
-      width = 0.94, height = 0.9, prompt_position = 'top',
-      flex = { flip_columns = 125, flip_lines = 30 },
-      vertical = { mirror = true, preview_height = 0.48, preview_cutoff = 30 },
+      width = function(_, cols) return math.min(100, math.floor(cols * 0.94)) end,
+      height = 0.87, prompt_position = 'top',
+      flex = { flip_columns = 160, flip_lines = 24 },
+      vertical = { mirror = true, preview_height = 0.42, preview_cutoff = 15 },
       horizontal = { preview_width = 0.53, preview_cutoff = 110 },
     },
     vimgrep_arguments = vim.list_extend(rg, ignore_git),
     mappings = { i = { ['<Esc>'] = require('telescope.actions').close } },
   },
-  pickers = {
+  pickers = vim.tbl_deep_extend('error', dofile(here .. '/picker.lua'), {
     find_files = { find_command = vim.list_extend({ 'rg', '--files', '--color=never' }, ignore_git) },
     buffers = { sort_mru = true, ignore_current_buffer = true },
-  },
+  }),
   extensions = { ['ui-select'] = { require('telescope.themes').get_dropdown() } },
 })
 -- The native sorter is optional: without its compiled library the Lua one is used.
@@ -105,7 +106,11 @@ end, { nargs = '?', complete = function() return { 'on', 'off' } end, desc = 'Sw
 local pick = require('telescope.builtin')
 map('<leader>sf', pick.find_files, 'Find files')
 map('<leader>sg', pick.live_grep, 'Search project text')
-map('<leader>sw', pick.grep_string, 'Search word under cursor')
+map('<leader>sw', function()
+  local word = SourceFirstClip(vim.fn.strtrans(vim.fn.expand('<cword>')), 32)
+  pick.grep_string({ prompt_title = word ~= '' and 'Find Word (' .. word .. ')' or 'Find Word' })
+end, 'Search word under cursor')
+vim.g.sf_word_search = true -- publish availability without querying the mapping table during redraw
 map('<leader>sd', pick.diagnostics, 'Find diagnostics')
 map('<leader>sr', pick.resume, 'Resume picker')
 map('<leader>sk', pick.keymaps, 'Search shortcuts')
@@ -116,7 +121,13 @@ map('<leader>s/', function() pick.live_grep({ grep_open_files = true, prompt_tit
   'Search open files')
 map('<leader>sn', function() pick.find_files({ cwd = here }) end, 'Source First editor files')
 map('<leader>st', '<cmd>TodoTelescope<cr>', 'Find TODO comments')
-map('<leader><leader>', pick.buffers, 'Switch buffers')
+map('<leader><leader>', function()
+  local current = vim.api.nvim_get_current_buf()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if buf ~= current and vim.bo[buf].buflisted then return pick.buffers() end
+  end
+  vim.notify('No other open files. Space sf finds one.')
+end, 'Switch buffers')
 map('<leader>/', pick.current_buffer_fuzzy_find, 'Search current buffer')
 map('grd', pick.lsp_definitions, 'Go to definition')
 map('gd', pick.lsp_definitions, 'Go to definition')
@@ -136,6 +147,11 @@ require('gitsigns').setup({
   attach_to_untracked = true,
   watch_gitdir = { follow_files = false },
   signs_staged_enable = true,
+  signs = {
+    add = { text = '▏' }, change = { text = '▏' }, changedelete = { text = '▏' },
+    delete = { text = '▁' }, topdelete = { text = '▔' }, untracked = { text = '▏' },
+  },
+  signs_staged = { add = { text = '▏' }, change = { text = '▏' }, changedelete = { text = '▏' } },
   on_attach = function(buf)
     local gs = require('gitsigns')
     for key, dir in pairs({ [']h'] = 'next', ['[h'] = 'prev' }) do

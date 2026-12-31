@@ -24,10 +24,10 @@ START = ROOT / 'source-first/default/start'
 class Window:
     """A terminal with the bare environment a desktop app gives a new window."""
 
-    def __init__(self, env, *argv):
+    def __init__(self, env, *argv, columns=140):
         self.pid, self.fd = pty.fork()
         if not self.pid:
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 40, columns, 0, 0))
             os.execve(argv[0], [str(arg) for arg in argv], env)
         self.seen = b''
 
@@ -141,8 +141,8 @@ def exercise(tmp):
 
     windows = []
 
-    def window(environment=bare):
-        windows.append(Window(environment, START))
+    def window(environment=bare, **size):
+        windows.append(Window(environment, START, **size))
         return windows[-1]
 
     sock = home / '.local/state/source-first/tmux.sock'
@@ -165,7 +165,7 @@ def exercise(tmp):
         print('PASS: a bare window finds your tools and reopens the last workspace')
         # A second window offers projects instead of mirroring the first.
         second = window()
-        second.wait('Ghostty  /  projects')
+        second.wait(' projects ')
         second.press('\x1b')
         second.wait('OMZ-WOULD-ASK')
         second.wait('ready>')
@@ -176,7 +176,7 @@ def exercise(tmp):
         other.mkdir()
         subprocess.run(['git', 'init', '-q', other], env=env, check=True)
         third = window(dict(bare, _ZO_DATA_DIR=str(tmp / 'zo')))
-        third.wait('Ghostty  /  projects')
+        third.wait(' projects ')
         third.press('billing\r')
         third.wait('NVIM-READY')
         third.close()
@@ -193,6 +193,22 @@ def exercise(tmp):
         third.close()
         windows.remove(third)
         print('PASS: a project opens by name, with your own tool versions')
+
+        compact = tmp / 'compact'
+        compact.mkdir()
+        subprocess.run(['git', 'init', '-q', compact], env=env, check=True)
+        recent = dict(env, _ZO_DATA_DIR=str(tmp / 'zo'))
+        subprocess.run([shutil.which('zoxide'), 'add', compact], env=recent, check=True)
+        narrow = window(dict(bare, _ZO_DATA_DIR=recent['_ZO_DATA_DIR']), columns=101)
+        narrow.wait('compact')
+        narrow.press('compact\r')
+        narrow.wait('CHOSEN-NVIM')
+        widths = [row.split()[1:] for row in mx('list-panes', '-a', '-F', '#{session_name} #{@sf-role} #{pane_width}').splitlines()
+                  if row.startswith('compact-')]
+        assert widths == [['SOURCE', '50'], ['PI', '50']], widths
+        narrow.close()
+        windows.remove(narrow)
+        print('PASS: compact windows split evenly at launch')
         # Detaching leaves a normal shell in the same window; work keeps running.
         first.press('\x13', 'd')
         first.wait('ready>')

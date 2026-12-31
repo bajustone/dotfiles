@@ -58,7 +58,7 @@ local function choose(places)
   end
   local conf, actions = require('telescope.config').values, require('telescope.actions')
   local width = 0
-  for _, p in ipairs(places) do width = math.max(width, #label(p)) end
+  for _, p in ipairs(places) do width = math.max(width, vim.fn.strdisplaywidth(label(p))) end
   local display = require('telescope.pickers.entry_display').create({
     separator = '  ', items = { { width = math.min(width, 48) }, { remaining = true } },
   })

@@ -4,7 +4,7 @@ local api = vim.api
 local ns = api.nvim_create_namespace('SourceFirstLanded')
 local group = api.nvim_create_augroup('SourceFirstFollow', { clear = true })
 local diff = vim.text and vim.text.diff or vim.diff
-local seen, pending = {}, {}
+local seen, pending, gutter = {}, {}, {}
 local M = {}
 
 -- autoread would reload before anything could note where the reader was.
@@ -45,6 +45,7 @@ end
 local function clear(buf)
   if not api.nvim_buf_is_valid(buf) then return end
   api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  gutter[buf] = nil
   vim.b[buf].sf_landed = ''
 end
 
@@ -74,6 +75,7 @@ local function tint(buf)
     end
   end
   if blocks > 0 then
+    gutter[buf] = {}
     vim.b[buf].sf_landed = ' ' .. blocks .. (blocks == 1 and ' new change' or ' new changes') .. ' '
     SourceFirstHints()
   end
@@ -82,7 +84,25 @@ end
 api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile', 'BufWritePost' }, {
   group = group, callback = function(e) if not pending[e.buf] then acknowledge(e.buf) end end,
 })
-api.nvim_create_autocmd('BufWipeout', { group = group, callback = function(e) seen[e.buf], pending[e.buf] = nil, nil end })
+api.nvim_create_autocmd('BufWipeout', {
+  group = group, callback = function(e) seen[e.buf], pending[e.buf], gutter[e.buf] = nil, nil, nil end,
+})
+
+-- The gutter follows extmarks through edits without sharing the column used by Git or diagnostics.
+function M.mark_at(buf, line)
+  local marks = gutter[buf]
+  if not marks then return end
+  local tick = api.nvim_buf_get_changedtick(buf)
+  if tick ~= marks.tick then
+    marks = { tick = tick }
+    gutter[buf] = marks
+    for _, mark in ipairs(api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+      local row = mark[2] + 1
+      marks[row] = (marks[row] == 'gone' or mark[4].virt_text) and 'gone' or 'changed'
+    end
+  end
+  return marks[line]
+end
 
 -- The scroll margin would push a line near an edge towards the middle. Relax it
 -- until the reader moves; -1 returns the window to the global value.

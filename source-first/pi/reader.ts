@@ -9,7 +9,7 @@ import {
 import { findCharMotionTarget, findWordMotionTarget, getLineGraphemes, reverseCharMotion } from "../package/motions.ts";
 import { resolveDelimitedTextObjectRange, resolveWordTextObjectRange } from "../package/text-objects.ts";
 import { type Part, parts, speaks, type Whole, wrap } from "./look.ts";
-import { type Color, fill } from "./modal.ts";
+import { type Color, fill, surfaces } from "./modal.ts";
 
 type Cut = { text: string; cell: number; code?: boolean };
 type Piece = { row: number; cell: number; at: number }; // one drawn row of a line: its first cell, and the character there
@@ -25,6 +25,7 @@ type Box = { scrollView?: unknown; rect: { y: number; height: number }; children
 
 const FAR = 4000; // cells: only tables and rules still depend on the width
 const HIT_LIMIT = 5000;
+const MAUVE = "\x1b[38;2;203;166;247m", EDGE = `\x1b[38;2;${surfaces.edge}m`, CRUST = "\x1b[38;2;17;17;27m";
 const image = (row: string) => /\x1b_G|\x1b\]1337;/.test(row);
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));
 const same = (a: readonly string[], b: readonly string[]) => a === b || a.length === b.length && a.every((row, i) => row === b[i]);
@@ -36,21 +37,23 @@ const snap = (text: string, at: number) => {
 };
 const next = (text: string, at: number) => getLineGraphemes(text).find(g => at < g.end)?.end ?? text.length;
 
-/** The text of drawn rows: no margins, bars, code indentation, quote marks or a diff's line numbers. */
+/** The text of drawn rows: no margins, bars, fold marks, code indentation, quote marks or a diff's line numbers. */
 function cut(rows: readonly string[], part: Part): Cut[] {
   const texts = rows.map(stripTerminalSequences);
   const first = texts.findIndex(row => row.trim());
   const shared = texts.filter(row => row.trim()).map(row => /^[ ▎]*/.exec(row)![0].length);
-  const margin = part.margin?.() ?? (shared.length ? Math.min(...shared) : 1);
+  const common = shared.length ? Math.min(...shared) : 1;
+  const margin = (row: string) => part.margin?.(row) ?? common;
   const end = part.end?.();
-  const numbers = (row: string) => part.gutter?.exec(row.slice(margin))?.[0].length;
+  const numbers = (row: string) => part.gutter?.exec(row.slice(margin(row)))?.[0].length;
   const gutter = texts.map(numbers).find(Boolean); // the same on every row, so digits that start a wrapped row stay
   let fence: number | undefined;
   return texts.map((row, i) => {
-    let text = (end && i === first ? sliceByColumn(row, 0, end, true) : row).slice(margin).trimEnd(), cell = margin;
+    let cell = margin(row);
+    if (part.framed && (!i || i === texts.length - 1)) return { text: "", cell };
+    let text = (end && i === first ? sliceByColumn(row, 0, end, true) : part.folds ? row.replace(/ +[▸▾] *$/, "") : row).slice(cell).trimEnd();
     const drop = (n: number) => { text = text.slice(n); cell += n; };
     if (gutter && numbers(row) === gutter) drop(gutter);
-    if (part.label && i === first && text === part.label) text = "";
     if (!part.markdown) return { text, cell };
     const indent = /^ */.exec(text)![0].length;
     if (fence !== undefined) {
@@ -436,7 +439,7 @@ export class Reader {
       case "ctrl+down": return [times(spot => this.message(spot, 1, true)), "before"];
       case "{": case "}": {
         const step = keys === "}" ? 1 : -1;
-        const empty = (row: number) => /^[\s▎]*$/.test(stripTerminalSequences(this.content[row] ?? ""));
+        const empty = (row: number) => /^[\s▎▄▀]*$/.test(stripTerminalSequences(this.content[row] ?? ""));
         let row = this.row();
         for (let i = 0; i < n; i++) {
           while (this.content[row + step] !== undefined && empty(row)) row += step;
@@ -529,6 +532,21 @@ export class Reader {
     this.tui.requestRender();
   }
 
+  /** The rows that start with a sign of the conversation, and its cells. The same sign in the words themselves is text. */
+  private get signs() {
+    const signs = new Map<number, number>();
+    for (const { self, row, rows, width } of this.blocks) {
+      if (!speaks(self)) continue;
+      let at = row;
+      for (const part of parts(self)) {
+        const first = at + Number(!!part.framed);
+        if (part.sign && stripTerminalSequences(this.content[first] ?? "").startsWith(part.sign)) signs.set(first, part.sign.length);
+        at += part.draw(width).length;
+      }
+      if (at !== row + rows.length) for (let i = row; i < at; i++) signs.delete(i); // drawn in another way
+    }
+    return signs;
+  }
   /** Every match in the drawn text. A phrase may continue on the next row. */
   private get hits() {
     const { content, query } = this;
@@ -537,7 +555,11 @@ export class Reader {
     const wanted = query.replace(/\s+/g, " ");
     if (wanted.trim()) {
       const rows = content.map(row => stripTerminalSequences(row).trimEnd());
-      const leads = rows.map(row => /^[\s▎│]*/.exec(row)![0].length), starts: number[] = [];
+      const { signs } = this, starts: number[] = [];
+      const leads = rows.map((row, i) => {
+        const sign = Math.min(row.length, signs.get(i) ?? 0);
+        return sign + /^[\s▎│]*/.exec(row.slice(sign))![0].length;
+      });
       let all = "";
       rows.forEach((row, i) => { starts.push(all.length); all += row.slice(leads[i]) + " "; });
       const fold = wanted === wanted.toLowerCase();
@@ -724,32 +746,30 @@ export class Reader {
     return (at + 1) + " of " + this.hits.length + (this.hits.length === HIT_LIMIT ? "+" : "");
   }
 
-  /** The badge, what is being typed, and the keys that work now. */
-  status(): { label: string; color: Color; says?: string; keys: string[] } {
+  /** What is being typed or was just done, the keys that work now, and where a search or a selection stands. */
+  status(): { says?: string; keys: string[]; right?: string } {
     const { theme } = this.ctx.ui;
-    if (this.typing) {
-      const { hits } = this, at = this.hit();
-      return {
-        label: " CHAT ", color: "border", says: theme.fg("text", (this.back ? "?" : "/") + this.query) + theme.inverse(" "),
-        keys: ["shown text", ...(!this.query ? [] : [hits.length ? this.position(at) : "not found"]), "Ctrl-Alt-T results", "Enter go", "Esc cancel"],
-      };
-    }
+    const { hits, query } = this;
+    const at = query ? this.hit() : -1;
+    if (this.typing) return {
+      says: theme.fg("text", (this.back ? "?" : "/") + query) + theme.inverse(" "),
+      right: !query ? "" : hits.length ? theme.fg("text", this.position(at)) : theme.fg("muted", "not in shown text"),
+      keys: [...(query && !hits.length ? [] : ["Enter go"]), "Ctrl-Alt-T results", "Esc cancel"],
+    };
     const pending = (this.times > 1 ? this.times : "") + (this.yanking ? "y" : "") + this.count + this.prefix;
-    const says = this.note ? theme.fg(this.note[1], this.note[0]) : pending ? theme.fg("muted", pending) : undefined;
-    if (this.mode) {
-      const size = this.size(this.take(this.selection!), this.mode === "V");
-      return { label: this.mode === "V" ? " CHAT V-LINE " : " CHAT VISUAL ", color: "warning", says: says ?? theme.fg("warning", size), keys: ["y yank", "Esc cancel", "o other end"] };
-    }
+    const says = this.note ? theme.fg(this.note[1], this.note[0]) : pending ? theme.fg("text", pending) : undefined;
+    if (this.mode) return {
+      says, right: theme.fg("text", this.size(this.take(this.selection!), this.mode === "V")), keys: ["y yank", "o other end", "Esc cancel"],
+    };
     const { self } = this.cursor.block;
     const call = self instanceof ToolExecutionComponent && this.cursor.line === this.cursor.block.body[0];
-    const at = this.query ? this.hit() : -1;
     return {
-      label: " CHAT ", color: "border", says,
+      says, right: at >= 0 ? theme.fg("muted", (this.back ? "?" : "/") + query) + "  " + theme.fg("text", this.position(at)) : "",
       keys: [
-        ...(at >= 0 ? [this.position(at), "n N next"] : []),
+        ...(at >= 0 ? ["n N next"] : []),
         ...(call ? ["Enter " + ((self as unknown as { expanded: boolean }).expanded ? "close" : "open")] : []),
-        ...(this.query ? ["Ctrl-Alt-T results"] : []),
-        "Esc back", "v V select", "[[ ]] message", "/ find shown text", "yy yank line",
+        ...(query ? ["Ctrl-Alt-T results"] : ["[[ ]] message", "/ find", "v V select"]),
+        ...(call ? ["Ctrl-O all"] : []), "Esc back",
       ],
     };
   }
@@ -766,7 +786,7 @@ export class Reader {
     const block = this.block(row), [line, part] = block.on(row - block.row);
     const here = { block, line, at: 0 };
     if (this.order(here, { ...from, at: 0 }) < 0 || this.order(here, { ...to, at: 0 }) > 0) return;
-    if (lines) return [0, this.width];
+    if (lines) return [1, this.width];
     const { text, pieces } = block.lines[line];
     const { at, cell } = pieces[part];
     const edge = (pieces[part + 1]?.at ?? text.length);
@@ -790,14 +810,14 @@ export class Reader {
       const text = truncateToWidth(stripTerminalSequences(sliceByColumn(line, from, to - from, true)), to - from, "", true);
       return sliceByColumn(line, 0, from, true) + "\x1b[0m" + style(text) + "\x1b[0m" + sliceByColumn(line, to, Math.max(0, width - to), true);
     };
-    const chosen = (text: string) => fill("selection", fg("warning", text), visibleWidth(text));
+    const chosen = (text: string) => fill("selection", fg("text", text), visibleWidth(text));
     const cursor = this.row(), cell = this.cell(), { text } = this.line();
     const size = Math.max(1, visibleWidth(text.slice(this.cursor.at, next(text, this.cursor.at))));
-    const marks = new Map<number, Array<{ from: number; to: number; color: Color }>>();
+    const marks = new Map<number, Array<{ from: number; to: number; here: boolean }>>();
     if (this.query) {
       const at = this.hit();
       this.hits.forEach((hit, i) => { for (const { row, ...range } of hit) {
-        if (row >= this.top && row < this.top + this.height) marks.set(row, [...marks.get(row) ?? [], { ...range, color: i === at ? "warning" : "syntaxType" }]);
+        if (row >= this.top && row < this.top + this.height) marks.set(row, [...marks.get(row) ?? [], { ...range, here: i === at }]);
       } });
     }
     return screen.map((line, y) => {
@@ -808,12 +828,14 @@ export class Reader {
       line = truncateToWidth(line, width, "", true);
       if (here && !this.mode) {
         // One background from edge to edge, whatever the row has of its own.
-        line = fill(focused ? "line" : "panel", line.replace(/\x1b\[48;(?:2;\d+;\d+;\d+|5;\d+)m/g, ""), width);
-        line = ink(line, 0, 1, () => fill(focused ? "line" : "panel", fg(focused ? "border" : "muted", "▎"), 1));
+        line = fill(focused ? "line" : "base", line.replace(/\x1b\[48;(?:2;\d+;\d+;\d+|5;\d+)m/g, ""), width);
+        line = ink(line, 0, 1, () => focused ? EDGE + "█" : fill("base", fg("muted", "▌"), 1));
       }
       if (cells) line = ink(line, ...cells, chosen);
-      for (const { from, to, color } of marks.get(row) ?? []) line = ink(line, from, to, text => theme.inverse(fg(color, text)));
-      if (here) line = ink(line, cell, cell + size, text => focused ? theme.inverse(fg(this.mode ? "warning" : "border", text)) : fill("surface", fg("text", text), size));
+      for (const { from, to, here } of marks.get(row) ?? []) {
+        line = ink(line, from, to, text => fill("found", here ? theme.underline(fg("text", text)) : fg("text", text), to - from));
+      }
+      if (here) line = ink(line, cell, cell + size, text => focused ? fill("mauve", CRUST + text, size) : fill("surface", fg("text", text), size));
       return line;
     });
   }

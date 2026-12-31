@@ -1,7 +1,7 @@
 -- Run only user-entered argv, never a command inferred from project files or Pi.
 local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local helper, results = here .. '/../run', dofile(here .. '/results.lua')
-return function(changes, columns, paint)
+return function(changes, drawer, paint)
   local last, viewer
   local function fingerprint(done)
     changes.run({ helper, 'evidence' }, { timeout = 12000, limit = 256 }, function(code, out, clipped, signal)
@@ -16,60 +16,102 @@ return function(changes, columns, paint)
   -- even when the drawer is closed, so publish both summaries together.
   local function draw(phase, detail)
     if phase then last.phase, last.detail = phase, detail end
-    local matched = last.phase == 'matched'
+    local matched, checking = last.phase == 'matched', last.phase == 'checking…'
     local label = matched and last.summary or last.phase
-    vim.g.sf_check = label == 'checking…' and label or 'last check ' .. label
-    vim.g.sf_check_group = matched and last.group or 'SfChanged'
+    vim.g.sf_check = checking and label or 'last check ' .. label
+    vim.g.sf_check_group = matched and last.group or checking and 'SfChanged' or 'SfAsk'
+    vim.g.sf_check_command = last.command
     vim.cmd.redrawstatus()
     if not viewer or not viewer.alive() then viewer = nil; return end
-    local counts, words = last.counts or {}, {}
-    for _, word in ipairs({ 'failed', 'passed', 'skipped' }) do
-      if (counts[word] or 0) > 0 then table.insert(words, counts[word] .. ' ' .. word) end
+    local room, lines, spans, places, states, strong = drawer.room(viewer), {}, {}, {}, {}, {}
+    local function put(chunks, target)
+      local text = ''
+      for _, chunk in ipairs(chunks) do
+        table.insert(spans, { #lines + 1, #text, #text + #chunk[1], chunk[2] or 'SfNote' })
+        text = text .. chunk[1]
+      end
+      table.insert(lines, text)
+      places[#lines] = target
     end
-    local keys = last.busy and '' or last.before and last.before == last.after and 'r compare · R rerun · ' or 'R rerun for new evidence · '
-    local lines = {
-      ' $ ' .. last.command .. '   ·   ' .. last.state .. (#words > 0 and '   ·   ' .. table.concat(words, ', ') or ''),
-      ' ' .. (matched and '' or label .. ' · ') .. last.detail,
-      ' ' .. keys .. 'disk only, unsaved buffers excluded',
-    }
-    local hl, spans, places, states = { 'SfReviewHead' }, {}, {}, {}
-    if last.phase == 'STALE' or last.phase == 'unverified' then hl[2] = 'SfReviewWarn' end
-    spans[1] = { 3, 0, #lines[3], 'SfNote' }
-    local function put(text, target) table.insert(lines, text); places[#lines] = target end
-    local first
+    local function say(...) for _, chunks in ipairs(drawer.wrap({ ... }, room, 3)) do put(chunks) end end
+    -- What the run said, worst first. Colour is for a result that still describes these files.
+    local counts, said = last.counts or {}, {}
+    for _, word in ipairs({ 'failed', 'passed', 'skipped' }) do
+      if (counts[word] or 0) > 0 then table.insert(said, counts[word] .. ' ' .. word) end
+    end
+    table.insert(said, last.state)
+    put({})
+    local bad = last.group == 'SfGone'
+    if matched then
+      local result = { { bad and '×  ' or '✓  ', last.group }, { said[1], bad and 'SfFailed' or 'SfPassed' } }
+      if #said > 1 then table.insert(result, { '   ' .. table.concat(said, '   ', 2), 'SfText' }) end
+      if drawer.wide(result) + vim.fn.strdisplaywidth(last.detail) + 4 <= room then
+        put(result)
+        states[#lines] = { last.detail, 'SfNote' }
+      else
+        say(unpack(result))
+        say({ '   ' .. last.detail })
+      end
+    else
+      local mark = checking and '⋮  ' or last.phase == 'STALE' and '↶  ' or '?  '
+      say({ mark, vim.g.sf_check_group }, { label, checking and 'SfChanged' or 'SfDirty' }, { '   ' .. last.detail, 'SfText' })
+      if last.output then say({ '   It said: ' }, { table.concat(said, '   '), 'SfText' }) end
+    end
+    -- The tabs name the command, unless there is no room for it or it is all there is to see.
+    if last.busy or room < 90 then say({ '   $ ' }, { last.command, 'SfText' }, { '   ' .. last.state }) end
+    if last.total then say({ '   Runner: ' .. vim.fn.strtrans(last.total):sub(1, 400) }) end
+    local first, below
     if last.output then
-      put('')
-      local text, names, marks = columns(vim.tbl_map(function(row)
-        local about = row.count and row.count .. ' tests' or row.path ~= row.name and row.path or ''
-        return { vim.fn.strtrans(row.name):sub(1, 400), vim.fn.strtrans(about), row.status,
-          ({ failed = 'SfFailed', passed = matched and 'SfPassed' or 'SfNote', skipped = 'SfNote' })[row.status] }
-      end, last.rows))
+      put({})
+      below = #lines
+      local text, names, marks, names_strong = drawer.columns(vim.tbl_map(function(row)
+        local about = row.count and row.count .. (row.count == 1 and ' test' or ' tests') or row.path ~= row.name and row.path or ''
+        local failed = row.status == 'failed'
+        local tint = matched and failed and 'SfGone' or 'SfNote'
+        return { vim.fn.strtrans(row.name):sub(1, 400), vim.fn.strtrans(about), row.status, failed and tint or 'SfNote',
+          mark = { ({ failed = '×', passed = '✓', skipped = '○' })[row.status], tint }, group_name = failed and 'SfText' or 'SfNote' }
+      end, last.rows), room)
       if #text > 0 then first = #lines + 1 end
       for _, s in ipairs(names) do s[1] = s[1] + #lines; table.insert(spans, s) end
       for i, line in ipairs(text) do
-        put(line, last.rows[i])
-        states[#lines] = marks[i]
+        table.insert(lines, line)
+        places[#lines], states[#lines], strong[#lines] = last.rows[i], marks[i], names_strong[i]
       end
-      if #last.rows == 0 then put(' No individual tests recognised in this output. The exit status is the result.') end
-      if last.total then put(' Runner: ' .. vim.fn.strtrans(last.total):sub(1, 400)) end
-      if last.clipped then put(' The output was cut short, so this list may be incomplete.'); hl[#lines] = 'SfReviewWarn' end
-      put('')
-      put(' Output · ' .. last.time .. ' · ' .. vim.fn.strtrans(changes.root))
-      hl[#lines] = 'SfReviewHead'
+      if #last.rows == 0 then say({ 'No individual tests recognised in this output. The exit status is the result.', 'SfText' }) end
+      if last.clipped then say({ 'The output was cut short, so this list may be incomplete.', 'SfAsk' }) end
+      put({})
+      say({ 'Output', 'SfPreviewAt' }, { '  disk only, unsaved edits are not in it' })
+      put({})
       for line in last.output:gmatch('[^\n]+') do
-        if #lines > 3000 then put('[Output truncated]'); break end
+        if #lines > 3000 then put({ { '[Output truncated]', 'SfAsk' } }); break end
         line = results.plain(line)
-        put(' ' .. vim.fn.strtrans(line:sub(1, 4096)) .. (#line > 4096 and ' …' or ''), results.location(line, changes.root))
-        if places[#lines] then
-          table.insert(spans, { #lines, 0, #lines[#lines], 'SfPath' })
-          states[#lines] = {}
+        local place = results.location(line, changes.root)
+        local shown = vim.fn.strtrans(line:sub(1, 4096)) .. (#line > 4096 and ' …' or '')
+        put({ { ' ' .. shown, matched and bad and line:match('^%s*%a*Error:') and 'SfGone' or 'SfNote' } }, place)
+        local from, to = lines[#lines]:find(place and place.path or '\0', 1, true)
+        if from then
+          to = lines[#lines]:match('^:%d+()', to + 1) or to + 1
+          table.insert(spans, { #lines, from - 1, to - 1, 'SfPath' })
         end
       end
     end
-    -- Later status updates repaint the same run; keep the reader's line.
-    local same = viewer.run == last and viewer.first == first
-    viewer.places, viewer.run, viewer.first = places, last, first
-    paint(viewer, label, lines, hl, spans, same and 'keep' or first, states)
+    local ran = { '  run at ' .. last.time:match('%S+$'), 'SfNote' }
+    local tint = matched and last.group or vim.g.sf_check_group
+    local about = { { { last.command, 'SfPreviewAt' }, ran }, { { last.command, 'SfPreviewAt' } }, { { label, tint } } }
+    -- Outside the tab nothing may read as current that is not.
+    if not matched then
+      about = { { about[1][1], ran, right = { { label, tint } } }, { about[1][1], right = { { label, tint } } }, { { label, tint } } }
+    end
+    -- Later status updates repaint the same run under a summary of another height; keep the reader's line.
+    local same = below and viewer.run == last and viewer.below
+    local moved = same and below - viewer.below
+    viewer.places, viewer.run, viewer.below = places, last, below
+    viewer.repaint = function() draw() end
+    paint(viewer, lines, {
+      spans = spans, states = states, strong = strong, about = about, line = first, moved = moved, quiet = not last.output,
+      hints = last.busy and 'Tab next tab · Esc close' or 'Enter open · R run again · c command · '
+        .. (last.before and last.before == last.after and 'r compare · ' or '') .. 'Tab next tab',
+    })
   end
 
   -- Search for the test by name. The runner printed no location for it.
@@ -185,17 +227,17 @@ return function(changes, columns, paint)
         run.comparing = false
         if completing then run.after, run.busy = current, false end
         if not run.before or not current then
-          draw('unverified', 'Snapshot unavailable · historical result only')
+          draw('unverified', 'Snapshot unavailable · historical result only.')
         elseif run.before ~= run.after then
-          draw('STALE', 'checkout changed during this run')
+          draw('STALE', 'The checkout changed during this run.')
         elseif current ~= run.after then
-          draw('STALE', 'checkout differs from tested snapshot')
+          draw('STALE', 'The checkout differs from the tested snapshot.')
         elseif run.disturbed or (run.seen and not vim.deep_equal(run.seen, observe(run))) then
-          draw('unverified', 'Checkout may have changed during comparison')
+          draw('unverified', 'The checkout may have changed during the comparison.')
         elseif not run.seen then
           draw('unverified', 'Matched at ' .. os.date('%H:%M:%S') .. ' · checkout monitoring unavailable')
         else
-          local when = completing and 'At completion' or 'Matched at ' .. os.date('%H:%M:%S')
+          local when = completing and 'matched at completion' or 'matched at ' .. os.date('%H:%M:%S')
           draw('matched', when .. ' · ' .. current:sub(1, 12))
         end
         if completing then
@@ -214,7 +256,7 @@ return function(changes, columns, paint)
     if not run then return end
     if run.comparing then run.disturbed = true; return end
     if run.phase ~= 'matched' then return end
-    draw('unverified', 'Checkout may have changed')
+    draw('unverified', 'The checkout may have changed.')
     -- Repeated touches with identical content must not cause a scan loop.
     if run.automatic and vim.uv.hrtime() - run.automatic < 10e9 then return end
     local token = {}
@@ -237,9 +279,17 @@ return function(changes, columns, paint)
   local function show(d)
     viewer = d
     if not last then
-      paint(d, nil, { ' No local check recorded.', ' Press c and type a command, for example: npm test -- send.test.ts',
-        ' It runs here as you, exactly as typed, without a shell.' })
-      return
+      d.repaint = function()
+        local lines = {}
+        for _, line in ipairs({ { { 'No local check recorded.', 'SfText' } },
+          { { 'c', 'SfText' }, { ' then a command, for example: npm test -- send.test.ts' } },
+          { { 'It runs here as you, exactly as typed, without a shell.' } } }) do
+          vim.list_extend(lines, drawer.wrap(line, drawer.room(d)))
+        end
+        paint(d, {}, { head = vim.list_extend({ {} }, lines), quiet = true, about = { { { 'No check yet', 'SfPreviewAt' } } },
+          hints = 'c command · Tab next tab · Esc close' })
+      end
+      return d.repaint()
     end
     if last.busy or last.comparing or not last.before or last.before ~= last.after then return draw() end
     compare(false)
@@ -267,7 +317,7 @@ return function(changes, columns, paint)
         -- Never let a tidy list outrank the exit status, or the other way round.
         local failed, passed = last.counts.failed, last.counts.passed
         last.summary = failed > 0 and failed .. ' failed' or code == 0 and signal == 0 and passed > 0 and passed .. ' passed' or last.state
-        last.group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfNew'
+        last.group = (failed > 0 or code ~= 0 or signal ~= 0) and 'SfGone' or 'SfPassed'
         last.outcome = code == -1 and 'unavailable' or code == 124 and 'timeout'
           or signal ~= 0 and 'interrupted' or last.group == 'SfGone' and 'failed' or 'passed'
         compare(true)

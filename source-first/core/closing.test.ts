@@ -116,7 +116,9 @@ test("close asks again on changed losses, names current/last session, cancels wi
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(confirm.mock.calls[0][3].at(-1)![1]).toContain("last one");
     const args = spy.mock.calls.at(-1)![1] as string[];
-    expect(args).toContain("set-option -t '$0:' detach-on-destroy off ; kill-session -t '$0'");
+    expect(args.find((arg) => arg.startsWith("if-shell -F"))).toContain(
+      "set-option -t '$0:' detach-on-destroy off ; kill-session -t '$0'",
+    );
     confirm.mockReturnValue(false);
     const count = spy.mock.calls.filter(([, args]) => (args as string[]).includes("if-shell")).length;
     expect(
@@ -139,6 +141,25 @@ test("close asks again on changed losses, names current/last session, cancels wi
     confirm.mockRestore();
   }
 });
+test("close refuses parked tabs before confirmation and in the final tmux queue", () => {
+  const spy = spyOn(subprocess, "spawnSync").mockReturnValue({ status: 0, stdout: "1\n" } as never);
+  run = spy;
+  const confirm = spyOn(picker, "confirm").mockReturnValue(true);
+  const close = () => closing.close(["tmux"], {}, "$0", "/root", "/store", {}, "project", false, false);
+  try {
+    expect(close).toThrow("this session has parked Pi tabs");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(spy.mock.calls).toHaveLength(1);
+    expect(spy.mock.calls[0][1]).toContain("display-message");
+    spy.mockImplementation(
+      (_command, args?) =>
+        ({ status: 0, stdout: (args as string[]).includes("if-shell") ? "parked\n" : "" }) as never,
+    );
+    expect(close).toThrow("this session has parked Pi tabs");
+  } finally {
+    confirm.mockRestore();
+  }
+});
 test("exited sessions need no confirmation; invalid names, IDs and stale queue fail closed", () => {
   const spy = spyOn(subprocess, "spawnSync").mockReturnValue({ status: 0, stdout: "", stderr: "" } as never);
   run = spy;
@@ -146,7 +167,7 @@ test("exited sessions need no confirmation; invalid names, IDs and stale queue f
   try {
     expect(closing.close(["tmux"], {}, "$0", "/root", "/store", {}, "project", false, false)).toBe(true);
     expect(confirm).not.toHaveBeenCalled();
-    for (const name of ["bad'name", "bad\n"])
+    for (const name of ["bad'name", "bad\n", "__sf_tabs_" + "a".repeat(32)])
       expect(() => closing.close(["tmux"], {}, "$0", "/root", "/store", {}, name, false, false)).toThrow(
         "unsupported session name",
       );

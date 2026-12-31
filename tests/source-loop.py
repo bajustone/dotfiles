@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+from source_runtime import selected
 import subprocess
 import tempfile
 import threading
@@ -74,7 +75,8 @@ def exercise(tmp, port):
     sock = tmp / 'state/source-first/tmux.sock'
 
     def run(*args):
-        return subprocess.check_output(list(map(str, args)), cwd=project, env=env, text=True).rstrip()
+        # With a tty on stdin, nvim 0.11 probes the terminal on stdout instead of returning the expression.
+        return subprocess.check_output(list(map(str, args)), cwd=project, env=env, text=True, stdin=subprocess.DEVNULL).rstrip()
 
     def mx(*args):
         return run('tmux', '-S', sock, *args)
@@ -101,11 +103,16 @@ def exercise(tmp, port):
         return mx('list-panes', '-t', source, '-f', '#{pane_active}', '-F', '#{pane_id}')
 
     def current():
-        # Pi's own row: "fixture-a ▾   low ▾"
-        return ' '.join(mx('capture-pane', '-pt', pi).split('\n')[1].replace('▾', '').split()[:2])
+        # The pinned checkout/model row sits immediately above the prompt.
+        rows = screen(pi).splitlines()
+        for i, row in enumerate(rows):
+            if '🭽' in row and i:
+                return ' '.join(rows[i - 1].split())
+        # With focus in Neovim the prompt has no visible border.
+        return next((' '.join(row.split()) for row in reversed(rows) if ' of ' in row and ('%' in row or '?' in row)), '')
 
-    def engine(expected):
-        until(lambda: current() == expected, f'Pi is not on {expected}')
+    def engine(model, effort):
+        until(lambda: f'{model} · {effort}' in current(), f'Pi is not on {model} at {effort}')
 
     def cursor():
         """File and line, asked of the editor itself."""
@@ -119,8 +126,8 @@ def exercise(tmp, port):
     run(LAUNCHER, '--detach', project)
     source, pi = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()
     try:
-        wait(source, 'FILES')
-        wait(pi, 'F9 code')
+        wait(source, 'Files')
+        wait(pi, 'To pi:main')
         until(lambda: mx('display-message', '-pt', source, '#{@sf-server}').startswith('/'), 'no editor address')
         mx('select-pane', '-t', pi)
         keys(pi, 'F9')
@@ -157,14 +164,18 @@ def exercise(tmp, port):
         keys(source, 'P')
         wait(source, 'Set this checkout')
         keys(source, 's')
-        wait(source, 'Since review checkpoint', 'app/index.ts:2')
+        wait(source, 'since review checkpoint', 'app/index.ts:2')
         keys(source, 'Space', 'p', 'a')
-        wait(pi, 'CODE  app/index.ts:2 (review checkpoint', 'half a thought')
+        # A narrow tray may drop the directory, never the file name or the comparison.
+        wait(pi, 'CODE  ', 'index.ts:2 (review checkpoint → now)', '1 staged · F6', 'half a thought')
+        keys(pi, 'F6')
+        wait(pi, 'app/index.ts:2 (review checkpoint → now)', 'd remove')
+        keys(pi, 'Escape')
         keys(pi, 'S-Enter')
         wait(pi, 'review checkpoint →', 'now)', '+added by this turn')
         keys(pi, 'Escape', 'F6', 'd', 'Escape')
         keys(source, 'S')
-        wait(source, 'Since your message')
+        wait(source, 'since your message')
         keys(source, 'Enter')
         until(lambda: cursor() == 'app/index.ts:2', 'Enter did not open the committed hunk')
         mx('select-pane', '-t', pi)
@@ -172,8 +183,9 @@ def exercise(tmp, port):
         print('PASS: message snapshot before network, committed hunk from Pi, prior uncommitted work separate, draft preserved')
 
         keys(pi, 'F9')
-        wait(pi, '▍  › src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
-             'src/api/charges.ts:9999', 'Code mentioned  /  4 places')
+        wait(pi, 'src/api/charges.ts:34', 'src/api/invoices.ts:21', 'app/(shop)/[id]/page data.ts:2',
+             'src/api/charges.ts:9999', 'Code mentioned  4 places')
+        until(lambda: selected(mx('capture-pane', '-ept', pi), 'src/api/charges.ts:34'), 'first place not selected')
         wait(pi, 'it creates a charge.')
         keys(pi, 'Enter')
         until(lambda: active() == source, 'focus did not follow')
@@ -192,7 +204,8 @@ def exercise(tmp, port):
         assert cursor() == 'app/(shop)/[id]/page data.ts:2', cursor()
         keys(source, 'C-o')
         until(lambda: cursor() == 'src/api/charges.ts:35', 'Ctrl-O did not return')
-        wait(source, 'my draft', '[+]')
+        wait(source, 'my draft')
+        until(lambda: 'unsaved' in screen(source).split('\n')[0], 'file bar does not mark the unsaved buffer')
         assert 'my draft' not in (project / 'src/api/charges.ts').read_text()
         mx('select-pane', '-t', pi)
         keys(pi, 'F9', 'j', 'j', 'j', 'Enter')
@@ -214,12 +227,12 @@ def exercise(tmp, port):
         rows = [row.split(':')[0].strip() for row in screen(source).splitlines() if 'thinker' in row]
         keys(source, rows[0], 'Enter')
         wait(source, 'thinker · low')
-        engine('thinker low')
+        engine('thinker', 'low')
         keys(source, 'Space', 'p', 'e')
         wait(source, 'Effort for thinker', 'low  · current')
         high = [row.split(':')[0].strip() for row in screen(source).splitlines() if row.strip().endswith(': high')]
         keys(source, high[0], 'Enter')
-        engine('thinker high')
+        engine('thinker', 'high')
         assert active() == source and 'half a thought' in screen(pi)
         keys(source, 'Space', 'p', 'm')
         wait(source, 'Model for this conversation')
@@ -228,7 +241,7 @@ def exercise(tmp, port):
         keys(source, 'Space', 'p', 'e')
         wait(source, 'Effort for thinker', 'high  · current')
         keys(pi, 'C-p')
-        until(lambda: 'thinker' not in current(), 'Ctrl-P did not change the model')
+        until(lambda: ('fixture' in current() or 'plain' in current()) and 'thinker' not in current(), 'Ctrl-P did not change the model')
         keys(source, '1', 'Enter')
         wait(source, 'Model changed meanwhile')
         # A model without levels says so. An open review in Pi is not changed underneath.
@@ -262,7 +275,7 @@ def exercise(tmp, port):
         keys(source, 'Escape')
         mx('send-keys', '-t', source, '-l', ':e main.go')
         keys(source, 'Enter', 'Space', 'g', 'v')
-        wait(source, 'HEAD → disk', '+       retry()', 'Space pa to Pi')
+        wait(source, 'HEAD → disk', '+       retry()', ']h next hunk')
         assert '^I' not in screen(source)
         keys(source, ']', 'h', 'j', 'Space', 'p', 'a')
         wait(pi, 'CODE  main.go:2–8 (HEAD → disk)', '1 staged · F6', 'half a thought')
@@ -278,7 +291,7 @@ def exercise(tmp, port):
         keys(source, 'q')
         # This file was committed after the message. Compare just its later edits, then share one.
         keys(source, 'Space', 'g', 'd')
-        wait(source, 'Since', 'A  main.go:1')
+        wait(source, 'since ', '+  main.go:1')
         keys(source, 'Space', 'p', 'a')
         wait(pi, 'main.go:1–41 (before your message → now)', '5 staged · F6', 'half a thought')
         assert active() == source
@@ -322,7 +335,7 @@ def exercise(tmp, port):
         keys(source, 'Space', 'g', 'd')
         wait(source, 'Uncommitted')
         keys(source, 'S')
-        wait(source, 'Since review checkpoint', 'app/index.ts:2')
+        wait(source, 'since review checkpoint', 'app/index.ts:2')
         keys(source, 'S')
         wait(source, 'No changes since your message')
         assert 'app/index.ts:2' not in screen(source)
@@ -376,7 +389,7 @@ def exercise(tmp, port):
         keys(pi, 'Enter')
         wait(pi, 'no paired editor here')
         keys(pi, 'Escape')
-        wait(pi, 'F9 code')
+        until(lambda: 'Code mentioned' not in screen(pi) and 'To pi:main' in screen(pi), 'pop-up not closed')
         print('PASS: wrong, old and closed editors are refused with a reason')
     finally:
         pids = mx('list-panes', '-a', '-F', '#{pane_pid}').split()

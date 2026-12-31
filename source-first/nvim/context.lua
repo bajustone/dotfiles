@@ -71,11 +71,11 @@ map('x', 's', 'code', 'stage selection')
 
 -- Model and effort of the paired lead, for its current session only. The list and
 -- the change are separate requests, so nothing is held while you choose.
-local function pad(text, width) return text .. (' '):rep(width - vim.fn.strdisplaywidth(text)) end
+local function pad(text, width) return text .. (' '):rep(math.max(0, width - vim.fn.strdisplaywidth(text))) end
 vim.keymap.set('n', '<leader>pm', function()
   send({ kind = 'engine' }, function(engine)
     local width = 0
-    for _, m in ipairs(engine.models) do width = math.max(width, #m.id) end
+    for _, m in ipairs(engine.models) do width = math.max(width, vim.fn.strdisplaywidth(m.id)) end
     vim.ui.select(engine.models, {
       prompt = 'Model for this conversation',
       format_item = function(m)

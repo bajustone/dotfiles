@@ -55,16 +55,32 @@ describe("picker row hierarchy and owned activity", () => {
     expect(picker.activity([done])[0]).toBe("done");
     expect(picker.entries(new Map([[root, "git"]]), [], 86)[0]).toContain("not open");
     expect(picker.entries(roots, [], 86)[0]).toContain("Task details unavailable");
-    expect(picker.activity([{ state: "missing", children: "-" }])[0]).toBe("status unavailable");
+    expect(picker.activity([{ state: "missing", children: "-" }])).toEqual(["status unavailable", "#a6adc8"]);
+    expect(picker.activity([agents[0]])).toEqual(["working", "#f9e2af"]);
+    expect(picker.activity([{ state: "error", children: "0" }, agents[1]])).toEqual([
+      "1 error · 1 waiting for you", "#f38ba8",
+    ]);
+    expect(picker.activity([{ ...agents[0], children: "1" }, done])).toEqual([
+      "1 active · 1 working · 1 lead done", "#94e2d5",
+    ]);
   });
   test("labels escape controls and bidi, preserve Unicode cell widths and repr", () => {
     expect(picker.safe("a\x1b[31m\n\t\u202eb")).toBe("a\\x1b[31m\\n\\t\\u202eb");
     expect(picker.safe("\u200d\0\ud800")).toBe("\\u200d\\x00\\ud800");
     expect(picker.width(picker.fit("项目名字abcdefgh", 9))).toBeLessThanOrEqual(9);
     expect(picker.width(picker.sides("项目".repeat(20), "working", 50))).toBe(50);
+    expect(picker.wrap("项目项目 words", 5)).toEqual(["项目", "项目", "words"]);
     expect(picker.width("e\u0301")).toBe(1);
     expect(picker.fit("abc", 0)).toBe("");
     expect(picker.fit("项目", 1)).toBe("…");
+    const compact = picker.row("项目项目", "waiting", "#fab387", "~/a/very/longer/path", 18);
+    const [compactTitle, compactDetail] = compact.split("\n");
+    expect(picker.width(compactTitle!.replace(/\x1b\[[0-9;]*m/g, ""))).toBe(18);
+    expect(compactDetail).toContain("…");
+    const tight = picker.row("a longer project name", "waiting for you · 3 active", "#fab387", "/tmp/project", 32);
+    expect(tight.split("\n")).toHaveLength(3);
+    expect(tight).toContain("waiting for you · 3 active");
+    expect(picker.entries(roots, agents, 26)[0]).toContain("/tmp/billing-api");
     expect(picker.repr("a'b")).toBe('"a\'b"');
     expect(picker.repr("a\n\x1bb")).toBe("'a\\n\\x1bb'");
   });
@@ -78,7 +94,14 @@ test("modal ignores hostile fzf defaults and maintains bindings, footer and row 
   expect(args).toContain("--read0");
   expect(args!.some((arg) => arg.startsWith("--bind=double-click:ignore,"))).toBe(true);
   expect(options!.env).toEqual({ PATH: env.PATH });
-  expect(args!.join(" ")).toContain("Ghostty  /  tmux sessions");
+  const header = args!.find((arg) => arg.startsWith("--header="))!;
+  expect(header).toContain("\x1b[1;38;2;17;17;27;48;2;203;166;247m tmux sessions \x1b[0m");
+  expect(header).toContain("Esc close");
+  expect(header).not.toContain("Ghostty");
+  expect(args).toContain("--border=sharp");
+  expect(args).toContain("--gap=0");
+  expect(args!.join(" ")).toContain("bg:#2a2a3f");
+  expect(args!.join(" ")).toContain("bg+:#43385f");
   expect(picker.choose(roots, agents, env)[0]).toBe(root);
   const footer = spy.mock.calls.at(-1)![1]!.find((arg) => arg.startsWith("--footer="))!;
   expect(footer).toContain("Ctrl-E");
@@ -128,15 +151,16 @@ test("cancel exits only with zero, operational failures are errors", () => {
 });
 test("ask and confirm have explicit safe acceptance and cancellation semantics", () => {
   const { result, spy } = fake("answer\n\n");
-  expect(picker.ask("task", "note", "hint", "ghost", env)).toBe("answer");
+  expect(picker.ask("open task", "project · /tmp/project\0Use main for the original checkout.", "hint", "ghost", env)).toBe("answer");
+  expect(spy.mock.calls.at(-1)![1]).toContain("--bind=enter:print-query,double-click:ignore");
+  expect(spy.mock.calls.at(-1)![2]?.input).toContain("\x1b[1;38;2;205;214;244mproject · /tmp/project");
+  expect(spy.mock.calls.at(-1)![2]?.input).toContain("Use main for the original checkout.");
   result.status = 130;
   expect(picker.ask("task", "note", "hint", "ghost", env)).toBe("");
   result.status = 0;
-  expect(picker.confirm("close session", "name", "place", [["#fab387", "Not saved"]], env)).toBe(true);
-  const args = spy.mock.calls.at(-1)![1]!;
-  expect(args).toContain("--bind=y:accept,enter:ignore,double-click:ignore");
-  expect(args.join(" ")).toContain("Esc back");
-  expect(args.join(" ")).not.toContain("Esc close");
+  // A successful fzf exit without the explicit y action cannot grant permission.
+  expect(picker.confirm("close session", "name", "place", [["#fab387", "Not saved"]], env)).toBe(false);
+  expect(picker.wrap("/tmp/a  b/c", 6, true).join("")).toBe("/tmp/a  b/c");
   result.status = 1;
   expect(picker.confirm("close", "name", "place", [], env)).toBe(false);
 });

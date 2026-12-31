@@ -194,6 +194,27 @@ test("switch checks IDs inside the command queue and rejects interpolation", () 
   spy.mockReturnValue({ status: 0, stdout: "stale\n" } as never);
   expect(() => fleet.switchAgent(["tmux"], agent, "/dev/tty", {})).toThrow("changed; reopen");
 });
+test("fleet shows lead and Active separately on wide screens, with compact summaries on narrow ones", () => {
+  const make = (state: string, children: string, task: string) =>
+    new fleet.Agent("$0", "@1", project, task, root, "", "", "", "", state, children);
+  const found = [make("waiting", "3", "retry"), make("error", "0", "main"), make("done", "-", "docs"),
+    make("working", "1", "check"), make("ambiguous", "-", "inspect"), make("missing", "-", "setup")];
+  const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+  const wide = fleet.pickerRows(found, 76);
+  expect(plain(wide.heading!)).toMatch(/^Lead +Project \/ task +Active$/);
+  expect(plain(wide.lines[0]).split("\n")[0]).toMatch(/^\? needs you +billing-api \/ retry +3$/);
+  expect(plain(wide.lines[2]).split("\n")[0]).toMatch(/^● lead done +billing-api \/ docs +\?$/);
+  expect(wide.lines[0]).toContain("38;2;250;179;135m? needs you");
+  expect(wide.lines[1]).toContain("38;2;243;139;168m⊗ error");
+  expect(wide.lines[2]).toContain("38;2;148;226;213m● lead done");
+  expect(wide.lines[3]).toContain("38;2;249;226;175m◐ working");
+  const narrow = fleet.pickerRows(found, 52);
+  expect(narrow.heading).toBeUndefined();
+  expect(plain(narrow.lines[0])).toMatch(/^retry · billing-api +waiting for you · 3 active\n/);
+  expect(plain(narrow.lines[2])).toContain("? active · lead done");
+  expect(narrow.lines[4]).toContain("38;2;250;179;135mambiguous Pi pane");
+  expect(narrow.lines[5]).toContain("38;2;250;179;135mmissing Pi pane");
+});
 test("text listing retains headers, repr and bounded children formatting", () => {
   const agent = fleet.lead(new fleet.Agent("$0", "@0", project, "main", root), [record()], store);
   expect(fleet.rows([agent])[0]).toContain("working           3  main");

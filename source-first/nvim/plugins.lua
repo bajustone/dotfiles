@@ -30,11 +30,16 @@ return {
     vim.cmd.colorscheme('catppuccin-mocha')
     SourceFirstHighlights()
   end },
-  { 'nvim-tree/nvim-web-devicons', lazy = true },
-  { 'folke/which-key.nvim', lazy = false, opts = {
+  { 'nvim-tree/nvim-web-devicons', lazy = true, config = function()
+    local devicons = require('nvim-web-devicons')
+    devicons.setup()
+    SourceFirstIcons(devicons)
+  end },
+  { 'folke/which-key.nvim', lazy = false, config = function(_, opts) SourceFirstSetupKeyDeck(opts) end, opts = {
     delay = 200,
-    preset = 'helix',
-    icons = { mappings = false },
+    preset = 'helix', -- non-Space, non-Visual plugin views
+    icons = { mappings = false, group = '› ', keys = { C = 'Ctrl-', M = 'Alt-', S = 'Shift-',
+      CR = 'Enter', Esc = 'Esc', Space = 'Space', BS = 'Backspace', Tab = 'Tab' } },
     spec = {
       { '<leader>a', group = 'Claude' }, { '<leader>c', group = 'Calls' },
       { '<leader>F', group = 'Flutter' }, { '<leader>g', group = 'Git and review' },
@@ -45,33 +50,69 @@ return {
       { '<leader>w', group = 'Write and splits' }, { 'gr', group = 'Language server' },
     },
   } },
-  -- Above the row of hints, not over it.
   { 'j-hui/fidget.nvim', opts = { notification = { window = { y_padding = 1 } } } },
-  { 'folke/snacks.nvim', priority = 900, opts = { dashboard = {
-    enabled = false, -- opened by explorer.start(), never on its own
-    width = 48,
-    formats = { file = function(item)
-      local dir, name = vim.fn.fnamemodify(item.file, ':~:.'):match('^(.-)([^/]+)$')
-      return { { dir, hl = 'dir' }, { name, hl = 'file' } }
-    end },
-    preset = { keys = {
-      -- Focus starts in the file tree, so show the keys that work from anywhere.
-      { icon = '\u{f002}', key = 'f', label = 'Space sf', desc = 'Find file', action = ':Telescope find_files' },
-      { icon = '\u{f0b0}', key = 'g', label = 'Space sg', desc = 'Search text', action = ':Telescope live_grep' },
-      { icon = '\u{f440}', key = 'c', label = 'Space gd', desc = 'Review changes', action = function() SourceFirstReview() end },
-      { icon = '\u{e702}', key = 'l', label = 'Space gl', desc = 'Lazygit', action = ':LazyGit' },
-      { icon = '\u{f11c}', key = '?', label = 'Space', desc = 'All shortcuts', action = ':WhichKey <leader>' },
-    } },
-    sections = {
-      function()
-        return { align = 'center', padding = 2, text = {
-          { vim.fs.basename(vim.uv.cwd()), hl = 'SfTitle' },
-        } }
-      end,
-      { section = 'keys', padding = 2 },
-      { title = 'Recent files', section = 'recent_files', cwd = true, limit = 8, indent = 2 },
+  { 'folke/snacks.nvim', priority = 900, opts = {
+    -- Let Neovim use NormalNC when the file tree has the keys. Snacks'
+    -- Normal override otherwise keeps both panes at full brightness.
+    styles = { dashboard = { wo = {
+      winhighlight = '', statuscolumn = '%{%v:lua.SourceFirstEdge()%}',
+    } } },
+    dashboard = {
+      enabled = false, -- opened by explorer.start(), never on its own
+      width = 48,
+      formats = {
+        label = { '%s', hl = 'SfNote' },
+        icon = function(item)
+          if item.icon ~= 'file' then return { item.icon, width = 2, hl = 'icon' } end
+          -- Snacks passes the whole path, which misses names such as tmux.conf or Dockerfile.
+          local icon, group = require('nvim-web-devicons').get_icon(vim.fs.basename(item.file), nil, { default = true })
+          return { icon, width = 2, hl = group }
+        end,
+        file = function(item, ctx)
+          local path = SourceFirstClip(vim.fn.strtrans(vim.fn.fnamemodify(item.file, ':~:.')), ctx.width or 36, true)
+          local dir, name = path:match('^(.-)([^/]+)$')
+          return { { dir or '', hl = 'dir' }, { name or path, hl = 'file' } }
+        end,
+        desc = function(item, ctx) return { SourceFirstClip(item.desc, ctx.width or 36), hl = 'desc' } end,
+      },
+      preset = { keys = {
+        -- Focus starts in the file tree, so show the keys that work from anywhere.
+        { icon = '\u{f002}', key = 'f', label = 'Space sf', desc = 'Find file', action = ':Telescope find_files' },
+        { icon = '\u{f0b0}', key = 'g', label = 'Space sg', desc = 'Search text', action = ':Telescope live_grep' },
+        { icon = '\u{f440}', key = 'c', label = 'Space gd', desc = 'Review changes', action = function() SourceFirstReview() end },
+        { icon = '\u{e702}', key = 'l', label = 'Space gl', desc = 'Lazygit', action = ':LazyGit' },
+        { icon = '\u{f11c}', key = '?', label = 'Space', desc = 'All shortcuts', action = ':WhichKey <leader>' },
+      } },
+      sections = {
+        function(dashboard)
+          -- Sections resolve again after a split or terminal resize, before layout.
+          local width = math.max(1, math.min(48, vim.api.nvim_win_get_width(dashboard.win) - 2))
+          dashboard.opts.width = width
+          -- Frame 01: the heading starts 18 rows into a 60-row workspace.
+          -- Keep it steady even on the first visit, when history is empty.
+          local height = vim.api.nvim_win_get_height(dashboard.win)
+          dashboard.opts.row = math.max(0, math.min(math.floor(height * 0.3), height - 16))
+          local task = vim.g.sf_start_task
+          local project = vim.g.sf_start_project or vim.fs.basename(vim.g.sf_start_root or vim.uv.cwd())
+          local path = task and width >= 24 and '  in ' .. SourceFirstClip(vim.fn.strtrans(project), math.floor(width / 2) - 5) or ''
+          local title = SourceFirstClip(vim.fn.strtrans(task or project), width - vim.fn.strdisplaywidth(path))
+          return { padding = 2, text = { { title, hl = 'SfTitle' }, { path, hl = 'SfNote' } } }
+        end,
+        { section = 'keys', padding = 2 },
+        function(dashboard)
+          local height = vim.api.nvim_win_get_height(dashboard.win)
+          if height < 13 then return end
+          local recent = require('snacks.dashboard').sections.recent_files({
+            cwd = vim.g.sf_start_root or true, limit = math.min(4, height - 12),
+          })()
+          if #recent == 0 then
+            recent = { { text = { SourceFirstClip('No files opened here yet.', dashboard.opts.width), hl = 'SfNote' } } }
+          end
+          return { { title = 'Recent files', padding = 1 }, recent }
+        end,
+      },
     },
-  } } },
+  } },
   { 'nvim-tree/nvim-tree.lua', config = explorer.setup },
 
   -- Search
@@ -231,7 +272,7 @@ return {
   } },
   { 'kdheepak/lazygit.nvim', cmd = 'LazyGit', keys = { cmd('<leader>gl', 'LazyGit', 'Lazygit') } },
   { 'f-person/git-blame.nvim', event = 'VeryLazy', main = 'gitblame', opts = {
-    enabled = true, message_template = ' <author> • <date> • <summary>', date_format = '%Y-%m-%d',
+    enabled = false, message_template = ' <author> • <date> • <summary>', date_format = '%Y-%m-%d',
     message_when_not_committed = '', set_extmark_options = { priority = 1, hl_mode = 'combine' },
   }, keys = { cmd('<leader>gb', 'GitBlameToggle', 'Toggle line blame') } },
 

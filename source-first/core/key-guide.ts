@@ -2,7 +2,7 @@
 import subprocess from "node:child_process";
 import { readSync } from "node:fs";
 import { terminalSize } from "./terminal.ts";
-import { fit, width, rgb } from "./picker.ts";
+import { fit, width, wrap, paint, sides, splitSides, titleChip, palette, RESET, rgb } from "./picker.ts";
 
 export const SECTIONS: readonly (readonly [string, readonly (readonly [string, string])[]])[] = [
   [
@@ -42,6 +42,8 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
   [
     "Pi conversation",
     [
+      ["Space t", "Pi tabs: o open, n next, p previous"],
+      ["Space t1–9 / tx", "Jump to a tab / confirm close"],
       ["Space m / r", "Pick model / reasoning effort in Normal"],
       ["Shift-Tab", "Cycle reasoning effort"],
       ["Insert Ctrl-Y", "Send now; Shift-Enter previews"],
@@ -54,40 +56,73 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
     ],
   ],
 ];
-export type Line = string | [string, string | null];
+const TITLE = "Source First keys";
+const OPENS_FROM = "from Space ? in Neovim and Pi Normal, or Ctrl-S ? anywhere";
+const READ_ONLY = "Read only. Your place and your draft stay as they are.";
+const { text, muted, panel, mauve } = palette;
+export type Line = readonly [label: string, color?: string, bold?: boolean][];
+const plain = (line: Line) => line.map(([label]) => label).join("");
 export function* lines(cols: number): Generator<Line> {
+  const keyIndent = cols >= 12 ? "  " : "";
+  const detailIndent = cols >= 12 ? "    " : "";
   for (const [section, entries] of SECTIONS) {
-    yield "";
-    yield [section, "#cba6f7"];
+    yield [];
+    yield [[fit(section, cols), text, true]];
     for (const [key, label] of entries) {
-      if (width(label) > cols - 16) {
-        yield ["  " + key, "#89b4fa"];
-        let row = "    ";
-        for (const word of label.split(/\s+/)) {
-          if (width(row) + word.length + 1 > cols && row.trim()) {
-            yield [row, null];
-            row = "    ";
-          }
-          row += (row.trim() ? " " : "") + word;
-        }
-        yield [row, null];
-      } else yield ["  " + key.padEnd(14) + label, null];
+      if (width(label) + 22 <= cols) {
+        yield [[keyIndent + key.padEnd(20), text], [label, muted]];
+      } else {
+        for (const row of wrap(key, cols - keyIndent.length)) yield [[keyIndent + row, text]];
+        for (const row of wrap(label, cols - detailIndent.length)) yield [[detailIndent + row, muted]];
+      }
     }
   }
 }
+
+export function frame(cols: number, rows: number, offset: number): { screen: string; at: number; page: number } {
+  const framed = cols >= 24 && rows >= 6;
+  // Leave one terminal column untouched so drawing never relies on autowrap.
+  const cells = Math.max(1, cols - (framed ? 3 : 1));
+  const inset = cells >= 34 ? " " : "";
+  const inner = cells - inset.length * 2;
+  const hasFooter = rows >= 3;
+  const page = Math.max(1, rows - (framed ? 2 : 0) - (hasFooter ? 2 : 1));
+  const title = ` ${TITLE} `;
+  const close = inner >= 29 ? "Esc close" : "Esc";
+  const showOrigin = width(title + OPENS_FROM + close) + 3 <= inner;
+  const body = [...(showOrigin ? [] : wrap(OPENS_FROM, inner).map((label): Line => [[label, muted]])), ...lines(inner)];
+  const at = Math.max(0, Math.min(body.length - page, offset));
+  const [label, space, escape] = splitSides(title, close, inner - (showOrigin ? width(OPENS_FROM) + 1 : 0));
+  const fill = `\x1b[48;2;${rgb(panel)}m`;
+  // paint() resets SGR after each span; reapply panel fill to keep the frame solid.
+  const ink = (label: string, color = text, bold = false) => paint(label, color, bold, panel) + fill;
+  const edge = framed ? ink("│", mauve) : "";
+  const row = (content: string) => fill + edge + inset + content + inset + edge + RESET;
+  const border = (left: string, right: string) => ink(left + "─".repeat(cells) + right, mauve) + RESET;
+  const header = titleChip(label) + fill + (showOrigin ? " " + ink(OPENS_FROM, muted) : "") + space + ink(escape, muted);
+  const screen = framed ? [border("┌", "┐")] : [];
+  screen.push(row(header));
+  if (rows >= 2) for (let index = 0; index < page; index++) {
+    const line = body[at + index] ?? [];
+    screen.push(row(line.map(([label, color, bold]) => ink(label, color, bold)).join("") +
+      " ".repeat(inner - width(plain(line)))));
+  }
+  if (hasFooter) {
+    const readOnly = inner >= 68 ? READ_ONLY : inner >= 42 ? "Read only · draft and place stay" : "Read only";
+    screen.push(row(ink(sides(readOnly, body.length > page ? "j k scroll" : "", inner), muted)));
+  }
+  if (framed) screen.push(border("└", "┘"));
+  return { screen: screen.join("\r\n"), page, at };
+}
 export function show(): void {
   if (!(process.stdin.isTTY && process.stdout.isTTY)) {
-    console.log("Source First keys");
-    console.log(Array.from(lines(96), (line) => (typeof line === "string" ? line : line[0])).join("\n"));
+    console.log(TITLE);
+    console.log(OPENS_FROM);
+    console.log(Array.from(lines(96), plain).join("\n"));
     return;
   }
   const saved = subprocess.spawnSync("stty", ["-g"], { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" });
   if (saved.error || saved.status !== 0) throw new Error("source-first: cannot read terminal settings");
-  function draw(line: Line, cols: number): string {
-    if (typeof line === "string") return fit(line, cols);
-    const [text, color] = line;
-    return color ? `\x1b[38;2;${rgb(color)}m${fit(text, cols)}\x1b[39m` : fit(text, cols);
-  }
   let at = 0,
     last = "";
   try {
@@ -101,17 +136,11 @@ export function show(): void {
     const buffer = Buffer.alloc(64);
     while (true) {
       const [cols, rows] = terminalSize(0);
-      const cells = Math.max(1, cols - 1),
-        page = Math.max(1, rows - 2),
-        body = Array.from(lines(cells));
-      at = Math.max(0, Math.min(body.length - page, at));
+      const { screen, page, at: start } = frame(cols, rows, at);
+      at = start;
       const position = `${cols},${rows},${at}`;
       if (last !== position) {
-        const footer = " Esc close" + (body.length > page ? "  ·  j/k scroll" : "");
-        const screen: Line[] = [[" Source First keys", "#cba6f7"], ...body.slice(at, at + page)];
-        while (screen.length < page + 1) screen.push("");
-        screen.push([footer, "#bac2de"]);
-        process.stdout.write("\x1b[H\x1b[2J" + screen.map((line) => draw(line, cells)).join("\r\n"));
+        process.stdout.write("\x1b[H\x1b[2J" + screen);
         last = position;
       }
       const count = readSync(0, buffer, 0, buffer.length, null);

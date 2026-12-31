@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-from source_runtime import MISE_DATA
+from source_runtime import MISE_DATA, selected
 import shutil
 import subprocess
 import sys
@@ -205,7 +205,7 @@ def exercise(tmp, port):
         for arg in (['--setup-pi'], ['--detach', project]):
             subprocess.run(['sandbox-exec', '-p', sandbox(), LAUNCHER, *arg], env=env, check=True)
         pane = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()[1]
-        wait('Preview ⇧↵')
+        wait('To pi:main')
         ping, status = poll()
         data = ping['reply']['data']
         assert data['capabilities']['fleetStatus'] == {'version': 1}, data
@@ -235,13 +235,13 @@ def exercise(tmp, port):
         keys('-l', 'unsent draft')
         wait('unsent draft')
         keys('F7')
-        wait('Agents  /  2 active')
+        wait('Agents  2 active')
         wait('now working')
         wait('lane · Map login flow')
         for _ in range(2):
             keys('k')
         keys('j')
-        wait('▍  › lane · Map login flow')
+        until(lambda: selected(mx('capture-pane', '-ept', pane), 'lane · Map login flow'), 'Selected child')
         keys('Enter')
         wait('Esc back')
         wait('loopback/fixture-back · low')
@@ -249,7 +249,7 @@ def exercise(tmp, port):
         keys('Escape')
         wait('Esc close')
         keys('Escape')
-        until(lambda: 'Agents  /' not in screen(), 'F7 closed by Escape')
+        until(lambda: 'Agents  ' not in screen(), 'F7 closed by Escape')
         wait('unsent draft')
         keys('C-c')
         assert poll()[1]['reply']['data']['fleet']['totalActive'] == 2
@@ -274,9 +274,11 @@ def exercise(tmp, port):
             shown('Take over:')
             nvim('y')
             wait('Lead tools held')
-            shown('H hand back')
+            shown('Wait for the lead')
+            assert 'H hand back' not in mx('capture-pane', '-pt', source)
             nvim('H')
             shown('Wait for the lead')
+            wait('Lead tools held')
             keys('F8')
             until(lambda: mx('display-message', '-pt', pane, '#{@sf-state} #{@sf-children}') == 'stopped 1',
                   'one background child remains after F8')
@@ -285,7 +287,8 @@ def exercise(tmp, port):
             nvim('r')
             shown('1 active')
             shown('Map login flow')
-            shown('no lock')
+            shown('not a lock')
+            shown('H hand back')
             nvim('q')
             (Provider.gate / 'fixture-back').touch()
             disk = project / 'demo.txt'
@@ -315,7 +318,7 @@ def exercise(tmp, port):
         keys('F7')
         wait('complete')
         keys('Escape')
-        until(lambda: 'Agents  /' not in screen(), 'F7 closed by Escape')
+        until(lambda: 'Agents  ' not in screen(), 'F7 closed by Escape')
         until(lambda: any(r['kind'] == 'child' and r['state'] == 'complete' and r['session'] == lead
                           for r in history()), 'observed completion on the original session')
         print('PASS: children leave the fleet as they finish; F7 and history include the observed outcome')
@@ -323,7 +326,7 @@ def exercise(tmp, port):
         time.sleep(1)
         confirm('/new')
         until(lambda: any(r.get('start') == 'new' for r in records()), 'new session')
-        wait('Preview ⇧↵')
+        wait('To pi:main')
         ping, status = poll()
         assert ping['session'] != lead, ping
         assert ping['reply']['data']['session']['sessionId'] == status['session'] == ping['session'], ping

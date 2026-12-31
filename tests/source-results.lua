@@ -47,7 +47,9 @@ local function press(keys) fn.feedkeys(api.nvim_replace_termcodes(keys, true, fa
 local function text()
   local lines = api.nvim_buf_get_lines(0, 0, -1, false)
   for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
-    if mark[4].virt_text_pos == 'right_align' then lines[mark[2] + 1] = lines[mark[2] + 1] .. mark[4].virt_text[1][1] end
+    if mark[4].virt_text_pos == 'right_align' then
+      for _, chunk in ipairs(mark[4].virt_text) do lines[mark[2] + 1] = lines[mark[2] + 1] .. chunk[1] end
+    end
   end
   return table.concat(lines, '\n')
 end
@@ -55,7 +57,7 @@ local function run(command, expected)
   if vim.bo.filetype == 'sfReview' then press('q') end
   vim.cmd('SourceCheck ' .. command)
   press(' gt')
-  assert(vim.wait(20000, function() return text():find('At completion', 1, true) ~= nil end, 50), text())
+  assert(vim.wait(20000, function() return text():find('matched at completion', 1, true) ~= nil end, 50), text())
   for _, part in ipairs(expected) do assert(text():find(part, 1, true), part .. ' missing:\n' .. text()) end
 end
 fn.mkdir('test', 'p')
@@ -63,8 +65,8 @@ fn.writefile({ 'const { test, describe, it } = require("node:test"), a = require
   'describe("POST", () => {', '  it("sends once", () => {', '    a.equal(1, 2);', '  });', '});' }, 'test/send.test.js')
 fn.writefile({ '# sends once: the rule' }, 'NOTES.md')
 vim.cmd.edit('src/a.ts')
-run('node --test', { 'exit 1   ·   1 failed, 1 passed', ' sends once  failed', ' GET stops after 3  passed', 'Runner: 1 pass · 1 fail' })
-assert(fn.getline('.') == ' sends once', 'cursor is not on the first failure: ' .. fn.getline('.'))
+run('node --test', { '×  1 failed   1 passed   exit 1', '×  sends once  failed', '✓  GET stops after 3  passed', 'Runner: 1 pass · 1 fail' })
+assert(fn.getline('.') == '×  sends once', 'cursor is not on the first failure: ' .. fn.getline('.'))
 assert(vim.g.sf_check == 'last check 1 failed' and vim.g.sf_check_group == 'SfGone', vim.g.sf_check)
 press('<CR>')
 assert(vim.wait(5000, function() return fn.expand('%:.') == 'test/send.test.js' end, 30), fn.expand('%'))
@@ -83,12 +85,13 @@ local source = fn.readfile('test/send.test.js')
 source[6] = '    a.equal(1, 1);'
 fn.writefile(source, 'test/send.test.js')
 press('R')
-assert(vim.wait(20000, function() return text():find('exit 0   ·   2 passed', 1, true) and text():find('At completion', 1, true) end, 50), text())
-assert(not text():find('  failed \n', 1, true) and vim.g.sf_check_group == 'SfNew')
+assert(vim.wait(20000, function() return text():find('✓  2 passed   exit 0', 1, true) and text():find('matched at completion', 1, true) end, 50), text())
+assert(not text():find('  failed \n', 1, true) and vim.g.sf_check_group == 'SfPassed')
+assert(vim.g.sf_check_command == 'node --test')
 run('python3 -c print("no\\ tests\\ here")', { 'exit 0', 'No individual tests recognised', 'no tests here' })
 assert(vim.g.sf_check == 'last check exit 0')
 -- A crash after passing tests is not a pass.
-run('python3 -c print("PASS:\\ one");raise\\ SystemExit(3)', { 'exit 3', ' one  passed' })
+run('python3 -c print("PASS:\\ one");raise\\ SystemExit(3)', { '×  1 passed   exit 3', '✓  one  passed' })
 assert(vim.g.sf_check == 'last check exit 3' and vim.g.sf_check_group == 'SfGone', vim.g.sf_check)
 press('q')
 print('ok: results from 10 runner formats, unknown lines ignored, tests and locations open, R runs again')
@@ -98,11 +101,13 @@ vim.cmd.edit('src/a.ts')
 fn.writefile({ 'with open("../runs", "a") as f: print("ran", file=f)', 'print("PASS: fixture")' }, 'proof.py')
 local function wait_for(phase)
   assert(vim.wait(9000, function() return vim.g.sf_check == 'last check ' .. phase end, 20), vim.g.sf_check)
-  if phase == 'STALE' or phase == 'unverified' then assert(vim.g.sf_check_group == 'SfChanged') end
+  if phase == 'STALE' or phase == 'unverified' then assert(vim.g.sf_check_group == 'SfAsk') end
   if vim.bo.filetype == 'sfReview' then
     local tab = api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 160 }).str
-    assert(tab:find('Checks ' .. phase, 1, true), tab)
-    assert(text():find(phase, 1, true) and text():find('exit 0   ·   1 passed', 1, true) and text():find(' PASS: fixture', 1, true), text())
+    -- The tab names what no longer holds; a result that does is the first thing below it.
+    assert(phase == '1 passed' or tab:find(phase, 1, true), tab)
+    assert(text():find(phase == '1 passed' and '✓  1 passed   exit 0' or 'It said: 1 passed   exit 0', 1, true), text())
+    assert(text():find(phase, 1, true) and text():find(' PASS: fixture', 1, true), text())
   end
 end
 local system, scans = vim.system, 0
@@ -138,7 +143,7 @@ press('q')
 -- Exercise the same Git refresh used by the visible-workspace poll; no UI or tmux needed.
 poll()
 vim.wait(1000)
-assert(scans == 2 and vim.g.sf_check_group == 'SfNew', scans)
+assert(scans == 2 and vim.g.sf_check_group == 'SfPassed', scans)
 fn.writefile({ '# sends once: the edit' }, 'NOTES.md') -- same XY, same size, not open
 poll()
 wait_for('unverified')
@@ -150,12 +155,12 @@ wait_for('STALE')
 fn.writefile({ '# sends once: the rule' }, 'NOTES.md')
 press('rrr')
 wait_for('1 passed')
-assert(scans == 5 and vim.g.sf_check_group == 'SfNew', scans)
+assert(scans == 5 and vim.g.sf_check_group == 'SfPassed', scans)
 press('q')
 api.nvim_set_current_line('edited')
-assert(vim.g.sf_check_group == 'SfNew') -- drafts excluded
+assert(vim.g.sf_check_group == 'SfPassed') -- drafts excluded
 vim.cmd('silent write')
-assert(vim.g.sf_check == 'last check unverified' and vim.g.sf_check_group == 'SfChanged')
+assert(vim.g.sf_check == 'last check unverified' and vim.g.sf_check_group == 'SfAsk')
 press(' gt')
 wait_for('STALE')
 assert(#fn.readfile('../runs') == 1)

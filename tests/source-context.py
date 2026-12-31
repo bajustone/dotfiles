@@ -66,8 +66,8 @@ def exercise(tmp):
         panes = windows()
         a, b = panes['main:SOURCE'], panes['review:SOURCE']
         lead, review = panes['main:PI'], panes['review:PI']
-        for source, pi in ((a, lead), (b, review)):
-            wait(pi, 'Preview ⇧↵')
+        for source, pi, name in ((a, lead, 'main'), (b, review, 'review')):
+            wait(pi, f'To pi:{name}')
             assert registration(pi)
             keys(source, ':e test.txt', 'Enter')
         keys(lead, '-l', 'main draft')
@@ -107,7 +107,7 @@ def exercise(tmp):
         keys(a, 'Space', 'p', 'l')
         wait(a, 'no longer live')
         mx('respawn-pane', '-t', lead)
-        wait(lead, 'Preview ⇧↵')
+        wait(lead, 'To pi:main')
         fresh = registration(lead, saved)
         assert fresh and fresh != saved and 'staged ·' not in screen(lead)
         mx('set-option', '-p', '-t', lead, '@sf-context', saved)

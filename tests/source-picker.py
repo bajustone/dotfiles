@@ -139,6 +139,45 @@ def terminal(tmp):
             client.close()
     print('PASS: redirected-stdout tty width, guide resize/scroll, Esc/Ctrl-C and restored terminal modes')
 
+    code = (f"import {{ ask }} from {str(ROOT / 'source-first/core/picker.ts')!r};"
+            'console.log("GOT", ask("open task", "billing-api\\0A new name starts from the last commit, without '
+            'uncommitted changes.\\0Use main for the original checkout.", "Ctrl-S t · opens or creates", "Task name…", process.env));')
+    client = Client(['/bin/sh', '-c', 'stty cols 42 rows 12; exec "$@"', 'task', str(BUN), '--no-install',
+                     '--no-env-file', '-e', code], env)
+    try:
+        client.wait('open task')
+        client.wait('uncommitted')
+        client.wait('Use main for the original')
+        client.wait('checkout.')
+        client.wait('Enter open')
+        client.press(*'retry-limits', '\r')
+        client.wait('GOT retry-limits\r')
+    finally:
+        client.close()
+    print('PASS: narrow task prompt retains its note and accepts only the entered task name')
+
+    code = (f"import {{ confirm }} from {str(ROOT / 'source-first/core/picker.ts')!r};"
+            'console.log("CLOSED " + confirm("close session", "work", "/tmp/work", '
+            '[["#fab387", "Not saved: " + "notes.txt, ".repeat(18)], '
+            '["#fab387", "Unsent drafts are lost."]], process.env));')
+    for height in (12, 32):
+        client = Client(['/bin/sh', '-c', f'stty cols 54 rows {height}; exec "$@"', 'close', str(BUN),
+                         '--no-install', '--no-env-file', '-e', code], env)
+        try:
+            client.wait('close session')
+            if height == 12:
+                client.wait('Enlarge to close')
+                assert b'y close it' not in client.seen
+                client.press('y', '\x1b')
+            else:
+                client.wait('Unsent drafts are lost.')
+                client.wait('y close it')
+                client.resize(42, 12)
+            client.wait('CLOSED false')
+        finally:
+            client.close()
+    print('PASS: close cannot accept hidden warnings or a resized confirmation')
+
 
 def exercise(tmp):
     stubs = tmp / 'bin'
@@ -184,6 +223,7 @@ def exercise(tmp):
         else:
             client.press('\x13', key)
         client.wait(title)
+        assert b'Ghostty  /  ' not in client.seen
         client.wait('billing-api')
         client.wait('Switch project')
         client.wait('choose')
@@ -257,7 +297,9 @@ def exercise(tmp):
             assert f']{state}' in tab and title.endswith(' · ' + state)
             tab, title = activity(state, '?')
             assert f']lead {state}' in tab and title.endswith(' · lead ' + state)
-        for state, count in (('idle', '0'), ('idle', '?'), ('idle', '1private'), ('private', '1')):
+        tab, title = activity('idle', '0')
+        assert '○ idle' in tab and 'idle' not in title, (tab, title)
+        for state, count in (('idle', '?'), ('idle', '1private'), ('private', '1')):
             tab, title = activity(state, count)
             assert all(word not in tab + title for word in ('idle', 'active', 'private', '?')), (tab, title)
         tab, title = activity('idle', '3')
@@ -304,9 +346,9 @@ def exercise(tmp):
         client.wait('billing-api')
         client.seen = b''
         client.press('v')
-        client.wait('comparison: matched')
+        client.wait('Matched at ')
         client.press('\r')
-        client.wait('Evidence at completion: matched')
+        client.wait('Evidence: matched at completion')
         client.press('\r')
 
         # Block a Git grandchild of the evidence reader. Quit must neither
@@ -341,35 +383,43 @@ def exercise(tmp):
         assert 'draft stays here' in mx('capture-pane', '-pt', destination)
         print('PASS: Ctrl-S y shows history, compares from the invoking checkout and preserves all panes and drafts')
 
-        open_modal('s', 'Ghostty  /  tmux sessions')
+        open_modal('s', 'tmux sessions')
         client.wait('1 task')
         client.wait('working')
         client.wait('waiting for you · 2 active')
         client.wait('1 active · lead done')
-        client.wait('restores source, draft and recipient')
+        client.wait('Ctrl-S s · resume project')
         assert b'recent-only' not in client.seen
         assert focus().startswith(names[0] + ':') and shape() == before
         cancel_modal()
         assert focus().startswith(names[0] + ':') and shape() == before
         print('PASS: styled session popup, live statuses, Esc cancellation and no auto-accept')
 
-        open_modal('s', 'Ghostty  /  tmux sessions')
+        open_modal('s', 'tmux sessions')
         client.press(*'web-app', '\r')  # no pause for the search to catch up
         until(lambda: focus() == names[1] + ':' + destination)
         assert 'draft stays here' in mx('capture-pane', '-pt', destination)
         assert shape() == before
         print('PASS: session search + Enter retains the destination active pane, draft and PIDs')
 
-        open_modal('\x05', 'Ghostty  /  projects')
+        open_modal('\x05', 'projects')
         client.wait('Ctrl-E')
         client.wait('recent-only')
         client.wait('1 active · lead done')
         client.wait('not open')
         cancel_modal()
         client.resize(80, 24)
-        open_modal('s', 'Ghostty  /  tmux sessions')
+        open_modal('s', 'tmux sessions')
         client.wait('Ctrl-S s')
         cancel_modal()
+        client.seen = b''
+        client.press('\x13', 't')
+        client.wait('open task')
+        client.wait('starts from the last commit')
+        client.wait('Use main for the original checkout.')
+        client.wait('Enter open')
+        client.press('\x1b')
+        client.pump(.3)
         assert shape() == before and not (tmp / 'pwned').exists()
         print('PASS: project/recent distinction, 80-column modal and hostile fzf defaults ignored')
 
@@ -390,7 +440,7 @@ def exercise(tmp):
         client.pump(.5)
         mx('send-keys', '-t', '=' + names[2] + ':Notes', 'ggOunsaved')
         client.pump(.3)
-        open_modal('s', 'Ghostty  /  tmux sessions')
+        open_modal('s', 'tmux sessions')
         client.wait('Ctrl-X close')
         ask('billing-api')
         client.wait('Stops Pi, working in main')
@@ -428,7 +478,7 @@ def exercise(tmp):
         for pid in mx('list-panes', '-s', '-t', '=' + names[2], '-F', '#{pane_pid}').splitlines():
             os.kill(int(pid), signal.SIGKILL)
         until(lambda: set(mx('list-panes', '-s', '-t', '=' + names[2], '-F', '#{pane_dead}').splitlines()) == {'1'})
-        open_modal('s', 'Ghostty  /  tmux sessions')
+        open_modal('s', 'tmux sessions')
         client.seen = b''
         client.press(*'dotfiles', '\x18')
         until(lambda: names[2] not in sessions())

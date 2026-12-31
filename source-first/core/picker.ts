@@ -8,8 +8,22 @@ import { COMBINING, WIDE, contains } from "./unicode-width.ts";
 import type { Agent } from "./fleet.ts";
 
 export const RESET = "\x1b[0m";
-export const COLORS =
-  "fg:#cdd6f4,bg:#181825,fg+:#cdd6f4,bg+:#39304e,hl:#89b4fa,hl+:#89b4fa,prompt:#cba6f7,pointer:#cba6f7,gutter:#181825,header:#cba6f7,header-bg:#27273b,header-border:#27273b,footer:#bac2de,border:#cba6f7,input-border:#45475a,footer-border:#45475a,query:#cdd6f4,ghost:#bac2de";
+export const palette = {
+  crust: "#11111b",
+  panel: "#2a2a3f",
+  selection: "#43385f",
+  text: "#cdd6f4",
+  muted: "#a6adc8",
+  subtle: "#8e93ad",
+  mauve: "#cba6f7",
+  blue: "#89b4fa",
+  teal: "#94e2d5",
+  yellow: "#f9e2af",
+  peach: "#fab387",
+  red: "#f38ba8",
+};
+const { panel, selection, text, muted, mauve, blue, teal, yellow, peach, red } = palette;
+export const COLORS = `fg:${text},bg:${panel},fg+:${text},bg+:${selection},hl:${blue},hl+:${blue},prompt:${mauve},pointer:${mauve},gutter:${panel},header:${muted},footer:${muted},border:${mauve},query:${text},ghost:${muted}`;
 function escaped(char: string): string {
   const simple: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t", "\\": "\\\\" };
   if (simple[char]) return simple[char];
@@ -58,37 +72,108 @@ export function fit(text: string, cells: number): string {
   }
   return result + "…";
 }
-export function columns(): number {
+export function wrap(text: string, cells: number, literal = false): string[] {
+  if (cells <= 0) return [""];
+  const rows: string[] = [];
+  let row = "",
+    used = 0;
+  for (const word of literal ? [text] : text.trim().split(/\s+/)) {
+    if (row && used + 1 + width(word) > cells) {
+      rows.push(row);
+      row = "";
+      used = 0;
+    }
+    if (row) {
+      row += " ";
+      used++;
+    }
+    for (const char of word) {
+      const size = cellWidth(char);
+      if (size > cells) {
+        if (row) rows.push(row);
+        rows.push(fit(char, cells));
+        row = "";
+        used = 0;
+      } else {
+        if (used + size > cells) {
+          rows.push(row);
+          row = "";
+          used = 0;
+        }
+        row += char;
+        used += size;
+      }
+    }
+  }
+  if (row || !rows.length) rows.push(row);
+  return rows;
+}
+function size(required = false): [number, number] {
   let fd: number | undefined;
   try {
     fd = openSync("/dev/tty", "r");
-    return terminalSize(fd)[0];
+    return terminalSize(fd);
   } catch {
-    return 96;
+    return required ? [0, 0] : [96, 24];
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
 }
-export function room(): number {
-  return Math.max(12, columns() - 9);
+export function columns(): number {
+  return size()[0];
 }
-export function sides(left: string, right: string, cells: number): string {
-  right = fit(right, Math.max(0, Math.floor(cells / 2)));
-  left = fit(left, Math.max(0, cells - width(right) - 2));
-  return left + " ".repeat(Math.max(0, cells - width(left) - width(right))) + right;
+export function room(cols = columns()): number {
+  return Math.max(1, cols - 9);
+}
+export function splitSides(
+  left: string,
+  right: string,
+  cells: number,
+  rightCells = Math.floor(cells / 2),
+): [string, string, string] {
+  right = fit(right, Math.max(0, Math.min(cells - 2, rightCells)));
+  left = fit(left, cells - (right ? width(right) + 2 : 0));
+  return [left, " ".repeat(Math.max(0, cells - width(left) - width(right))), right];
+}
+export function sides(left: string, right: string, cells: number, rightCells?: number): string {
+  return splitSides(left, right, cells, rightCells).join("");
 }
 export function pathLabel(path: string): string {
   const rel = relative(homedir(), path);
   return safe(!isAbsolute(rel) && rel !== ".." && !rel.startsWith("../") ? "~/" + (rel || ".") : path);
 }
 export type ActivityAgent = Pick<Agent, "state" | "children">;
+export function leadColor(state: string): string {
+  switch (state) {
+    case "error":
+      return red;
+    case "waiting":
+    case "exited":
+    case "ambiguous":
+    case "missing":
+      return peach;
+    case "working":
+      return yellow;
+    case "done":
+      return teal;
+    default:
+      return muted;
+  }
+}
 export function activity(agents: readonly ActivityAgent[]): [string, string] {
   const counts = new Map<string, number>();
   for (const agent of agents) counts.set(agent.state, (counts.get(agent.state) ?? 0) + 1);
-  if (!counts.size) return ["status unavailable", "#bac2de"];
+  if (!counts.size) return ["status unavailable", muted];
   const known = agents.filter((agent) => agent.children !== "-");
   const active = known.reduce((n, agent) => n + Number(agent.children), 0),
     partial = known.length !== agents.length;
+  const color = counts.has("error")
+    ? red
+    : counts.has("waiting") || counts.has("exited")
+      ? peach
+      : active || counts.has("done")
+        ? teal
+        : counts.has("working") ? yellow : muted;
   const labels: string[] = [];
   for (const state of ["error", "waiting"]) {
     const count = counts.get(state) ?? 0;
@@ -98,7 +183,6 @@ export function activity(agents: readonly ActivityAgent[]): [string, string] {
       labels.push(agents.length === 1 ? label : `${count} ${label}`);
     }
   }
-  const color = labels.length ? "#fab387" : "#94e2d5";
   if (active) labels.push(`${active}${partial ? "+" : ""} active`);
   else if (
     partial &&
@@ -122,11 +206,19 @@ export function activity(agents: readonly ActivityAgent[]): [string, string] {
 export function rgb(color: string): string {
   return [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16)).join(";");
 }
+export function paint(label: string, fg: string, bold = false, bg?: string): string {
+  return `\x1b[${bold ? "1;" : ""}38;2;${rgb(fg)}${bg ? `;48;2;${rgb(bg)}` : ""}m${label}${RESET}`;
+}
+export function titleChip(title: string): string {
+  return paint(title, palette.crust, true, mauve);
+}
 export function row(title: string, status: string, color: string, detail: string, cells: number): string {
-  let line = sides(title, status, cells);
-  status = fit(status, Math.max(0, Math.floor(cells / 2)));
-  if (status) line = line.slice(0, -status.length) + `\x1b[38;2;${rgb(color)}m${status}${RESET}`;
-  return line + "\n\x1b[38;2;186;194;222m" + fit(detail, cells) + RESET;
+  const statusCells = cells - Math.min(width(title), Math.max(8, Math.floor(cells / 2))) - 2;
+  const path = paint(fit(detail, cells), muted);
+  if (cells < 42 && width(status) > statusCells)
+    return [fit(title, cells), paint(fit(status, cells), color), path].join("\n");
+  const [left, space, right] = splitSides(title, status, cells, statusCells);
+  return left + space + (right ? paint(right, color) : "") + "\n" + path;
 }
 export function entries(
   roots: Map<string, string>,
@@ -135,11 +227,15 @@ export function entries(
 ): string[] {
   return Array.from(roots, ([path, state]) => {
     const tasks = agents.filter((agent) => agent.root === path);
-    const [status, color] = state === "open" ? activity(tasks) : ["not open", "#bac2de"];
-    const detail = tasks.length
-      ? `${tasks.length} task${tasks.length !== 1 ? "s" : ""} · ${tasks.map((agent) => safe(agent.task)).join(" / ")} · ${pathLabel(path)}`
-      : (state === "open" ? "Task details unavailable" : "Git checkout") + " · " + pathLabel(path);
-    return row(safe(basename(path) || path), status, color, detail, cells);
+    const [status, color] = state === "open" ? activity(tasks) : ["not open", muted];
+    const summary = tasks.length
+      ? `${tasks.length} task${tasks.length !== 1 ? "s" : ""} · ${tasks.map((agent) => safe(agent.task)).join(" / ")}`
+      : state === "open" ? "Task details unavailable" : "Git checkout";
+    const checkout = pathLabel(path);
+    const detail = [summary, checkout];
+    // In a cramped picker, keep the checkout visible before the task names crowd it out.
+    if (width(summary + " · " + checkout) > cells) detail.reverse();
+    return row(safe(basename(path) || path), status, color, detail.join(" · "), cells);
   });
 }
 export const MATCHING = ["--read0", "--print0", "--ansi", "--delimiter=\t", "--tiebreak=begin,index"];
@@ -160,10 +256,11 @@ export function search(
   env: NodeJS.ProcessEnv,
   close = false,
   at = 0,
+  heading?: string,
 ): [number | null, boolean] {
   const lines = rows.map((row, index) => `${index}\t${row}`).join("\0") + "\0";
-  function run(args: string[]): string[] {
-    const result = fzf([...MATCHING, ...args], lines, env);
+  function run(args: string[], input = lines): string[] {
+    const result = fzf([...MATCHING, ...args], input, env);
     if (result.status === 1 || result.status === 130) process.exit(0);
     if (result.status !== 0) throw new Error(`source-first: fzf failed (${result.status ?? result.signal})`);
     const text = String(result.stdout);
@@ -182,12 +279,16 @@ export function search(
   ];
   if (close)
     binds.push("enter:print(open)+accept", "ctrl-x:print(close)+accept-non-empty", `load:pos(${at + 1})`);
-  const output = run([
-    "--print-query",
-    "--with-nth=2..",
-    "--bind=double-click:ignore," + binds.join(","),
-    ...options,
-  ]);
+  const output = run(
+    [
+      "--print-query",
+      "--with-nth=2..",
+      "--bind=double-click:ignore," + binds.join(","),
+      ...options,
+      ...(heading ? ["--header-lines=1", "--gap=1"] : []),
+    ],
+    heading ? `\t${heading}\0${lines}` : lines,
+  );
   if (output.length < 2) return [null, false];
   const query = output[0],
     events = output.slice(1, -1);
@@ -207,12 +308,16 @@ export function modal(
   ghost: string,
   env: NodeJS.ProcessEnv,
   escape = "Esc close",
+  [cols, rows] = size(),
 ): [string[], NodeJS.ProcessEnv] {
-  const cells = room(),
-    close = fit(escape, Math.floor(cells / 2));
-  let header = sides("Ghostty  /  " + title, close, cells);
-  if (close) header = header.slice(0, -close.length);
-  header = `\x1b[1;38;2;203;166;247m${header}\x1b[22;38;2;186;194;222m${close}`;
+  const cells = room(cols);
+  const [label, space, close] = splitSides(` ${title} `, cells < 28 ? "Esc" : escape, cells);
+  const header = titleChip(label) + space + paint(close, muted);
+  const stackFooter = cells < 43 && rows >= 10 && width(hint) + 2 + width(action) > cells;
+  const footer = stackFooter
+    ? fit(hint, cells) + "\n" + fit(action, cells)
+    : sides(hint, action, cells, Math.max(Math.floor(cells / 2), Math.min(width(action), cells - 12)));
+  const spacer = rows >= 12 && !stackFooter ? "\n " : "";
   const clean = { ...env };
   delete clean.FZF_DEFAULT_OPTS;
   delete clean.FZF_DEFAULT_OPTS_FILE;
@@ -220,22 +325,22 @@ export function modal(
     [
       "--reverse",
       "--style=minimal",
-      "--border=thinblock",
+      "--border=sharp",
+      "--padding=0,1",
       "--highlight-line",
-      "--gap=1",
+      "--gap=0",
       "--gap-line=",
       "--no-scrollbar",
       "--no-hscroll",
+      "--ellipsis=…",
       "--no-multi",
       "--info=hidden",
       "--header-first",
-      "--header=" + header,
-      "--header-border=thinblock",
+      "--header=" + header + spacer,
       "--prompt=› ",
       "--ghost=" + ghost,
-      "--input-border=bottom",
-      "--footer=" + sides(hint, action, cells),
-      "--footer-border=top",
+      "--footer=" + (spacer ? " \n" : "") + footer,
+      "--footer-border=none",
       "--pointer=▎",
       "--color=" + COLORS,
     ],
@@ -248,26 +353,33 @@ export function pick(
   ghost: string,
   rows: string[],
   env: NodeJS.ProcessEnv,
-  action = "↑ ↓ move · ↵ choose",
+  action?: string,
   close = false,
   at = 0,
+  heading?: string,
 ): [number | null, boolean] {
-  const [options, clean] = modal(title, hint, action, ghost, env);
-  return search(options, rows, clean, close, at);
+  const [options, clean] = modal(title, hint, action ?? (room() >= 48 ? "↑ ↓ move   Enter choose" : "Enter choose"), ghost, env);
+  return search(options, rows, clean, close, at, heading);
 }
 export function ask(title: string, note: string, hint: string, ghost: string, env: NodeJS.ProcessEnv): string {
-  const [options, clean] = modal(title, hint, "↵ open", ghost, env);
+  const cells = room(),
+    [options, clean] = modal(title, hint, "Enter open", ghost, env);
+  const [place, ...notes] = note.split("\0");
+  const body = [
+    paint(fit(place, cells), text, true),
+    ...notes.flatMap((line) => wrap(line, cells).map((part) => paint(part, muted))),
+  ];
   const answer = fzf(
     [
       "--disabled",
       "--read0",
+      "--ansi",
       ...options,
-      "--gap=0",
       "--pointer= ",
-      "--color=bg+:#181825",
-      "--bind=enter:print-query",
+      `--color=bg+:${panel}`,
+      "--bind=enter:print-query,double-click:ignore",
     ],
-    note,
+    body.join("\0"),
     clean,
   );
   return answer.status === 0 || answer.status === 1 ? String(answer.stdout).replace(/\n+$(?![\s\S])/, "") : "";
@@ -279,30 +391,39 @@ export function confirm(
   lines: [string, string][],
   env: NodeJS.ProcessEnv,
 ): boolean {
-  const cells = room(),
-    [options, clean] = modal(title, "y close it", "Esc keep it", "", env, "Esc back");
+  const dimensions = size(true);
+  const [cols, rows] = dimensions;
+  if (!cols || !rows) return false;
+  const cells = room(cols);
+  // Don't let a scrollable list hide the identity or a loss behind a live y.
+  // Reserve two border rows, and up to two rows each for header and footer.
   const note = [
+    ...wrap(name, cells, true).map(part => paint(part, text, true)),
+    ...wrap(place, cells, true).map(part => paint(part, muted)),
     " ",
-    `\x1b[1m${fit(name, cells)}${RESET}\n\x1b[38;2;186;194;222m${fit(place, cells)}${RESET}`,
-    " ",
-    ...lines.map(([color, line]) => `\x1b[38;2;${rgb(color)}m${fit(line, cells)}${RESET}`),
+    ...lines.flatMap(([color, line]) => wrap(line, cells).map(part => paint(part || " ", color))),
   ];
-  return (
-    fzf(
-      [
-        "--no-input",
-        "--read0",
-        "--ansi",
-        ...options,
-        "--gap=0",
-        "--pointer= ",
-        "--color=bg+:#181825",
-        "--bind=y:accept,enter:ignore,double-click:ignore",
-      ],
-      note.join("\0"),
-      clean,
-    ).status === 0
+  const fits = cells >= 24 && note.length + 6 <= rows;
+  const [options, clean] = modal(
+    title, fits ? "y close it" : "Enlarge to close", "Esc keep it", "", env, "Esc back", dimensions,
   );
+  const answer = fzf(
+    [
+      "--no-input",
+      "--read0",
+      "--ansi",
+      ...options,
+      "--pointer= ",
+      `--color=bg+:${panel}`,
+      "--bind=resize:abort,enter:ignore,double-click:ignore,y:" + (fits ? "print(close)+accept" : "ignore"),
+    ],
+    note.join("\0"),
+    clean,
+  );
+  if (!fits || answer.status !== 0 || !String(answer.stdout).startsWith("close\n")) return false;
+  // Also catch a resize between measurement and fzf taking over the tty.
+  const [nowCols, nowRows] = size(true);
+  return cols === nowCols && rows === nowRows;
 }
 export function choose(
   roots: Map<string, string>,
@@ -314,15 +435,15 @@ export function choose(
   if (!Bun.which("fzf", { PATH: env.PATH }))
     throw new Error("source-first: project/session search needs fzf; Ctrl-S w opens the tmux tree");
   const cells = room();
-  let hint = sessions ? "Ctrl-S s · restores source, draft and recipient" : "Ctrl-E · open or resume a project";
-  if (cells < (sessions ? 84 : 76)) hint = sessions ? "Ctrl-S s · resume project" : "Ctrl-E · open project";
+  const hint = sessions ? "Ctrl-S s · resume project" : "Ctrl-E · open project";
+  const action = sessions ? (cells >= 55 ? "Enter choose   Ctrl-X close" : "Enter · Ctrl-X close") : undefined;
   const [chosen, close] = pick(
     sessions ? "tmux sessions" : "projects",
     hint,
     "Switch project…",
     entries(roots, agents, cells),
     env,
-    sessions ? (cells >= 76 ? "↑ ↓ move · " : "") + "↵ choose · Ctrl-X close" : undefined,
+    action,
     sessions,
     at,
   );

@@ -17,10 +17,10 @@ local alive, close, paint = drawer.alive, drawer.close, drawer.paint
 local scope, left = nil, {}
 
 local function selected(d)
-  return d.all and d.all.rows[api.nvim_win_get_cursor(d.win)[1]]
+  return d.all and d.all.rows[drawer.row(d)]
 end
 
-local letters = { A = 'SfNew', M = 'SfChanged', D = 'SfGone', R = 'SfPath', ['!'] = 'SfAsk' }
+local letters = { A = { '+', 'SfNew' }, M = { 'M', 'SfNote' }, D = { 'D', 'SfGone' }, R = { 'R', 'SfPath' }, ['!'] = { '!', 'SfGone' } }
 
 local function clock(at)
   local day = os.date('%Y-%m-%d', at)
@@ -29,23 +29,43 @@ end
 
 local function plural(n, word) return n .. ' ' .. word .. (n == 1 and '' or 's') end
 
--- The one line under the list: what it does not show.
+-- What the tabs say at the right edge: the sums, unless the list no longer describes the files.
+local function sums(d)
+  if d.stale then return { { d.stale .. ' · r', 'SfAsk' } } end
+  local out = {}
+  if d.all.added > 0 then table.insert(out, { '+' .. d.all.added, 'SfNew' }) end
+  if d.all.removed > 0 then table.insert(out, { (#out > 0 and ' −' or '−') .. d.all.removed, 'SfGone' }) end
+  return #out > 0 and out or nil
+end
+
+-- Under the list: what it does not show.
 local function notes(d)
-  if d.saving then return drawer.note(d, { { 'Saving review checkpoint…', 'SfNote' } }) end
-  if d.stale then return drawer.note(d, { { d.stale .. ' since this list was made · r refresh', 'SfAsk' } }) end
-  local row, words = selected(d), {}
-  if row and changes.drafts[row.path] then table.insert(words, 'This file has unsaved edits, which are not compared. b shows them') end
-  local out = d.all.left
+  for _, about in ipairs(d.about or {}) do if about.sums then about.right = sums(d) end end
+  vim.cmd.redrawstatus()
+  if d.saving then return drawer.note(d, { { 'Saving review checkpoint…', 'SfChanged' } }) end
+  if d.failed then
+    return drawer.note(d, { { { '⚠  ', 'SfAsk' }, { 'Review checkpoint not saved.', 'SfAsk' },
+      { ' Refresh and retry; snapshots are limited to 256 MiB.' }, indent = 3 }, { '   Refresh to see which checkpoint is current now.', indent = 3 } })
+  end
+  if d.stale then
+    return drawer.note(d, { { { '↶  ', 'SfAsk' }, { d.stale, 'SfDirty' }, { ' since this list was made.' },
+      { ' Press r to refresh before checkpointing disk.', 'SfText' }, indent = 3 } })
+  end
+  local row, words, out = selected(d), {}, d.all.left
+  local draft = row and changes.drafts[row.path]
   if out.many then table.insert(words, 'Without untracked files: there are more than 5000') end
   if out.large > 0 then table.insert(words, 'Without ' .. plural(out.large, 'untracked file') .. ' over 2 MB') end
   if out.nested > 0 then table.insert(words, 'Without ' .. (out.nested == 1 and 'a nested repository' or out.nested .. ' nested repositories')) end
-  drawer.note(d, #words > 0 and { { table.concat(words, ' · '), row and changes.drafts[row.path] and 'SfAsk' or 'SfNote' } } or nil)
+  local line = {}
+  if draft then table.insert(line, { 'This file has unsaved edits, which are not compared. b shows them', 'SfAsk' }) end
+  if #words > 0 then table.insert(line, { (draft and ' · ' or '') .. table.concat(words, ' · ') }) end
+  drawer.note(d, #line > 0 and { line } or nil)
 end
 
 -- Show the change of the current row above the list.
 local function follow(d)
   if not alive(d) or d.view ~= 'list' or not d.all then return end
-  local at = api.nvim_win_get_cursor(d.win)[1]
+  local at = drawer.row(d)
   local row = d.all.rows[at]
   if row then left = { path = row.path, line = row.line } end
   notes(d)
@@ -72,59 +92,46 @@ local function next_scope(all)
 end
 
 local function draw(d, at)
-  local all, rows, lines, spans, states = d.all, {}, {}, {}, {}
+  local all, rows = d.all, {}
   local more, less = 0, 0
   for _, row in ipairs(all.rows) do
     more = math.max(more, row.hunk and row.added > 0 and #tostring(row.added) or 0)
     less = math.max(less, row.hunk and row.removed > 0 and #tostring(row.removed) or 0)
   end
-  local room = math.max(5, api.nvim_win_get_width(d.win) - more - less - 14)
+  -- Two columns of numbers; one that would stay empty takes no room.
+  local function count(sign, n, wide)
+    local text = (n or 0) > 0 and sign .. n or ''
+    return wide == 0 and '' or (' '):rep(wide + 3 - fn.strdisplaywidth(text)) .. text
+  end
   for i, row in ipairs(all.rows) do
     local name = (row.file.old and row.file.old .. ' → ' or '') .. row.path .. (row.line and ':' .. row.line or '')
-    local detail = row.symbol or row.text or ''
-    if row.file.staged_only then detail = 'staged only · ' .. detail end
-    rows[i] = { fn.strtrans(name), fn.strtrans(fn.strcharpart(detail, 0, room)), '' }
+    local detail = { { fn.strtrans(fn.strcharpart(row.symbol or row.text or '', 0, 400)) } }
+    if row.file.staged_only then detail = { { 'staged only', 'SfAsk' }, { ' · ' .. detail[1][1] } } end
+    rows[i] = { fn.strtrans(name), detail, { { changes.drafts[row.path] and '●' or ' ', 'SfAsk' },
+      { count('+', row.added, more), 'SfNew' }, { count('−', row.removed, less), 'SfGone' } }, path = true, mark = letters[row.status] }
   end
-  lines, spans = drawer.columns(rows)
-  for i, row in ipairs(all.rows) do
-    -- The status letter goes before the path that columns() has placed.
-    local name = spans[i]
-    lines[i] = ' ' .. row.status .. ' ' .. lines[i]
-    name[2], name[3] = name[2] + 3, name[3] + 3
-    if i > 1 and all.rows[i - 1].path == row.path then name[4] = 'SfNote' end
-    if fn.strdisplaywidth(lines[i]) > room then
-      local count = room - 1
-      while fn.strdisplaywidth(fn.strcharpart(lines[i], 0, count)) >= room do count = count - 1 end
-      lines[i] = fn.strcharpart(lines[i], 0, count) .. '…'
-      name[3] = math.min(name[3], #lines[i])
-    end
-    table.insert(spans, { i, 1, 2, letters[row.status] })
-    table.insert(spans, { i, name[3], #lines[i], row.symbol and 'SfText' or 'SfNote' })
-    -- Two columns of numbers; one that would stay empty takes no room.
-    local function count(sign, n, wide)
-      local text = (n or 0) > 0 and sign .. n or ''
-      return wide == 0 and '' or (' '):rep(wide + 2 - fn.strdisplaywidth(text)) .. text
-    end
-    states[i] = { { changes.drafts[row.path] and '  ●' or '   ', 'SfAsk' }, { count('+', row.added, more), 'SfNew' }, { count('−', row.removed, less), 'SfGone' }, { ' ' } }
+  local lines, spans, states, strong = drawer.columns(rows, drawer.room(d))
+  local since = all.scope ~= 'all' and ' since ' .. scopes[all.scope] .. ' at ' .. clock(all.at)
+  local next, empty = next_scope(all), #rows == 0
+  local bold = { since and (empty and 'No changes' or plural(#rows, 'change')) or empty and 'Nothing uncommitted' or 'Uncommitted', 'SfPreviewAt' }
+  local files, tail = { ' in ' .. plural(#all.files, 'file') }, { since or empty and ' between HEAD and disk' or ' · ' .. plural(#all.files, 'file') }
+  -- In a narrow drawer the time goes before the sums, and what it is since goes last.
+  local brief, about = { since and ' since ' .. scopes[all.scope] or '' }, {}
+  for _, words in ipairs({ { bold, since and not empty and files or { '' }, tail }, { bold, tail }, { bold, brief }, { bold } }) do
+    table.insert(about, vim.tbl_extend('force', words, { sums = true, right = sums(d) }))
+    table.insert(about, words)
   end
-  local since = all.scope ~= 'all' and scopes[all.scope] .. ' at ' .. clock(all.at)
-  local next = next_scope(all)
-  local switch = next and 'S ' .. (next == 'all' and '' or 'since ') .. scopes[next] or ''
-  if #lines == 0 then
-    lines[1] = (since and ' No changes since ' .. since .. '.' or ' Nothing uncommitted.') .. (next and ' ' .. switch or '')
+  local head = { {} }
+  if empty then
+    table.insert(head, { { 'Nothing to look at.' } })
+    if next then table.insert(head, { { 'S', 'SfText' }, { ' next scope: ' .. scopes[next] } }) end
   end
-  drawer.counts.changes = #all.rows
-  local name, files = { since and 'Since ' .. since or 'Uncommitted', 'SfAgent' }, { ' · ' .. plural(#all.files, 'file'), 'SfNote' }
-  local sums = { { '  +' .. all.added, 'SfNew' }, { ' −' .. all.removed, 'SfGone' } }
-  if all.removed == 0 then sums[2] = nil end
-  if all.added == 0 then table.remove(sums, 1) end
-  local brief = { all.scope == 'review' and 'Since checkpoint' or since and 'Since ' .. clock(all.at) or 'Uncommitted', 'SfAgent' }
-  local about = #all.rows == 0 and { { name }, { brief } } or { { name, files, unpack(sums) }, { name, unpack(sums) }, { brief, unpack(sums) }, { brief } }
+  d.repaint = function() if d.view == 'list' and d.all then draw(d, drawer.row(d)) end end
   paint(d, lines, nil, {
-    line = at, spans = spans, states = states, room = 1, about = about,
-    hints = (next and switch .. ' · ' or '') .. (all.scope == 'asked' and 'P pin baseline · ' or '')
-      .. (all.review and 'A advance to disk · ' or 'A checkpoint disk · ')
-      .. (#rows > 0 and 'j/k next change · Enter open · Ctrl-D/U scroll · Space pa to Pi · ' or 'r refresh · ') .. 'Tab next',
+    head = head, list = not empty, quiet = empty, line = at, spans = spans, states = states, strong = strong, room = 1, about = about,
+    hints = (empty and 'r refresh · ' or 'j k move · Enter open · ') .. (all.scope == 'asked' and 'P pin · ' or '')
+      .. (next and 'S next scope · ' or '') .. (all.review and 'A advance · ' or 'A checkpoint · ')
+      .. (empty and '' or 'v patch · Space pa to Pi · ') .. 'Tab next tab',
   })
   follow(d)
 end
@@ -137,11 +144,12 @@ local function list(d, at)
   changes.refresh()
   changes.compare(scope, function(all)
     if not alive(d) or d.view ~= 'list' or d.revision ~= revision then return end
-    d.stale, d.seen = false, nil
+    d.stale, d.seen, d.failed = false, nil, false
     if not all then
       d.all = nil
       preview.hide()
-      return paint(d, { ' ' .. (changes.error or 'No Git checkout to compare here.') }, nil, { hints = 'r refresh · Tab next' })
+      return paint(d, { changes.error or 'No Git checkout to compare here.' }, nil,
+        { head = { {} }, quiet = true, wrap = true, hints = 'r refresh · Tab next tab' })
     end
     d.all, d.seen = all, changes.seen(all)
     if d.seen.mark and not d.seen.baseline then d.stale = 'Baseline changed' end
@@ -175,14 +183,21 @@ local function checkpoint(d, pin)
   if not pin and d.stale then return warn('Press r to refresh before checkpointing disk.') end
   local what = pin and 'disk just before your message at ' .. clock(all.at) or 'disk now'
   local action = all.review and 'Replace' or 'Set'
-  local question = action .. ' this checkout’s review checkpoint with ' .. what .. '?\nUnsaved edits are excluded. This does not approve changes.'
-  if fn.confirm(question, '&Cancel\n&' .. action, 1) ~= 2 then return end
-  d.saving = true
+  if not drawer.confirm({
+    title = pin and 'Pin review checkpoint' or all.review and 'Advance review checkpoint' or 'Set review checkpoint',
+    said = { action .. ' this checkout’s review checkpoint with ' .. what .. '?', 'Unsaved edits are excluded. This does not approve changes.' },
+    yes = action, does = action:lower(),
+  }) then return end
+  d.saving, d.failed = true, false
   notes(d)
   changes.checkpoint(pin and all.asked or 'disk', all.review, function(saved)
     d.saving = false
-    if not saved then warn('Review checkpoint not saved. Refresh and retry; snapshots are limited to 256 MiB.') end
-    if not alive(d) or d.view ~= 'list' or not d.all then return end
+    local listed = alive(d) and d.view == 'list' and d.all
+    if not saved then
+      d.failed = listed ~= nil and revision == d.revision
+      warn('Review checkpoint not saved. Refresh and retry; snapshots are limited to 256 MiB.')
+    end
+    if not listed then return end
     if not saved or revision ~= d.revision then return notes(d) end
     scope = 'review'
     relist(d)
@@ -196,33 +211,83 @@ local function patch(d, row, mode)
   preview.hide()
   d.revision = d.revision + 1
   local revision = d.revision
-  local title = labels[mode] .. ' · snapshot'
-  local look = {
-    tall = true, nested = d.from_list, hints = ']h hunks · Space pa to Pi · Enter source · v/s/w/b compare',
-  }
-  paint(d, { 'Reading patch…' }, nil, look)
+  local title, where = labels[mode], fn.strtrans(row.path)
+  local slash = where:match('^.*()/') or 0
+  local function look(more)
+    local note = more.time and ' at ' .. more.time or ''
+    local dir, file = { where:sub(1, slash) }, { where:sub(slash + 1), 'SfPreviewAt' }
+    local cut = more.clipped and { ' · TRUNCATED', 'SfDirty' } or { '' }
+    local what = title ~= labels[mode] and ' · ' .. title or ''
+    local about = {}
+    for _, words in ipairs({ { dir, file, { what .. '  snapshot' .. note }, cut }, { dir, file, { '  snapshot' }, cut }, { file, cut } }) do
+      words.right = more.right
+      table.insert(about, words)
+    end
+    table.insert(about, more.clipped and { { 'TRUNCATED', 'SfDirty' } } or { file })
+    -- Which two sides these are, and the key for each of the others.
+    local head, line, room = { {} }, {}, drawer.room(d)
+    for _, key in ipairs({ 'v', 's', 'w', 'b' }) do
+      local choice = ({ v = 'all', s = 'staged', w = 'work', b = 'draft' })[key]
+      local item = choice == mode and { { key .. ' ' .. labels[choice], 'SfTabOff' } } or { { key, 'SfText' }, { ' ' .. labels[choice] } }
+      if #line > 0 and drawer.wide(line) + 4 + drawer.wide(item) > room then
+        table.insert(head, line)
+        line = {}
+      end
+      if #line > 0 then table.insert(line, { '    ' }) end
+      vim.list_extend(line, item)
+    end
+    table.insert(head, line)
+    if mode ~= 'draft' and changes.drafts[row.path] then
+      vim.list_extend(head, drawer.wrap({ { 'Unsaved draft excluded', 'SfAsk' }, { ' · ' }, { 'b', 'SfText' }, { ' compares disk to memory' } }, room))
+    end
+    table.insert(head, {})
+    -- The first line stands for the whole patch, as it does for sharing.
+    return { tall = true, mode = 'patch', head = head, about = about, line = more.line or 2 - #head, note = more.note,
+      spans = more.spans, hints = ']h next hunk · Space pa hunk to Pi · Enter open file · Esc ' .. (d.from_list and 'back to list' or 'close') .. ' · r refresh' }
+  end
+  d.repaint = nil
+  paint(d, { 'Reading patch…' }, nil, look({}))
   local function render(text, clipped)
     if not alive(d) or d.view ~= 'patch' or d.revision ~= revision then return end
-    local lines, hl = { fn.strtrans(row.path) }, { 'SfReviewHead' }
-    if mode ~= 'draft' and changes.drafts[row.path] then
-      table.insert(lines, 'Unsaved draft excluded · b compares disk to memory')
-      hl[#lines] = 'SfReviewWarn'
-    end
+    local lines, hl, spans, added, removed = {}, {}, {}, 0, 0
     local body = false -- the --- and +++ file names above the first hunk are not changes
+    local bare = text:find('^@@') or text:find('\n@@') -- then Git's own heading only repeats the names above
     for line in text:gmatch('[^\n]+') do
       if #lines > 6000 then clipped = true; break end
       local head = line:match('^@@')
       body = body or head ~= nil
-      local group = head and 'SfReviewHead' or body and (line:match('^%+') and 'SfReviewAdd'
-        or line:match('^%-') and 'SfReviewDel') or nil
-      if #line > 8192 then line = line:sub(1, 8192); clipped = true end
-      table.insert(lines, visible(line))
-      hl[#lines] = group
+      if body or not (bare and (line:match('^diff %-%-git ') or line:match('^index ') or line:match('^%-%-%- ') or line:match('^%+%+%+ '))) then
+        if #line > 8192 then line = line:sub(1, 8192); clipped = true end
+        table.insert(lines, visible(line))
+        local n, sign = #lines, body and not head and line:sub(1, 1)
+        if sign == '+' then
+          hl[n], added = 'SfLanded', added + 1
+          table.insert(spans, { n, 0, 1, 'SfNew' })
+        elseif sign == '-' then hl[n], removed = 'SfReviewDel', removed + 1
+        else table.insert(spans, { n, 0, #lines[n], head and 'SfPreviewAt' or 'SfNote' }) end
+      end
     end
     d.clipped = clipped
-    if clipped then title = title .. ' · TRUNCATED' end
-    lines[1] = lines[1] .. '  ·  ' .. title
-    paint(d, lines, hl, look)
+    local right = {}
+    if added > 0 then table.insert(right, { '+' .. added, 'SfNew' }) end
+    if removed > 0 then table.insert(right, { (added > 0 and ' −' or '−') .. removed, 'SfGone' }) end
+    local buf, note = changes.drafts[row.path], nil
+    if mode == 'draft' and body then
+      note = { { { 'Red is on disk, green is your draft.', 'SfText' } } }
+      if buf and vim.b[buf].sf_conflict == 1 then
+        note = {
+          { { 'Red lines are only on disk.', 'SfText' }, { ' Saving your draft over them would lose them.' } },
+          { 'Comparing changes nothing: Space ww stays blocked until you reconcile. A plain :w is not guarded.' },
+        }
+      end
+    end
+    local time = os.date('%H:%M:%S')
+    d.repaint = function()
+      local line = drawer.row(d)
+      if api.nvim_win_get_cursor(d.win)[1] <= d.head then line = nil end
+      paint(d, lines, hl, look({ time = time, clipped = clipped, right = #right > 0 and right or nil, note = note, spans = spans, line = line }))
+    end
+    d.repaint()
   end
   changes.refresh(function()
     if not alive(d) or d.view ~= 'patch' or d.revision ~= revision then return end
@@ -234,7 +299,7 @@ local function patch(d, row, mode)
         if entry.xy == row.xy then break end
       end
     end
-    if fresh.xy == '??' and (mode == 'work' or mode == 'all') then title = 'Untracked · disk snapshot' end
+    if fresh.xy == '??' and (mode == 'work' or mode == 'all') then title = 'untracked' end
     if mode ~= 'draft' and not changes.ready then render(changes.error or 'Not a Git checkout.'); return end
     changes.patch(fresh, mode, render)
   end)
@@ -329,6 +394,8 @@ local function share_patch(d, visual)
       while to < #lines and not lines[to + 1]:match('^@@') do to = to + 1 end
     end
   end
+  -- What stands above the patch is not part of it.
+  from = math.max(from, d.head + 1)
   -- Number the lines on the right-hand side. A removal takes the line after it.
   local at, first, last
   for i = 1, to do
@@ -395,7 +462,7 @@ local function show_changes(path, mode, at)
     drawer.bind(d, key, function()
       if d.view == 'patch' and #key == 2 then return fn.search('^@@', step > 0 and 'w' or 'bw') end
       local line = api.nvim_win_get_cursor(d.win)[1] + step * vim.v.count1
-      api.nvim_win_set_cursor(d.win, { math.max(1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
+      api.nvim_win_set_cursor(d.win, { math.max(d.view == 'list' and d.head + 1 or 1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
       follow(d)
     end, step > 0 and 'Next change' or 'Previous change')
   end
@@ -418,7 +485,7 @@ local function show_changes(path, mode, at)
     if drawer.changes == d then drawer.changes = nil end
   end })
   if mode then patch(d, { path = path }, mode); return end
-  paint(d, { ' Comparing…' }, nil, { room = 1, hints = 'Tab next' })
+  paint(d, { 'Comparing…' }, nil, { head = { {} }, quiet = true, room = 1, hints = 'Tab next tab' })
   list(d, at)
 end
 
@@ -452,12 +519,10 @@ local function review(mode)
   show_changes(path, mode, { { path = path, line = fn.line('.'), buf = api.nvim_get_current_buf() }, left })
 end
 
-checks = dofile(here .. '/checks.lua')(changes, drawer.columns, function(d, state, lines, hl, spans, line, states)
-  drawer.counts.checks = state
-  if line == 'keep' and alive(d) then line = api.nvim_win_get_cursor(d.win)[1] end
-  paint(d, lines, hl, {
-    hints = 'Enter open · R run again · c command · r compare · Tab next', tall = #lines > 6, spans = spans, line = line, states = states,
-  })
+checks = dofile(here .. '/checks.lua')(changes, drawer, function(d, lines, look)
+  if look.moved and alive(d) then look.line = math.max(1, api.nvim_win_get_cursor(d.win)[1] + look.moved) end
+  look.tall = #lines > 6
+  paint(d, lines, nil, look)
 end)
 dofile(here .. '/references.lua')(drawer, changes.root)
 -- Coming back to a tab shows the change you were on, not a stale patch.

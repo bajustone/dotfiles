@@ -2,7 +2,12 @@
 -- explicitly confirmed changes to that lead's tool gate, never child controls.
 local api, fn = vim.api, vim.fn
 local helper = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h') .. '/run'
-local colors = { active = 'SfAgent', complete = 'SfNew', failed = 'SfGone', rejected = 'SfGone' }
+local states = { active = { '◐', 'SfChanged' }, complete = { '●', 'SfAgent' }, failed = { '⊗', 'SfGone' }, rejected = { '⊗', 'SfGone' } }
+local leads = {
+  working = { '◐', 'SfChanged' }, waiting = { '?', 'SfAsk' }, done = { '●', 'SfAgent' }, error = { '⊗', 'SfGone' },
+  stopped = { '■', 'SfNote' }, idle = { '○', 'SfNote' },
+}
+local labels = { 'Now', 'Goal', 'Model', 'Started', 'May do' }
 
 local function request(kind, ticket, done)
   local input = { version = 1, kind = kind, ticket = ticket, pid = fn.getpid(), parent = vim.uv.os_getppid() }
@@ -11,7 +16,8 @@ local function request(kind, ticket, done)
   }, vim.schedule_wrap(function(result)
     if result.code == 0 then return done(result.stdout) end
     local msg = vim.trim(result.stderr or '')
-    done(nil, msg ~= '' and fn.strtrans(msg) or 'No response from the paired lead.')
+    msg = fn.strtrans(msg:match('^[^\n]*')):gsub('^source%-first: ', ''):gsub('^%l', string.upper):gsub('([^.])$', '%1.')
+    done(nil, msg ~= '' and msg or 'No response from the paired lead.')
   end))
 end
 
@@ -24,64 +30,161 @@ local function decode(text)
 end
 
 local function activity(data)
-  if not data.total then return 'Child status unavailable' end
-  local text = data.total .. ' active'
-  if data.omitted > 0 then text = text .. ' · ' .. data.omitted .. ' omitted' end
-  return data.partial and text .. ' · recent results limited' or text
+  return data.total and data.total .. ' active' or 'Child status unavailable'
+end
+
+-- Pi labels most lines itself. The model comes first and has no label.
+local function details(item)
+  local known, said = {}, {}
+  for i, line in ipairs(item.detail) do
+    local label, value = line:match('^(%a+): (.+)$')
+    if label and vim.list_contains(labels, label) then known[label] = value
+    elseif line:match('^Permissions ') then known['May do'] = line
+    elseif i == 1 and item.state == 'active' then known.Model = line
+    else table.insert(said, line) end
+  end
+  return known, said
 end
 
 return function(drawer)
+  local task
   local function visible(d)
     return drawer.alive(d) and api.nvim_win_get_tabpage(d.win) == api.nvim_get_current_tabpage()
   end
+  local function lead_name() return task and 'pi:' .. task or 'the lead' end
 
-  local function show(d, data, failure)
-    local look = { hints = 'r refresh · Tab next', wrap = true }
-    if not data then
-      drawer.counts.agents, d.data = '?', nil
-      return drawer.paint(d, { ' ' .. failure }, { 'SfAsk' }, look)
+  -- Everything that is not an entry: a mark, a state in bold and what it means. Nothing here
+  -- is ever cut; a narrow drawer gets more lines.
+  local function block(d, mark, title, group, lines)
+    local said = vim.list_extend({ { mark, group }, { '  ' }, { title, group == 'SfAsk' and 'SfDirty' or 'SfPreviewAt' }, { lines[1] and lines[1][1] and '   ' or '' } }, lines[1] or {})
+    local head = vim.list_extend({ {} }, drawer.wrap(said, drawer.room(d), 3))
+    for i = 2, #lines do
+      vim.list_extend(head, drawer.wrap(vim.list_extend({ { '   ' } }, lines[i]), drawer.room(d), 3))
     end
+    return head
+  end
+
+  local function sentence(count, lead, right)
+    local bold = { count .. ' active', 'SfPreviewAt' }
+    local both = { bold, { '  lead ' .. lead } }
+    return { { bold, both[2], right = { { right } } }, both, { bold } }
+  end
+
+  -- Without fresh data there is nothing to pick and no target for T or H.
+  local function plain(d, mark, title, group, lines, about, hints)
+    d.data = nil
+    d.repaint = function()
+      drawer.paint(d, {}, nil, { head = block(d, mark, title, group, lines), quiet = true, about = about, hints = hints })
+    end
+    d.repaint()
+  end
+  local function seen(d) return d.observed and 'last seen ' .. d.observed or '' end
+
+  local function status(d, data)
+    local lead, name = data.lead, lead_name()
+    local start = name:sub(1, 1) == 'p' and name or 'The lead'
+    local mark, group = unpack(leads[lead.state] or { '?', 'SfAsk' })
+    local title, lines = 'Lead ' .. (lead.state == 'waiting' and 'waiting for you' or lead.state), {}
+    if lead.held then
+      mark, title, group = '■', 'Lead tools held', 'SfAsk'
+      lines[1] = { { 'New tool calls by ' .. name .. ' are refused. This is not a lock:', 'SfText' },
+        { data.total == 0 and ' running commands, other sessions and your shell can still write.' or ' agents, running commands and your shell can still write.' } }
+      if lead.busy then
+        lines[2] = { { 'Wait for the lead and its queue before handback.', 'SfAsk' },
+          { (lead.state == 'working' or lead.state == 'waiting') and ' F8 in Pi interrupts the lead, not background agents.' or ' Existing work may continue.' } }
+      end
+    elseif d.released == lead.state then
+      mark, title, group = '●', 'Lead tools released', 'SfAgent'
+      lines[1] = { { 'New tool calls by ' .. name .. ' are allowed.', 'SfText' },
+        { ' Nothing was sent or replayed. What the lead does next is not known here.' } }
+    else
+      d.released = nil
+      lines[1] = { { start .. ' can start tools.', 'SfText' },
+        { lead.busy and ' T holds its new calls so you can edit; it does not stop agents.' or ' No hold on this session.' } }
+    end
+    if not data.total then table.insert(lines, { { activity(data) .. '.', 'SfAsk' }, { ' Its agents are unknown, not zero.' } })
+    elseif data.total == 0 then table.insert(lines, { { 'No active children reported.' } }) end
+    local missing = {}
+    if data.omitted > 0 then table.insert(missing, data.omitted .. ' omitted') end
+    if data.partial then table.insert(missing, 'recent results limited') end
+    if #missing > 0 then table.insert(lines, { { table.concat(missing, ' · ') } }) end
+    return block(d, mark, title, group, lines)
+  end
+
+  -- Three columns, and below them what the current entry reports about itself.
+  local function entries(d, rows)
+    local room = drawer.room(d)
+    local roomy = room >= 90
+    local name_at, longest = roomy and 15 or 12, 0
+    for _, item in ipairs(rows) do longest = math.max(longest, fn.strdisplaywidth(item.name)) end
+    local about_at = name_at + math.min(math.max(longest + 3, 17), math.floor(room * 0.4))
+    local lines, spans, notes, strong = {}, {}, {}, {}
+    for n, item in ipairs(rows) do
+      local mark, group = unpack(states[item.state] or { '?', 'SfAsk' })
+      local line = mark .. '  ' .. SourceFirstClip(item.state, name_at - 4)
+      table.insert(spans, { n, 0, #line, group })
+      line = line .. (' '):rep(name_at - fn.strdisplaywidth(line))
+      strong[n] = { #line }
+      line = line .. SourceFirstClip(item.name, about_at - name_at - 2)
+      strong[n][2] = #line
+      table.insert(spans, { n, strong[n][1], #line, 'SfText' })
+      line = line .. (' '):rep(about_at - fn.strdisplaywidth(line))
+      table.insert(spans, { n, #line, #line + #item.subject, 'SfNote' })
+      lines[n] = line .. SourceFirstClip(item.subject, room - about_at)
+      spans[#spans][3] = #lines[n]
+      local known, said = details(item)
+      local label_at, value_at = roomy and name_at or 3, roomy and about_at or name_at
+      notes[n] = {}
+      local function put(label, value, bright)
+        table.insert(notes[n], { { (' '):rep(label_at) .. label, 'SfNote' },
+          { (' '):rep(value_at - label_at - #label) .. value, bright and 'SfText' or 'SfNote' }, indent = value_at })
+      end
+      for _, label in ipairs(labels) do if known[label] then put(label, known[label], label == 'Now') end end
+      for _, line in ipairs(said) do put('', line) end
+    end
+    return lines, spans, notes, strong
+  end
+
+  local function show(d, data)
     local lead = data.lead
-    drawer.counts.agents = data.total or '?'
-    local at = os.date('%H:%M:%S', math.floor(data.observed / 1000))
+    d.observed = os.date('%H:%M:%S', math.floor(data.observed / 1000))
     data.observed = nil -- A fresh sample need not disturb the cursor or redraw the body.
-    local status = lead.held and 'Lead tools held' or 'Lead ' .. lead.state
-    look.about = { { { status, lead.held and 'SfAsk' or 'SfNote' }, { ' · ' .. at, 'SfNote' } }, { { status, 'SfAsk' } } }
+    d.lead = lead.id
+    local about = sentence(data.total or '?', lead.id .. ' ' .. lead.state, 'as of ' .. d.observed)
     if vim.deep_equal(data, d.data) then
-      d.about = look.about
+      d.about = about
       vim.cmd.redrawstatus()
       return
     end
-    local i = api.nvim_win_get_cursor(d.win)[1]
-    local selected = d.data and d.data.rows[i]
+    if d.data and d.data.rows[1] then d.selected = d.data.rows[drawer.row(d)].id end
     d.data = data
-    local action = lead.held and 'H hand back' or 'T take over'
-    look.hints = action .. ' · r refresh · Tab next'
-    local summary = activity(data)
-    local first = { summary .. ' · Lead ' .. lead.id .. ' · ' .. lead.state .. ' · ' .. lead.model,
-      data.total == 0 and 'SfNote' or 'SfAsk' }
-    local warning = lead.held and { 'New lead tools blocked · existing work can continue · no lock', 'SfAsk' } or nil
-    if #data.rows == 0 then
-      look.note = { { 'Lead ' .. lead.id .. ' · ' .. lead.state .. ' · ' .. lead.model }, warning }
-      return drawer.paint(d, { data.total == 0 and ' No active children reported.' or ' ' .. summary }, nil, look)
+    d.repaint = function()
+      if d.painted == data and data.rows[1] then d.selected = data.rows[drawer.row(d)].id end
+      d.painted = data
+      local look = { head = status(d, data), about = d.about or about, quiet = #data.rows == 0, list = #data.rows > 0 }
+      -- H would only say why not while the lead or its queue is busy; it still does when pressed.
+      look.hints = (lead.held and (lead.busy and '' or 'H hand back · ') or 'T take over · ')
+        .. (look.list and 'j k move · ' or '') .. 'r refresh · Tab next tab · Esc close'
+      local lines
+      lines, look.spans, look.notes, look.strong = entries(d, data.rows)
+      if look.list then table.insert(look.head, {}) end
+      for n, item in ipairs(data.rows) do if item.id == d.selected then look.line = n end end
+      drawer.paint(d, lines, nil, look)
     end
-    local rows, notes = {}, {}
-    for n, item in ipairs(data.rows) do
-      if selected and item.id == selected.id then look.line = n end
-      rows[n] = { item.name, item.subject, item.state, colors[item.state] or 'SfAsk' }
-      notes[n] = { first, warning }
-      for _, line in ipairs(item.detail) do table.insert(notes[n], { line }) end
-    end
-    look.notes, look.wrap = notes, false
-    local lines
-    lines, look.spans, look.states = drawer.columns(rows)
-    drawer.paint(d, lines, nil, look)
+    d.about = about
+    d.repaint()
   end
 
   return function()
     local d = drawer.open('agents', 'agents')
-    drawer.counts.agents = '?'
-    drawer.paint(d, { ' Reading the paired lead…' }, nil, { hints = 'r refresh · Tab next' })
+    plain(d, '⋮', 'Reading the paired lead…', 'SfNote', {}, sentence('?', '…', ''), 'r refresh · Tab next tab')
+    if not task and vim.env.TMUX_PANE then
+      vim.system({ 'tmux', 'display-message', '-pt', vim.env.TMUX_PANE, '#{@sf-task}' }, { text = true, timeout = 1000 },
+        vim.schedule_wrap(function(result)
+          task = vim.trim(result.stdout or ''):match('^%l[%l%d_-]*$')
+          if task and drawer.alive(d) then d.repaint() end
+        end))
+    end
     local inspect
     -- One shot after each reply. Never build a backlog of RPCs or keep a
     -- timer alive after closing/switching tabs. A new request supersedes a late one.
@@ -102,7 +205,7 @@ return function(drawer)
     inspect = function(manual)
       if d.changing or not visible(d) then return end
       if manual then
-        d.refreshing = true
+        d.refreshing, d.released = true, nil
         d.about = { { { 'Refreshing…', 'SfNote' } } }
         vim.cmd.redrawstatus()
       end
@@ -112,10 +215,29 @@ return function(drawer)
         if not drawer.alive(d) or revision ~= d.revision then return end
         d.refreshing = false
         if visible(d) then
-          show(d, decode(result), failure or 'Update the paired Pi adapter for live status. F7 still works in Pi.')
+          local data = decode(result)
+          if data then show(d, data)
+          else
+            plain(d, '?', 'Lead unavailable', 'SfAsk', {
+              { { failure or 'Update the paired Pi adapter for live status. F7 still works in Pi.' } },
+              { { 'Retry with r. Its agents are unknown, not zero. If Pi is open, try F7 there.' } },
+            }, sentence('?', 'unavailable', seen(d)), 'r refresh · Space pi to paired Pi · Tab next tab')
+          end
         end
         later(revision)
       end)
+    end
+    -- The request may or may not have arrived. Say so until the reader asks again: another
+    -- answer in this place would look like a confirmation.
+    local function unconfirmed(hold, failure)
+      local about = sentence('?', d.lead or 'unknown', seen(d))
+      if failure:find('Lead changed', 1, true) then
+        return plain(d, '⚠', 'Lead changed', 'SfAsk', { {}, { { 'Target changed. Refresh before confirming.' } } }, about, 'r refresh · Tab next tab · Esc close')
+      end
+      plain(d, '?', 'Lead control not confirmed', 'SfAsk', hold and { {}, { { failure } },
+        { { 'Until then, treat its tools as free to start. T waits for a fresh answer.' } } }
+        or { {}, { { 'New lead tools may already be allowed.', 'SfText' } }, { { failure .. ' Refresh to check. A hold was never a file lock.' } } },
+        about, 'r refresh · Tab next tab · Esc close')
     end
     local function confirm(hold)
       local data = d.data
@@ -125,11 +247,16 @@ return function(drawer)
       if not hold and lead.busy then return vim.notify('Wait for the lead and its queue before handback.', vim.log.levels.WARN) end
       -- Freeze this prompt's target, not the row number or the current pane.
       d.changing, d.revision = true, d.revision + 1
-      local action = hold and 'Take over: block new lead tools until handback or Pi reload/exit?'
-        or 'Hand back: allow new lead tools? Nothing will be sent or restarted.'
-      local message = action .. '\nLead ' .. lead.id .. ' · ' .. lead.state .. ' · ' .. activity(data)
-        .. '\nExisting tools and children can still write. This is not a lock.'
-      if fn.confirm(message, '&Yes\n&Cancel', 2) ~= 1 then
+      local agreed = drawer.confirm({
+        title = (hold and 'Take over ' or 'Hand back ') .. lead_name(), yes = 'Yes', does = hold and 'hold' or 'allow',
+        said = {
+          hold and 'Take over: block new lead tools until handback or Pi reload/exit?'
+            or 'Hand back: allow new lead tools? Nothing will be sent or restarted.',
+          'Lead ' .. lead.id .. ' · ' .. lead.state .. ' · ' .. activity(data),
+          'Existing tools and children can still write. This is not a lock.',
+        },
+      })
+      if not agreed then
         d.changing = false
         return inspect()
       end
@@ -137,13 +264,24 @@ return function(drawer)
         d.changing = false
         return later(d.revision)
       end
-      drawer.counts.agents = '?'
-      d.data = nil
-      drawer.paint(d, { hold and ' Hold requested…' or ' Handback requested…' }, nil, {})
+      if data.rows[1] then d.selected = data.rows[drawer.row(d)].id end
+      plain(d, '⋮', hold and 'Hold requested…' or 'Handback requested…', 'SfChanged',
+        { {}, { { 'Waiting for ' .. lead_name() .. '. Not confirmed. The count is unknown until it answers.' } } },
+        sentence('?', lead.id, ''), 'Tab next tab · Esc close')
       request(hold and 'hold' or 'release', lead.ticket, function(result, failure)
         d.changing = false
-        if not result then vim.notify('Lead control not confirmed: ' .. failure, vim.log.levels.WARN)
-        else vim.notify(vim.trim(result)) end
+        if not result then
+          vim.notify('Lead control not confirmed: ' .. failure, vim.log.levels.WARN)
+          -- Pi answered and refused, so nothing changed and its state can be read again.
+          local refused = failure:find('Wait for the lead', 1, true) or failure:find('Close the Pi', 1, true)
+          if not refused then
+            if drawer.alive(d) then unconfirmed(hold, failure) end
+            return
+          end
+        else
+          d.released = not hold and lead.state or nil
+          if not visible(d) then vim.notify(vim.trim(result)) end
+        end
         if visible(d) then inspect() elseif drawer.alive(d) then later(d.revision) end
       end)
     end

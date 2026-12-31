@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from source_runtime import selected
 import subprocess
 import tempfile
 import threading
@@ -114,6 +115,9 @@ def exercise(tmp, port):
     def wait(expected, target=None):
         until(lambda: expected in screen(target or pane), f'Missing: {expected}')
 
+    def chosen(label):
+        until(lambda: selected(mx('capture-pane', '-ept', pane), label), f'Not selected: {label}')
+
     def gone(text, target=None):
         until(lambda: text not in screen(target or pane), f'Still shown: {text}')
 
@@ -159,9 +163,10 @@ def exercise(tmp, port):
         for arg in (['--setup-pi'], ['--detach', project]):
             subprocess.run([launcher, *arg], env=env, check=True)
         source, pane = mx('list-panes', '-a', '-F', '#{pane_id}').splitlines()
-        wait('Preview ⇧↵')
+        wait('To pi:main')
         children('2')
-        wait('2 agents ↗ F7')
+        # An unfocused pane shows no key hints; F7 carries the live count.
+        assert 'F7 agents' not in screen(pane)
         assert [r['method'] for r in logged()[:2]] == ['ping', 'status'], logged()
         listing = subprocess.check_output([launcher, '--fleet'], env=env, text=True)
         assert listing.splitlines()[1].split()[:3] == ['idle', '2', 'main'], listing
@@ -171,16 +176,16 @@ def exercise(tmp, port):
         keys('-l', 'unsent draft')
         wait('unsent draft')
         keys('F7')
-        wait('Agents  /  2 active')
+        wait('Agents  2 active')
         wait('Reporting to pi:main, now idle')
-        wait('▍  › scout-kid · explorer')
+        chosen('scout-kid · explorer')
         wait('Map the fixture')
         wait('  worker-kid · builder')
         assert 'unsent draft' in screen(pane)
         keys('j')
-        wait('▍  › worker-kid')
+        chosen('worker-kid')
         keys('k')
-        wait('▍  › scout-kid')
+        chosen('scout-kid')
         keys('j', 'Enter')
         wait('Goal: Patch the fixture')
         wait('editing demo')
@@ -192,11 +197,11 @@ def exercise(tmp, port):
         keys('S-Enter', 'M-Enter', 'C-y', 'F8', 'C-q', 'x')
         wait('Goal: Patch the fixture')
         keys('Escape')
-        wait('▍  › worker-kid')
+        chosen('worker-kid')
         gone('Goal:')
         keys('Escape')
         wait('unsent draft')
-        gone('Agents  /')
+        gone('Agents  ')
         keys('-l', ' kept')
         wait('unsent draft kept')
         assert 'Ctrl-Y send' not in screen(pane) and focused() == source
@@ -205,16 +210,17 @@ def exercise(tmp, port):
 
         keys(':e sample.txt', 'Enter', target=source)
         keys('Space', 'p', 't', target=source)
-        wait('Agents 2', source)
-        for text in ('scout-kid · explorer', 'worker-kid · builder', 'Goal: Map the fixture', '2 active'):
+        wait('Agents   Checks', source)
+        for text in ('scout-kid · explorer', 'worker-kid · builder', '2 active'):
             wait(text, source)
+        assert 'Goal Map the fixture' in ' '.join(screen(source).split())
         assert focused() == source and 'unsent draft kept' in screen(pane)
-        assert 'Agents  /' not in screen(pane)
+        assert 'Agents  ' not in screen(pane)
         # A control client makes the window visible without feeding either TUI.
         client = subprocess.Popen(['tmux', '-S', sock, '-C', 'attach-session', '-f', 'ignore-size'],
                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
         keys('j', target=source)
-        wait('Goal: Patch the fixture', source)
+        until(lambda: 'Goal Patch the fixture' in ' '.join(screen(source).split()), 'worker details')
         # An editor hidden by another task should not keep sampling children.
         here = mx('display-message', '-pt', source, '#{window_id}')
         other = mx('new-window', '-P', '-F', '#{window_id}', 'sleep 60')
@@ -227,7 +233,7 @@ def exercise(tmp, port):
         # follow an opaque identity rather than a row number after a reorder.
         control(WORKER, CRITIC, event='fixture:silent')
         until(lambda: 'critic-kid' in screen(source), 'no live refresh', 5)
-        assert 'Goal: Patch the fixture' in screen(source)
+        assert 'Goal Patch the fixture' in ' '.join(screen(source).split())
         keys('T', target=source)
         wait('Take over:', source)
         keys('Enter', target=source)  # safe default is cancel
@@ -250,7 +256,7 @@ def exercise(tmp, port):
         until(lambda: 'No active children reported' in screen(source), 'no completion', 5)
         control(SCOUT, session='different', event='fixture:silent')
         until(lambda: 'Child status unavailable' in screen(source), 'not unknown', 5)
-        assert 'Agents ?' in screen(source) and 'No active' not in screen(source)
+        assert '? active' in screen(source) and 'No active' not in screen(source)
         control(SCOUT, WORKER, event='fixture:silent')
         until(lambda: 'worker-kid' in screen(source), 'no recovery', 5)
         keys('q', target=source)
@@ -276,7 +282,7 @@ def exercise(tmp, port):
         keys('F7')
         wait('private-name')
         control(SCOUT, WORKER, recent=recent)
-        wait('▍  › scout-kid')
+        chosen('scout-kid')
         rows = history()
         assert len([r for r in rows if r['kind'] == 'child' and r['state'] == 'failed']) == 1, rows
         assert all(s not in json.dumps(rows) for s in ('scout-kid', 'fixture:', 'raw tool output', 'finished-run',
@@ -286,9 +292,9 @@ def exercise(tmp, port):
         keys('Escape')
         control(SCOUT, WORKER)
         keys('F7')
-        wait('▍  › scout-kid')
+        chosen('scout-kid')
         keys('j')
-        wait('▍  › worker-kid')
+        chosen('worker-kid')
         keys('Enter')
         wait('Goal: Patch the fixture')
         control(SCOUT, CRITIC, child('extra-kid', 'helper', 'Extra', 'waiting'))
@@ -301,9 +307,9 @@ def exercise(tmp, port):
         # An open inspector in Pi does not block, or get replaced by, the drawer.
         keys('Space', 'p', 't', target=source)
         wait('critic-kid · reviewer', source)
-        assert 'Agents  /  3 active' in screen(pane) and focused() == source
+        assert 'Agents  3 active' in screen(pane) and focused() == source
         keys('q', target=source)
-        gone('Agents ·', source)
+        gone('Agents   Checks', source)
         keys('Escape')
         wait('unsent draft kept')
         observed_only()
@@ -311,7 +317,10 @@ def exercise(tmp, port):
 
         control(event='subagent:foreground-complete')
         children('0')
-        wait('no agents F7')
+        keys('F7')
+        wait('Agents  0 active')
+        wait('No agents here yet')
+        keys('Escape')
         control(SCOUT, event='subagent:slash:started')
         children('1')
         control(SCOUT, CRITIC, event='subagent:slash:update')

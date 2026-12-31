@@ -29,8 +29,11 @@ class Client:
         self.pid, self.fd = pty.fork()
         if not self.pid:
             os.execvpe(args[0], args, env)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 150, 0, 0))
+        self.resize(150, 40)
         self.seen = b''
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
 
     def read(self, seconds=.05):
         while select.select([self.fd], [], [], seconds)[0]:
@@ -42,14 +45,14 @@ class Client:
                 return
             self.seen += data
 
-    def wait(self, text):
+    def wait(self, *texts):
         end = time.monotonic() + 30
         while time.monotonic() < end:
             self.read()
-            if text in self.seen:
-                self.seen = b''
-                return
-        raise AssertionError(f'{text!r} not shown; got {self.seen[-1500:]!r}')
+            if all(text in self.seen for text in texts):
+                seen, self.seen = self.seen, b''
+                return seen
+        raise AssertionError(f'{texts!r} not shown; got {self.seen[-1500:]!r}')
 
     def press(self, data):
         os.write(self.fd, data)
@@ -147,11 +150,17 @@ def exercise(tmp):
             assert fleet() == {'main': ('unavailable', '-'), 'retry': (state, '3'), 'docs': ('unavailable', '-')}
         assert fleet(LC_ALL='C')['retry'] == ('stopped', '3')
         assert run(launcher, '--fleet').splitlines()[0].split()[:3] == ['LEAD', 'ACTIVE', 'TASK']
-        for state, count, label in (('stopped', '1', '1 active · lead stopped'), ('done', '2', '2 active · lead done'),
-                                    ('waiting', '3', 'waiting for you · 3 active'), ('error', '4', 'error · 4 active'),
-                                    ('idle', '2', '2 active · lead idle'), ('done', '?', '? active · lead done')):
+        for state, count, compact, lead in (
+            ('stopped', '1', '1 active · lead stopped', 'lead stopped'), ('done', '2', '2 active · lead done', 'lead done'),
+            ('waiting', '3', 'waiting for you · 3 active', 'needs you'), ('error', '4', 'error · 4 active', 'error'),
+            ('idle', '2', '2 active · lead idle', 'lead idle'), ('done', '?', '? active · lead done', 'lead done'),
+        ):
             report(retry, state, count)
-            assert run(launcher, '--detach', '--pick-agent', **fzf(f'grep -F "{label}"')) == name + ':retry'
+            # Accept either layout according to the invoking terminal width.
+            active = '[?]' if count == '?' else count
+            pattern = f'{compact.replace("?", "[?]")}|{lead} +.* / retry +{active} +[[:xdigit:]]{{4}} ·'
+            match = f'''sed -E $'s/\x1b\\\\[[0-9;]*m//g' | grep -E '{pattern}' '''
+            assert run(launcher, '--detach', '--pick-agent', **fzf(match)) == name + ':retry'
         for count in ('?', '1private', '10000', '00'):
             report(retry, 'working', count)
             assert fleet()['retry'] == ('working', '-')
@@ -238,7 +247,8 @@ def exercise(tmp):
             home = focus()
             assert home == 'main ' + panes['main:SOURCE']
             client.press(b'\x13f')
-            client.wait('↵ choose'.encode())
+            seen = client.wait(b'Agent fleet', b'Project / task', b'Active', b'Enter go there', b'Switches task, sends nothing')
+            assert b'Ghostty  /  ' not in seen
             time.sleep(.3)
             assert focus() == home and not (tmp / 'pwned').exists()
             client.press(b'\x1b')
@@ -251,8 +261,10 @@ def exercise(tmp):
                 assert time.monotonic() < end
             time.sleep(.3)
             assert focus() == home
+            client.resize(78, 24)
+            time.sleep(.3)
             client.press(b'\x13f')
-            client.wait('↵ choose'.encode())
+            client.wait(b'agent fleet', b'Enter choose', b'Ctrl-S f')
             client.press(b'retry')
             time.sleep(.4)
             assert focus() == home
@@ -260,7 +272,8 @@ def exercise(tmp):
             wait_focus('retry ' + retry)
             assert 'unsent draft' in mx('capture-pane', '-pt', retry)
             assert shape() == before
-            print('PASS: popup needs Enter, Esc cancels, switch keeps active Pi pane and draft')
+            client.resize(150, 40)
+            print('PASS: wide and compact popups need Enter; Esc cancels and switching keeps the Pi pane and draft')
 
             # Two clients show this pane, so an unnamed caller is ambiguous.
             inside = {'TMUX': f'{sock},1,0', 'TMUX_PANE': retry}
@@ -307,7 +320,7 @@ def exercise(tmp):
 
         # From a plain terminal, attach; from an unrelated tmux, open the GUI profile.
         outside = Client([str(launcher), '--pick-agent'], env)
-        outside.wait('↵ choose'.encode())
+        outside.wait(b'Enter go there')
         outside.press(b'retry')
         time.sleep(.4)
         outside.press(b'\r')

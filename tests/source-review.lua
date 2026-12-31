@@ -31,6 +31,14 @@ local function note()
   end
   return table.concat(words)
 end
+-- What stands at the right edge of the rows.
+local function note_right()
+  local words = {}
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(0, -1, 0, -1, { details = true })) do
+    for _, part in ipairs(mark[4].virt_text or {}) do table.insert(words, part[1]) end
+  end
+  return table.concat(words)
+end
 local function bar()
   return api.nvim_eval_statusline(vim.wo.winbar, { winid = 0, use_winbar = true, maxwidth = 200 }).str
 end
@@ -54,10 +62,10 @@ assert(fn.maparg(' ci', 'n') ~= '' and fn.maparg(' co', 'n') ~= '')
 api.nvim_win_set_cursor(win, { 2, 2 })
 keys(' gd')
 expect('M  tracked.txt')
-assert(describe('^ M  tracked.txt:1') == 'working · +1 −1' and describe('^ A  new %%.txt:1') == 'new file · +1', text())
-assert(describe('^ R  before.txt → after name.txt') == 'renamed · ' and describe('^ D  old.txt:1') == 'deleted file · −1', text())
-assert(describe('^ M  recreated.txt:1') == 'new copy · +1 −1', text())
-assert(bar():find('Changes 1%d .* Uncommitted · 1%d files  %+'), bar())
+assert(describe('^M  tracked.txt:1') == 'working · +1 −1' and describe('^%+  new %%.txt:1') == 'new file · +1', text())
+assert(describe('^R  before.txt → after name.txt') == 'renamed · ' and describe('^D  old.txt:1') == 'deleted file · −1', text())
+assert(describe('^M  recreated.txt:1') == 'new copy · +1 −1', text())
+assert(bar():find('Checks +Uncommitted · 1%d files +%+%d+ −%d+'), bar())
 select_row('tracked.txt')
 patch('s', '+index')
 assert(has('-base') and not has('+working'))
@@ -66,7 +74,7 @@ assert(has('-index') and not has('-base'))
 patch('v', '+working')
 assert(has('-base') and not has('-index'))
 keys('q')
-expect(' M  tracked.txt')
+expect('M  tracked.txt')
 assert(fn.getline('.'):find('tracked.txt', 1, true))
 reset()
 assert(api.nvim_get_current_win() == win and fn.line('.') == 2 and fn.col('.') == 3)
@@ -94,7 +102,7 @@ for _, test in ipairs({
   assert(not has('outside secret') and not has('other change'))
   if test[1] == 'large.txt' then
     assert(api.nvim_buf_line_count(0) < 6100)
-    assert(fn.getline(1):find('TRUNCATED'))
+    assert(bar():find('large.txt.*TRUNCATED'), bar())
   end
   keys('q')
 end
@@ -115,8 +123,8 @@ assert(vim.bo.modified and has('unsaved local edit'))
 keys(' ww')
 assert(fn.readfile('tracked.txt')[1] == 'new disk version' and vim.bo.modified)
 keys(' gd')
-expect(' M  tracked.txt')
-assert(describe('^ M  tracked.txt'):find('● +2 −3', 1, true), text())
+expect('M  tracked.txt')
+assert(describe('^M  tracked.txt'):find('● +2 −3', 1, true), text())
 select_row('tracked.txt')
 api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
 assert(note():find('unsaved edits, which are not compared', 1, true), note())
@@ -158,23 +166,23 @@ print('ok: restored mtime write guard, BOM preservation and unsupported encoding
 vim.cmd('SourceCheck printf test-evidence')
 keys(' gt')
 expect('test-evidence')
-wait('completion', function() return has('At completion') or has('Matched at') end)
-assert(bar():find('Checks exit 0', 1, true), bar())
-assert(has('unsaved buffers excluded') and has('No individual tests recognised'))
+wait('completion', function() return note_right():find('matched at') end)
+assert(bar():find('Checks +printf test%-evidence'), bar())
+assert(has('✓  exit 0') and has('disk only, unsaved edits are not in it') and has('No individual tests recognised'))
 fn.writefile({ 'alt content' }, 'new %.txt')
 select_row('^ test-evidence')
 keys('r')
-assert(bar():find('Checks checking…', 1, true) and has('checking…') and vim.g.sf_check == 'checking…', bar())
+assert(bar():find('checking…', 1, true) and has('⋮  checking…') and vim.g.sf_check == 'checking…', bar())
 expect('STALE')
-assert(bar():find('Checks STALE', 1, true) and not bar():find('exit 0'), bar())
-assert(has('r compare · R rerun') and has('exit 0') and fn.getline('.') == ' test-evidence', text())
+assert(bar():find('STALE', 1, true) and not bar():find('exit 0'), bar())
+assert(vim.b.sf_hints:find('r compare', 1, true) and has('It said: exit 0') and fn.getline('.') == ' test-evidence', text())
 reset()
 local status = api.nvim_eval_statusline(vim.wo.statusline, { winid = 0, maxwidth = 200 }).str
-assert(status:find('last check STALE', 1, true) and vim.g.sf_check_group == 'SfChanged', status)
+assert(status:find('STALE', 1, true) and vim.g.sf_check_group == 'SfAsk', status)
 vim.cmd('SourceCheck false')
 wait('failed check', function()
   if vim.bo.filetype ~= 'sfReview' then keys(' gt') end
-  return bar():find('exit 1', 1, true) and has('At completion')
+  return has('×  exit 1') and note_right():find('matched at')
 end)
 reset()
 assert(api.nvim_get_current_buf() == buf and vim.bo.modified)
@@ -212,7 +220,7 @@ local drawer = api.nvim_get_current_win()
 keys('<Tab>')
 assert(api.nvim_get_current_win() == drawer and has('paired') or has('context') or has('Reading'), text())
 keys('<Tab>')
-expect('checkout')
+assert(bar():find('Checks', 1, true) and has('checkout'), text())
 keys('<Tab>')
 expect('No references yet')
 keys('<S-Tab><S-Tab><S-Tab>')
@@ -228,102 +236,184 @@ vim.cmd.wincmd('k')
 vim.cmd('silent quit')
 assert(fn.tabpagenr('$') == 1 and splits() == 1, 'drawer was left behind')
 assert(fn.getqflist()[1].text == 'quickfix marker')
-local names = dofile(fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':h:h') .. '/source-first/nvim/drawer.lua').columns({
-  { ('界'):rep(80) .. 'END.ts', '', 'modified' }, { ('long/'):rep(40) .. 'last.ts', 'not staged', 'modified' }, { 'a.ts', 'staged', '' } })
-assert(names[1]:match('^ …界.*END%.ts$') and fn.strdisplaywidth(names[1]) <= vim.o.columns - 8, names[1])
-assert(names[2]:match('^ ….*last%.ts    not staged$') and names[3]:match('^ a%.ts +staged$'), names[2])
 print('ok: docked drawer keeps the view, one window for all tabs, closes with its source')
 
--- The hint row floats over the last line: it takes no space, never moves the view,
--- and steps aside for the cursor, the end of the file and windows that are not source.
+-- The keys share the one status line: whole items only, for what would work right now,
+-- and nothing about them takes a row, moves the view or covers the source.
 vim.env.SOURCE_FIRST_PAIR = 'fixture'
-local function hint()
-  api.nvim_exec_autocmds('CursorMoved', { group = 'SourceFirstHints' })
-  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if vim.wo[w].winhl:find('SfHints', 1, true) then
-      local at = api.nvim_win_get_config(w)
-      assert(not at.focusable and at.row == fn.winheight(at.win) - 1 and at.width == api.nvim_win_get_width(at.win))
-      return api.nvim_buf_get_lines(api.nvim_win_get_buf(w), 0, -1, false)[1]
-    end
-  end
-end
+vim.o.columns = 160
+local function hint() return api.nvim_eval_statusline(vim.o.statusline, { winid = 0, maxwidth = vim.o.columns }).str end
 local function shows(...)
-  local line = hint() or 'no row'
+  local line = hint()
   for _, part in ipairs({ ... }) do assert(line:find(part, 1, true), part .. ': ' .. line) end
-end
-for line = 20, 60 do
-  api.nvim_win_set_cursor(0, { line, 0 })
-  hint()
-end
-for _, b in ipairs(api.nvim_list_bufs()) do
-  local marks = #api.nvim_buf_get_extmarks(b, api.nvim_get_namespaces().SourceFirstHints, 0, -1, {})
-  assert(marks <= 5, 'hint colours pile up: ' .. marks)
 end
 vim.cmd('normal! 50Gzz')
 local view = fn.winsaveview()
 vim.g.sf_review = false
-shows('Space pa +line 50   Space pb +path', 'Space sw find word')
+shows('NORMAL', 'Space pa line to Pi', 'Space sw find word', 'Ln 50 Col ')
 assert(vim.deep_equal(fn.winsaveview(), view) and splits() == 1 and api.nvim_get_current_win() == source)
 assert(not hint():find('Space gd', 1, true), 'offered changes where there are none')
 vim.g.sf_review = nil
 api.nvim_exec_autocmds('FocusGained', {})
-wait('uncommitted', function() return vim.g.sf_review and vim.g.sf_changes:find(' uncommitted', 1, true) end)
-shows(' Space gd changes   Space pa +line 50')
-vim.env.TMUX = '/none,1,0'
-shows('Space ? keys')
-vim.b.sf_landed = ' 1 new change '
-shows(' ]e new change   Esc seen   Space pa')
-vim.b.sf_landed = ''
-keys('Vjj')
-shows('Space pa +lines 50–52')
-keys('<Esc>')
+wait('uncommitted', function() return vim.g.sf_review and vim.g.sf_changes:find(' files uncommitted', 1, true) end)
+shows('Space gd changes')
 api.nvim_buf_set_lines(0, 49, 50, false, { 'edited' })
-shows('Save Space ww')
-keys('v')
-assert(not hint():find('Save', 1, true), 'offered a Normal mode key in Visual')
-keys('<Esc>')
+shows('Space ww save')
 vim.b.sf_conflict = 1
-shows('Compare with disk Space gu')
+shows('Space gu compare draft')
 vim.b.sf_conflict = 0
 vim.cmd('silent undo')
-vim.cmd('normal! G')
-assert(not hint(), 'covered the end of the file')
-vim.cmd('normal! 50Gzz')
-shows('+line 50')
-vim.wo.scrolloff = 0
-vim.cmd('normal! L')
-assert(not hint(), 'covered the cursor')
-vim.wo.scrolloff = -1
-vim.cmd('normal! 5G')
+-- A list names its own view and keys, however little fits.
 keys(' gd')
 expect('M  tracked.txt')
-shows('+line 5')
--- The bar offers whole keys only, however little fits.
-local offered = vim.b.sf_hints
-for _, branch in ipairs({ 'main', ('long-'):rep(6), ('long-'):rep(30) }) do
-  vim.g.sf_branch = branch
-  local bar = SourceFirstState():gsub('%%<$', ''):match('.*%%#SfNote#(.*)$')
-  assert(offered:sub(1, #bar) == bar and (#bar == #offered or bar == '' or offered:sub(#bar + 1, #bar + 4) == ' · '), bar)
-  assert(#bar < #offered, 'the test window is too wide for this')
+shows('CHANGES', 'j k move  Enter open')
+local offered = vim.split(vim.b.sf_hints, ' · ', { plain = true })
+for _, width in ipairs({ 160, 100, 70, 57, 40 }) do
+  vim.o.columns = width
+  local line, missed = hint(), false
+  assert(fn.strdisplaywidth(line) <= width and line:find('CHANGES', 1, true), line)
+  for _, item in ipairs(offered) do
+    local there = line:find('  ' .. item, 1, true) ~= nil
+    assert(not (missed and there), 'a later key took the place of an earlier one: ' .. line)
+    missed = missed or not there
+  end
 end
-vim.g.sf_branch = 'main'
-keys('q')
-vim.cmd('normal! 50Gzz')
-vim.cmd('40vsplit')
-assert(not hint(), 'shown in a narrow window')
-assert(vim.wo[source].winhl:find('CursorLine:SfLine', 1, true) and vim.wo.winhl == '', 'splits look equally active')
-vim.cmd('close')
-assert(vim.wo[source].winhl == '')
-shows('+line 50')
-vim.cmd('silent vertical help')
-assert(not hint(), 'shown in help')
-vim.cmd('close')
-vim.cmd('silent tabedit long.txt')
-shows('+line')
-vim.cmd('silent quit')
-assert(fn.tabpagenr('$') == 1 and splits() == 1, 'the row kept a tab open')
+vim.o.columns = 160
+keys('v')
+expect('@@')
+shows('PATCH', ']h next hunk', 'Space pa hunk to Pi', 'Esc back to list')
+keys('qq')
+shows('NORMAL')
 vim.env.SOURCE_FIRST_PAIR = nil
 assert(not hint():find('Space pa', 1, true), 'offered to share without a paired Pi')
-local started = vim.uv.hrtime()
-for i = 1, 200 do api.nvim_win_set_cursor(0, { 20 + i % 50, 0 }); hint() end
-print(('ok: hint row follows the cursor in %.2f ms, never moves the view, and hides where it would cover'):format((vim.uv.hrtime() - started) / 2e8))
+vim.o.columns = 80
+print('ok: one status line names the view and offers whole keys at every width')
+
+-- The paired lead, answered from here: the drawer may only ask, and only what was confirmed.
+-- Words, whichever line they were wrapped to.
+local function says(part) return (text():gsub('%s+', ' ')):find((part:gsub('%s+', ' ')), 1, true) ~= nil end
+local function saying(part) wait(part, function() return says(part) end) end
+local system, sent, reply = vim.system, {}, nil
+local function lead(change, more)
+  return vim.tbl_deep_extend('force', { version = 1, observed = 1.7e12, total = 2, omitted = 0, partial = false,
+    lead = { id = '5be3185a', state = 'working', model = 'fixture/model · low', held = false, ticket = 'one', busy = true, },
+    rows = {
+      { id = 'a', name = 'reviewer', state = 'active', subject = 'Check every caller', detail = { 'model-a · high', 'Goal: Check every caller',
+        'Now: Reading charges.ts', 'Started: 16:46:31', 'Permissions not reported by fleet status.' } },
+      { id = 'b', name = 'test writer', state = 'active', subject = 'Cover the limit', detail = { 'model-b', 'Goal: Cover the limit' } },
+      { id = 'c', name = 'docs', state = 'failed', subject = 'README.md was not changed', detail = { 'Recent run · c', 'Outcome is not a check or approval.' } },
+    } }, { lead = change or {} }, more or {})
+end
+vim.system = function(args, opts, done)
+  if args[1] ~= 'tmux' and args[2] ~= 'context' then return system(args, opts, done) end
+  if args[1] == 'tmux' then return done({ code = 0, stdout = args[#args]:find('sf-task', 1, true) and 'retry\n' or '0:0:0:0' }) end
+  local asked = vim.json.decode(opts.stdin)
+  table.insert(sent, asked)
+  local answer = reply(asked)
+  vim.schedule(function() done(type(answer) == 'table' and { code = 0, stdout = vim.json.encode(answer) } or { code = 1, stderr = answer }) end)
+end
+vim.env.TMUX_PANE = '%0'
+-- which-key reads keys the same way, so answer only while a question is open.
+local getchar = fn.getcharstr
+local function answer(key, press)
+  local asked
+  fn.getcharstr = function() asked = true; return press end
+  keys(key)
+  fn.getcharstr = getchar
+  assert(asked, key .. ' asked nothing')
+end
+local state = lead()
+reply = function() return state end
+keys(' pt')
+saying('◐  Lead working')
+assert(says('pi:retry can start tools.') and bar():find('Agents +Checks +2 active'), bar())
+assert(says('◐  active') and says('⊗  failed') and fn.getline('.'):find('reviewer', 1, true), text())
+for _, part in ipairs({ 'Now +Reading charges%.ts', 'Goal +Check every caller', 'Model +model%-a · high', 'Started +16:46:31', 'May do +Permissions not' }) do
+  assert(note():find(part), part .. ': ' .. note())
+end
+keys('j')
+api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
+assert(note():find('Goal +Cover the limit') and not note():find('Reading'), note())
+-- Rows can be reordered between samples; the reader stays with the same child.
+state = lead(nil, { total = 3 })
+state.rows[1], state.rows[2] = state.rows[2], state.rows[1]
+keys('r')
+wait('3 active', function() return bar():find('3 active', 1, true) end)
+assert(fn.getline('.'):find('test writer', 1, true), text())
+keys('ggk')
+api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
+assert(fn.getline('.'):find('test writer', 1, true), 'the cursor left the list: ' .. fn.getline('.'))
+-- Enter is not consent, and what is sent names the lead that was on screen.
+state = lead()
+answer('T', '\r')
+saying('◐  Lead working')
+assert(#vim.tbl_filter(function(r) return r.kind ~= 'inspect' end, sent) == 0)
+reply = function(asked) return asked.kind == 'hold' and 'source-first: context link unavailable; check the paired Pi draft before retrying\nTry source-first --help' or lead({ held = true }) end
+answer('T', 'y')
+assert(says('⋮  Hold requested…') and says('Not confirmed. The count is unknown until it answers.') and bar():find('? active', 1, true), text())
+saying('?  Lead control not confirmed')
+assert(sent[#sent].kind == 'hold' and sent[#sent].ticket == 'one')
+assert(says('Context link unavailable') and not says('Try source-first') and not says('tools held'), text())
+vim.wait(300)
+local count = #sent
+keys('TH')
+assert(#sent == count and says('Lead control not confirmed'), 'a request without a fresh answer')
+keys('r')
+saying('■  Lead tools held')
+assert(says('This is not a lock:') and says('Wait for the lead and its queue before handback.') and not vim.b.sf_hints:find('H hand back', 1, true), text())
+keys('H')
+assert(#sent == count + 1, 'handed back while the lead was busy')
+-- What must not be missed is wrapped, not cut.
+for _, width in ipairs({ 80, 57, 40 }) do
+  vim.o.columns = width
+  vim.cmd('wincmd =') -- without a UI, windows take the new width only here, and must not outgrow the grid
+  assert(api.nvim_win_get_width(0) == width)
+  api.nvim_exec_autocmds('VimResized', {})
+  local said = text():gsub('%s+', ' ')
+  assert(said:find('New tool calls by pi:retry are refused. This is not a lock: agents, running commands and your shell can still write.', 1, true), said)
+  assert(bar():find('2 active', 1, true) or width == 40, bar())
+  for _, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do assert(fn.strdisplaywidth(line) <= math.max(width - 4, 32), line) end
+end
+vim.o.columns = 80
+vim.cmd('wincmd =')
+reply = function(asked) return asked.kind == 'release' and { ok = true } or state end
+state = lead({ held = true, state = 'done', busy = false })
+keys('r')
+wait('H is offered', function() return (vim.b.sf_hints or ''):find('H hand back', 1, true) end)
+state = lead({ state = 'done', busy = false })
+answer('H', 'y')
+saying('●  Lead tools released')
+assert(says('Nothing was sent or replayed.'))
+state = lead({ state = 'idle', busy = false }, { total = 0 })
+state.rows = {}
+keys('r')
+saying('No active children reported.')
+assert(says('○  Lead idle') and says('No hold on this session.') and bar():find('0 active', 1, true) and not vim.wo.cursorline)
+state = lead({ state = 'idle', busy = false })
+state.rows, state.total = {}, nil
+keys('r')
+saying('Child status unavailable. Its agents are unknown, not zero.')
+assert(bar():find('? active', 1, true) and not says('No active'))
+reply = function(asked) return asked.kind == 'hold' and 'source-first: Lead changed. Refresh before confirming.' or state end
+answer('T', 'y')
+saying('⚠  Lead changed')
+reply = function() return 'source-first: not a paired workspace; open a new Source First task' end
+keys('r')
+saying('?  Lead unavailable')
+assert(says('Not a paired workspace; open a new Source First task.') and bar():find('? active', 1, true), text() .. bar())
+keys('q')
+vim.system, vim.env.TMUX_PANE = system, nil
+print('ok: agents stay with their identity; asking, holding, refusing and not knowing look different, and none is cut')
+
+-- Last, because loading the drawer again takes its global names.
+-- Names are cut on the left, everything else on the right, and nothing reaches the state.
+local columns = dofile(fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':h:h') .. '/source-first/nvim/drawer.lua').columns
+for _, room in ipairs({ 53, 76, 146 }) do
+  local names, _, _, strong = columns({
+    { ('界'):rep(80) .. 'END.ts:4', '', 'modified', path = true }, { ('long/'):rep(40) .. 'last.ts', ('word '):rep(60), 'modified', path = true },
+    { 'src/a.ts:12', 'staged', '', path = true } }, room)
+  assert(names[1]:match('^…界.*END%.ts:4$') and names[2]:match('^….*last%.ts    word .*…$') and names[3]:match('^src/a%.ts:12 +staged$'), names[2])
+  for i = 1, 2 do assert(fn.strdisplaywidth(names[i]) <= room - #'modified' - 2, names[i]) end
+  assert(names[3]:sub(strong[3][1] + 1, strong[3][2]) == 'a.ts', 'only the file name is bold')
+end
+print('ok: names keep their end, and no column reaches the state at the right')

@@ -11,13 +11,17 @@ function _G.SourceFirstPreviewTitle()
   local p = shown
   if not p then return '' end
   local row = p.row
-  local path = (row.file.old and row.file.old .. ' → ' or '') .. row.path
-  local at = 'change ' .. p.at .. ' of ' .. #p.all.rows
-  local file = ' · file ' .. row.file.index .. ' of ' .. #p.all.files
-  local room = api.nvim_win_get_width(p.host) - fn.strdisplaywidth(at .. file) - 4
-  local name = row.symbol and fn.strdisplaywidth(path .. ' › ' .. row.symbol) <= room and ' %#SfNote#› %#SfSymbol#' .. literal(row.symbol) or ''
-  return SourceFirstEdge(true) .. '%<%#SfPreviewPath#' .. literal(path) .. name
-    .. '%#SfNote#%=  %#SfPreviewAt#' .. at .. '%#SfNote#' .. file .. ' '
+  local path = fn.strtrans((row.file.old and row.file.old .. ' → ' or '') .. row.path)
+  local at, file = 'change ' .. p.at .. ' of ' .. #p.all.rows, '  ·  file ' .. row.file.index .. ' of ' .. #p.all.files
+  local room = api.nvim_win_get_width(p.host) - 5 - fn.strdisplaywidth(at)
+  if room - fn.strdisplaywidth(file) < 24 then file = '' end
+  room = room - fn.strdisplaywidth(file)
+  path = SourceFirstClip(path, room, true)
+  local slash = path:match('^.*()/') or 0
+  local name = row.symbol and fn.strdisplaywidth(path .. ' › ' .. row.symbol) <= room and ' › ' .. literal(row.symbol) or ''
+  -- Never drawn as the pane with the keys: they stay in the list.
+  return '%#SfNote#  ' .. literal(path:sub(1, slash)) .. '%#SfPreviewAt#' .. literal(path:sub(slash + 1)) .. '%#SfNote#' .. name
+    .. '%=  %#SfPreviewAt#' .. at .. '%#SfNote#' .. file .. '  '
 end
 
 -- A bar for the file's other changes, the number, and + or − for this one.
@@ -30,7 +34,7 @@ function _G.SourceFirstPreviewColumn()
   local number = ('%' .. p.wide .. 'd'):format(line)
   if mine then
     local tint = p.gone and '%#SfLandedGone#' or '%#SfPreviewNew#'
-    return tint .. ' ' .. (line == p.mine[1] and '%#CursorLineNr#' or p.gone and tint or '%#SfPreviewNr#') .. number .. tint .. (p.gone and ' − ' or ' + ')
+    return tint .. ' ' .. (p.gone and tint or '%#SfPreviewNr#') .. number .. tint .. (p.gone and ' − ' or ' + ')
   end
   return (bar and '%#' .. bar .. '#▎' or ' ') .. '%#LineNr#' .. number .. '   '
 end
@@ -45,7 +49,7 @@ local function place(p)
   for option, value in pairs({
     winbar = '%{%v:lua.SourceFirstPreviewTitle()%}', statuscolumn = '%{%v:lua.SourceFirstPreviewColumn()%}', number = true, wrap = false,
     scrolloff = 0, sidescrolloff = 0, foldenable = false, cursorline = false, list = false, spell = false,
-    winhl = 'NormalFloat:Normal,WinBarNC:WinBar',
+    winhl = 'NormalFloat:SfQuiet,EndOfBuffer:SfQuiet,WinBar:WinBarNC',
   }) do vim.wo[p.win][option] = value end
 end
 

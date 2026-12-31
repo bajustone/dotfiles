@@ -120,6 +120,8 @@ function conversation(tools: Tools, name: string, task: string, pair: string) {
   return [
     "/usr/bin/env",
     "SOURCE_FIRST_PAIR=" + pair,
+    // /new clears Pi’s session name, not the task that owns this pane.
+    "SOURCE_FIRST_LEAD=" + name + "/" + task,
     tools.pi,
     "--session-dir",
     saved(name, task),
@@ -144,6 +146,12 @@ function screen(tmux: string[], origin: string | undefined): Size {
     [, width, height] = row.split("|").map(Number);
   } else if (!process.stdout.isTTY) return ["160", "46"];
   return [String(Math.max(width, 80)), String(Math.max(height - 1, 24))];
+}
+
+// At compact widths, leave both the source and the prompt room for their
+// warnings. Apply this only at creation, never to a user's resized panes.
+function splitSize(columns: number, pi: boolean) {
+  return columns < 120 ? "50%" : pi ? "36%" : "64%";
 }
 
 export function prepare(
@@ -237,7 +245,7 @@ export function prepare(
         "split-window",
         "-dh",
         "-l",
-        "36%",
+        splitSize(Number(cols), true),
         "-t",
         window,
         "-c",
@@ -270,6 +278,7 @@ function taskWindow(tmux: string[], target: string, env: Env) {
     "@sf-role",
     "@sf-context",
     "pane_start_path",
+    "pane_width",
     "@sf-session",
   ];
   const fmt = fields.map((field) => "#{" + field + "}").join("\t");
@@ -321,7 +330,8 @@ export function reopen(tmux: string[], tools: Tools, program: string, side: stri
       const resume = isAbsolute(last) && isFile(last) ? ["--session", last] : ["--continue"];
       const command =
         program === "pi" ? [...conversation(tools, name, task, pair), ...resume] : editor(tools, pair);
-      const size = side === "below" ? "50%" : program === "pi" ? "36%" : "64%";
+      const width = Number(panes.find((p) => p.pane_id === pane)?.pane_width);
+      const size = side === "below" ? "50%" : splitSize(width, program === "pi");
       checkOrigin(tmux, origin);
       output(
         [

@@ -70,7 +70,7 @@ wait_for "$agent_pane" 'ctrl+o'
 [[ "$(mx display-message -p -t "$agent_pane" '#{pane_start_command}')" = *"--use-theme source-first-mocha" ]] || die $LINENO
 # Verify theme loading in both real TUIs, not just the presence of the JSON file.
 mx capture-pane -pet "$source_pane" | grep -F '48;2;203;166;247m' >/dev/null
-mx capture-pane -pet "$agent_pane" | grep -F '38;2;155;161;186m' >/dev/null
+mx capture-pane -pet "$agent_pane" | grep -F '38;2;142;147;173m' >/dev/null
 bar() { mx display-message -p -t "${2:-=$first:main}" "#{T:status-$1}"; }
 tab() { mx display-message -p -t "=$first:main" '#{T:window-status-current-format}'; }
 edge() { mx display-message -p -t "$1" '#{E:pane-active-border-style}'; }
@@ -81,9 +81,11 @@ edge() { mx display-message -p -t "$1" '#{E:pane-active-border-style}'; }
 # Pi and Neovim title their own panes, so tmux adds no row. Only a pane without a title marks its border.
 [[ "$(mx show-options -gwv pane-border-status)" = off ]] || die $LINENO
 [[ "$(mx display-message -p -t "$source_pane" '#{pane_top} #{e|-:#{window_height},#{pane_height}}')" = '0 0' ]] || die $LINENO
-[[ "$(edge "$source_pane")$(edge "$agent_pane")" = 'fg=#45475afg=#45475a' ]] || die $LINENO
+for pane in "$source_pane" "$agent_pane"; do
+  [[ "$(edge "$pane")" = 'fg=#11111b,bg=#11111b' ]] || die $LINENO
+done
 plain_pane=$(mx split-window -dvP -F '#{pane_id}' -t "$source_pane" cat)
-[[ "$(edge "$plain_pane")" = 'fg=#cba6f7' ]] || die $LINENO
+[[ "$(edge "$plain_pane")" = 'fg=#cba6f7,bg=#11111b' ]] || die $LINENO
 mx kill-pane -t "$plain_pane"
 mx select-pane -t "$agent_pane"
 token="fixture:$(mx display-message -p -t "$agent_pane" '#{pane_pid}')"

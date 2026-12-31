@@ -6,8 +6,9 @@ import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, named, Places, show, visit } from "./places.ts";
 import { Effort, Engine, Tools } from "./engine.ts";
-import { clean as cleanRow, type Color, DIVIDER, EDGES, fill, Popup, route, sides, type View } from "./modal.ts";
+import { badge, binding, clean as cleanRow, EDGES, fill, Popup, recipient, route, sides, surfaces, type View } from "./modal.ts";
 import { look } from "./look.ts";
+import { Tabs } from "./tabs.ts";
 import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
 import { execFile } from "node:child_process";
@@ -26,14 +27,29 @@ type Host = {
   getVisualLayout?(width: number): { rows: unknown[] };
   buildVisualLineMap?(width: number): unknown[];
 };
-type Footer = { rows: number; branch: () => string | null };
+type Footer = {
+  rows: number; branch: () => string | null;
+  /** The mode and what the keys do now. Empty while a dialog of Pi's own has them. */
+  status: (width: number) => string;
+};
 type Head = ReturnType<ReturnType<typeof look>>;
+
+/** The end of the hints gives way first, but never the last one: it leads out, or to all the others. */
+function hints(theme: ExtensionContext["ui"]["theme"], keys: string[], room: number, gap = "   ") {
+  const some = [...keys];
+  while (some.length > 1 && visibleWidth(some.join(gap)) > room) some.splice(Math.max(1, some.length - 2), 1);
+  const text = some.map(key => {
+    const [pair] = /^(\[\[ \]\]|n N|v V)(?= )/.exec(key) ?? [];
+    return pair ? theme.fg("text", pair) + theme.fg("muted", key.slice(pair.length)) : binding(theme, key);
+  }).join(gap);
+  return visibleWidth(text) <= room ? text : "";
+}
 
 // The editor keeps the focus and every key while a pop-up is open; the pop-up only
 // draws. Pi's own custom dialogs restore saved text on close, which would overwrite
 // concurrent edits and reset undo.
 function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places, tools: Tools,
-                      effort: Effort, footer: Footer, head: () => Head,
+                      effort: Effort, footer: Footer, head: () => Head, tabs: Tabs,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
   // Pi 1.11–1.12 have no public pre-submit hook. Gate the TUI method that
@@ -46,7 +62,23 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   const render = editor.render.bind(editor);
   const handle = editor.handleInput.bind(editor);
   const click = editor.handleMouse?.bind(editor);
+  // Sending trims whitespace. Don't advertise a draft or preview for a
+  // stray space or newline, but leave the editor text and cursor untouched.
+  const hasDraft = () => tray.count > 0 || !!editor.getText().trim();
+  const header = head();
+  if (header) {
+    header.prompted = () => editor.focused;
+    header.tabs = {
+      title: (width, focused) => tabs.title(width, focused, agents.status),
+      overflow: width => tabs.overflow(width),
+      focus: () => tabs.refresh(),
+      click: x => { if (editor.focused && !inspected() && !editor.isShowingAutocomplete()) tabs.click(x); },
+      blur: () => { typed = undefined; if (tabs.open) tabs.hide(); },
+    };
+  }
   const snapshot = () => ({
+    location: head()?.where() || footer.branch(),
+    lead: route(ctx).lead,
     text: tray.payload(editor.getExpandedText().trim()),
     branch: tray.generation,
     id: ctx.sessionManager.getSessionId(),
@@ -61,6 +93,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   } | undefined;
   const closeCompletion = () => CustomEditor.prototype.handleInput.call(editor, "\x1b");
   function prepareSend() {
+    tabs.refresh();
+    head()?.refresh();
     if (tray.count && /^[!/]/.test(editor.getExpandedText().trimStart())) {
       ctx.ui.notify("Remove staged context with F6 before a slash or shell command.", "warning");
       return;
@@ -126,7 +160,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       : follow ? ["Follow-up", "Waits until the current run ends."] : ["Steer", "Redirects the current run."];
     return {
       title: "Preview", about: project + " / " + lead, brief: lead,
-      head: [fg("muted", [ctx.model ? draft.model.slice(draft.model.indexOf("/") + 1) : "no model", draft.effort, footer.branch()].filter(Boolean).map(s => cleanRow(String(s))).join(" · "))],
+      head: [fg("muted", [ctx.model ? draft.model.slice(draft.model.indexOf("/") + 1) : "no model", draft.effort, draft.location].filter(Boolean).map(s => cleanRow(String(s))).join(" · "))],
       text: width => {
         if (!preview) return [];
         if (!preview.lines || preview.width !== width) {
@@ -137,8 +171,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       },
       scroll,
       foot: effect + " Session " + draft.id.slice(-8) + ".",
-      hint: fg("toolTitle", label + " → " + lead),
-      keys: [fg("border", "Esc edit"), fg("accent", "\x1b[7m" + theme.bold(" Ctrl-Y send ") + "\x1b[27m")],
+      hint: fg("muted", label + " → ") + theme.bold(fg("toolTitle", lead)),
+      keys: [badge(theme, "Ctrl-Y send")], leave: "Esc edit",
     };
   }
 
@@ -146,7 +180,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   function completion(): View | undefined {
     const list = host.autocompleteList;
     if (!list || !editor.isShowingAutocomplete()) return;
-    const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
+    const { theme } = ctx.ui;
     const { line, col } = editor.getCursor();
     const before = (editor.getLines()[line] ?? "").slice(0, col).trimStart();
     const command = before.match(/^\/(\S*)( ?)/);
@@ -154,20 +188,22 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const kind = command && !command[2] && host.autocompleteState !== "force" ? "commands"
       : command && !/^["@]/.test(prefix) && host.autocompleteState !== "force" ? command[1] : "paths";
     return {
-      title: "Pi", about: cleanRow(kind),
+      title: kind === "commands" ? "Commands" : kind === "paths" ? "Paths" : "Values", about: /^(commands|paths)$/.test(kind) ? "" : "/" + cleanRow(kind),
       query: { text: cleanRow(kind === "commands" ? before : prefix), ghost: "Keep typing…" },
       rows: list.filteredItems.map(item => ({
-        title: (kind === "commands" ? "/" : "") + (item.label || item.value),
-        detail: item.description || (kind === "paths" ? "In this folder" : kind === "commands" ? "Command" : "Value for /" + kind),
+        // Two files can share a name, so keep the path and clip from the left.
+        path: kind === "paths",
+        title: (kind === "commands" ? "/" : "") + (kind === "paths" && item.description || item.label || item.value),
+        detail: kind === "paths" ? undefined : item.description,
       })),
       selected: list.selectedIndex,
       pick: index => { list.setSelectedIndex(index); editor.handleInput("\t"); },
-      hint: fg("muted", kind === "paths" ? "Path only · no file contents" : "Completing does not run the command"),
-      keys: [fg("muted", "↑ ↓ move"), fg("border", "↵ choose")],
+      hint: theme.fg("muted", kind === "paths" ? "Path only · no file contents" : "Completing does not run the command"),
+      keys: [binding(theme, "↑ ↓ move"), binding(theme, "Enter choose")],
     };
   }
 
-  const inspected = () => preview ? previewed(preview) : agents.open ? agents.view() : places.open ? places.view()
+  const inspected = () => tabs.open ? tabs.view() : preview ? previewed(preview) : agents.open ? agents.view() : places.open ? places.view()
     : tray.open ? tray.view(ctx) : tools.open ? tools.view() : effort.open ? effort.view() : undefined;
   let height = 0;
   const popup = new Popup(tui, () => ctx.ui.theme, () => inspected() ?? completion(), {
@@ -186,6 +222,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       if (!value) queueMicrotask(() => {
         if (focused) return;
         preview = undefined;
+        typed = undefined;
+        if (tabs.open) tabs.hide();
         tray.open = agents.open = places.open = false;
         tools.hide();
         effort.hide();
@@ -212,29 +250,18 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   // Page keys move in the open pop-up or with the cursor in the conversation, not behind them.
   Object.defineProperty(editor, "capturesViewportInput", { get: () => !!inspected() || editor.isShowingAutocomplete() || reader.open });
 
-  /** One row: agents left, tools in the middle, tool output right. Keys go first when it is narrow. */
-  function summary(width: number) {
-    const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
-    const { total } = agents;
-    const calls = tools.calls.length;
-    const who = total ? fg("toolTitle", total + (total === 1 ? " agent ↗" : " agents ↗")) : fg("muted", total === 0 ? "no agents" : "? agents");
-    const count = calls + (calls === 1 ? " call" : " calls");
-    const right = reader.news ? fg("syntaxType", "↓ New below") + fg("muted", " G")
-      : fg("muted", "Ctrl-O " + (ctx.ui.getToolsExpanded() ? "collapse" : "expand"));
-    const layouts = [
-      [who + fg("muted", " F7"), fg("border", "Tools · " + count) + fg("muted", " Ctrl-Alt-T")],
-      [who + fg("muted", " F7"), fg("border", "Tools · " + count)],
-      [who, fg("border", "Tools · " + count)],
-      [who, fg("border", count)],
-    ];
-    const [left, middle] = layouts.find((layout, i) => visibleWidth(layout.join("") + right) + (i < 3 ? 4 : 2) <= width) ?? [who, ""];
-    const at = Math.max(visibleWidth(left) + 1, Math.min(Math.floor((width - visibleWidth(middle)) / 2), width - visibleWidth(middle + right) - 2));
-    return sides(left + " ".repeat(Math.max(0, at - visibleWidth(left))) + middle, right, width);
-  }
+  // F9 is only offered when a reply names code. Looking reads files, so once per answer.
+  let looked: { leaf: string | null; found: boolean } | undefined;
+  const codeNamed = () => {
+    const leaf = ctx.sessionManager.getLeafId();
+    if (looked?.leaf !== leaf && ctx.isIdle()) looked = { leaf, found: mentioned(ctx).length > 0 };
+    return !!looked?.found;
+  };
 
   // Space starts the same keys as in Neovim, wherever it would do nothing else: in Normal mode, unless it is
   // what a command such as f or r waits for.
   const chords: Record<string, { says: string; go: () => void }> = {
+    t: { says: "tabs", go: () => { tabs.update(!!editor.getText().trim(), tray.count); tabs.show(); } },
     c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
     gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
     ph: { says: "history", go: () => {
@@ -272,77 +299,128 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     return true;
   }
 
+  /** The keys that do something now, the most useful first. The last one always stays. */
+  function keysNow(label: string) {
+    const working = !ctx.isIdle();
+    const stop = working ? ["F8 stop"] : [];
+    const code = codeNamed() ? ["F9 open code"] : [];
+    if (label.startsWith("INSERT")) {
+      if (editor.isShowingAutocomplete()) return ["Enter choose", working ? "Ctrl-Y steer now" : "Ctrl-Y send now", "Esc close list"];
+      return [...stop, ...(working ? ["Ctrl-Y steer", "Alt-Enter follow up"] : ["Ctrl-Y send", "Shift-Enter preview"]),
+        ...(tray.count ? ["F6 staged", "Enter new line"] : []), ...(ctx.ui.getToolsExpanded() ? ["Ctrl-O collapse all"] : []),
+        ...(agents.total ? ["F7 agents"] : []), ...code, "Esc normal"];
+    }
+    if (label.startsWith("EX")) return ["Enter run", "Esc cancel"];
+    if (label.startsWith("V")) return ["y copy", "d cut", "Esc normal"];
+    return hasDraft() ? [...stop, "Enter preview", "i insert", "Space t tabs", "Space c chat", ...code, "Space ? keys"]
+      : [...stop, "Space gd changes", ...code, "Space c chat", "Space t tabs", "i insert", "Space ? keys"];
+  }
+
+  footer.status = width => {
+    if (!editor.focused) {
+      const facts = brief(width - 1);
+      return facts ? sides("", facts + " ", width) : "";
+    }
+    const { theme } = ctx.ui;
+    const reading = reader.open ? reader.status() : undefined;
+    const label = host.getModeLabel().trim();
+    const lit = head()?.focused !== false && !inspected();
+    const mode = reading ? "CHAT" : label.startsWith("EX") ? label.replace(/^EX/, "COMMAND") : label;
+    // White: the keys are text. Violet: they are commands.
+    const typing = !reading && /^(INSERT|EX)/.test(label);
+    const name = truncateToWidth(" " + mode + " ", width, "…");
+    const tag = !lit ? badge(theme, mode, false)
+      : typing ? fill("text", "\x1b[38;2;17;17;27m" + theme.bold(name) + "\x1b[39m", visibleWidth(name)) : badge(theme, mode);
+    if (!lit) return sides(tag, brief(width - visibleWidth(tag) - 3) + " ", width);
+    if (typed !== undefined) {
+      const left = tag + "  " + theme.fg("accent", "Space" + (typed && " " + typed) + "…") + " ";
+      const next = Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says);
+      const where = brief(width - visibleWidth(left) - 12);
+      const room = width - visibleWidth(left) - (where ? visibleWidth(where) + 1 : 0);
+      return sides(left + hints(theme, next, room, visibleWidth(next.join("  ")) <= room ? "  " : " "), where, width);
+    }
+    const news = reader.news ? theme.fg("syntaxType", "↓ New below") + theme.fg("muted", " G") : "";
+    const left = tag + (reading?.says ? "  " + reading.says : "");
+    const right = brief(width - visibleWidth(tag) - (width < 56 ? 4 : 25)) || [news, reading?.right].filter(Boolean).join("   ");
+    const keys = reading ? [...(ctx.isIdle() ? [] : ["F8 stop"]), ...(reader.news && !reading.right ? ["G newest"] : []), ...reading.keys] : keysNow(label);
+    return sides(left + "  " + hints(theme, keys, width - visibleWidth(left) - 2 - (right ? visibleWidth(right) + 4 : 0)), right && right + " ", width);
+  };
+  /** In regular mode or a short pane, keep the checkout in the footer. */
+  function brief(room: number) {
+    const now = head();
+    return now && !now.shown ? now.brief(room) : "";
+  }
+
   let boxTop = 0;
   editor.render = total => {
-    // One cell of air on each side, like Pi's own messages.
+    // One cell of air on each side, like Pi's own messages, and one more inside the box.
     const air = total >= 44 ? 1 : 0;
     const width = total - 2 * air;
     const { theme } = ctx.ui;
     const fg = theme.fg.bind(theme);
     const { rows } = tui.terminal;
-    const open = !!inspected();
+    tabs.update(!!editor.getText().trim(), tray.count);
     const list = host.autocompleteList;
     if (list) list.render = () => [];
-    const inner = Math.max(1, width - 2);
+    const inner = Math.max(1, width - 2 - 2 * air);
     const [above, ...text] = render(inner);
     const below = text.pop() ?? "";
-
-    const reading = reader.open ? reader.status() : undefined;
-    const label = reading?.label ?? host.getModeLabel();
-    const [color, hint]: [Color, string] = typed !== undefined ? [reading?.color ?? "accent",
-      "Space " + typed + "…  " + Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says).join(" · ")]
-      : reading ? [reading.color, reading.keys.join(" · ")]
-      : label.startsWith(" INSERT") ? ["success", "Ctrl-Y submit · Enter newline · Esc normal"]
-      : label.startsWith(" EX") ? ["warning", "Esc cancel · Enter run"]
-      : label.startsWith(" V") ? ["border", "Esc normal · y copy · d cut"]
-      : ["accent", "Space c chat · Space gd changes · i insert · Enter preview · Space ? keys"];
-    const away = head()?.focused === false;
-    const name = theme.bold(truncateToWidth(label, width, "… "));
-    const badge = (away ? fill("surface", fg("muted", name), visibleWidth(name)) : theme.inverse(fg(color, name))) + (reading?.says ? " " + reading.says : "");
-    // Short panes keep the badge, the box and the recipient; the rest returns with the space.
     const roomy = rows >= 18;
     const out: string[] = [];
-    if (roomy) out.push(summary(width));
-    if (rows >= 24) out.push(fg(DIVIDER, "─".repeat(width)));
-    // Whole items only, the most useful first.
-    const items = hint.split(" · ");
-    // Keep the whole chord menu at 80 columns without cutting an item.
-    const compact = typed !== undefined && visibleWidth(badge + hint) >= width;
-    let help = "";
-    for (let n = items.length; n > 0 && !help; n--) {
-      const some = (roomy || reading || typed !== undefined || color === "accent"
-        ? items.slice(0, n) : [items[0], "⇧↵ preview"].slice(0, n)).join(compact ? "  " : " · ");
-      if (visibleWidth(badge + some) < width) help = some;
-    }
-    out.push(sides(badge, open ? "" : fg("muted", help), width));
-    out.push(...tray.rows(ctx, width, roomy ? 3 : 1));
+    const doing = rows >= 14 ? head()?.activity(width, agents.total) : undefined;
+    if (doing) out.push(doing, ...(roomy ? [""] : []));
+    const info = head()?.info(width);
+    if (info) out.push(info);
 
-    // The box takes the mode's color only while typing lands in it, and steps back while you read.
-    const blind = open || !editor.focused || !!reading;
-    const tone = blind || away ? DIVIDER : color;
-    const paper = reading ? "mantle" : "panel";
+    // It has a frame only while typing lands in it.
+    const lit = head()?.focused !== false;
+    const open = !!inspected();
+    const blind = open || !editor.focused || reader.open;
+    const framed = lit && !blind;
+    const paper = lit ? "panel" : "base";
+    const pad = " ".repeat(air);
+    const outline = (edge: string) => `\x1b[38;2;${surfaces.edge}m${edge}\x1b[39m`;
+    const row = (line: string) => {
+      const [left, right] = framed ? EDGES.side.map(outline) : [" ", " "];
+      return fill(paper, left + pad + truncateToWidth(line, inner, "…", true) + pad + right, width);
+    };
     const rule = ([left, line, right]: readonly string[], drawn: string) => {
       const hidden = stripTerminalSequences(drawn).match(/[↑↓] \d+ more/)?.[0];
-      const start = left + (hidden ? line + " " + hidden + " " : "");
-      return fill(paper, fg(tone, truncateToWidth(start + line.repeat(Math.max(0, width - visibleWidth(start) - 1)), width - 1, "") + right), width);
+      const start = hidden ? line + " " + hidden + " " : "";
+      const edge = left + start + line.repeat(Math.max(0, width - visibleWidth(start) - 2)) + right;
+      return fill(paper, framed ? outline(edge) : fg("muted", hidden ? "   " + hidden : ""), width);
     };
-    if (!editor.getText() && !reading) {
-      const ghost = "Ask Pi…   / commands   @ paths";
+    out.push(rule(EDGES.top, above ?? ""));
+    const staged = tray.rows(ctx, inner, roomy ? 3 : 1);
+    out.push(...staged.map(row));
+    if (staged.length && roomy) out.push(row(""));
+
+    const { lead } = route(ctx);
+    if (!editor.getText() || (!lit && !hasDraft())) {
+      const ghost = ["Ask " + lead + "…", "/ commands", "@ paths"];
+      while (ghost.length > 1 && visibleWidth(ghost.join("   ")) > inner) ghost.pop();
+      const said = ghost.join("   ");
       // The first space is the cell under the cursor.
-      text[0] = fg("muted", text[0].replace(" ", ghost[0]).trimEnd() + truncateToWidth(ghost.slice(1), inner - 1, "…", true));
+      text[0] = fg("muted", lit
+        ? text[0].replace(" ", said[0]).trimEnd() + truncateToWidth(said.slice(1), inner - 1, "…", true)
+        : truncateToWidth(said, inner, "…"));
     }
-    // An open pop-up reads the keys, so no cursor may suggest that typing lands here.
-    const lines = reading ? text.map(line => fg("muted", stripTerminalSequences(line)))
+    // Without the keys no cursor may suggest that typing lands here.
+    const lines = reader.open ? text.map(line => fg("muted", stripTerminalSequences(line)))
       : blind ? text.map(line => line.replace(/\x1b_pi:[^\x07]*\x07/g, "")) : text;
-    while (lines.length < (rows >= 24 ? 3 : roomy ? 2 : 1)) lines.push("");
-    const [left, right] = EDGES.side.map(line => fill(paper, fg(tone, line), 1));
-    boxTop = out.length;
-    out.push(rule(EDGES.top, above ?? ""), ...lines.map(line => left + fill(paper, line, inner) + right), rule(EDGES.bottom, below));
-    if (reading && (roomy || reader.news)) {
-      const right = !roomy && reader.news ? fg("syntaxType", "↓ New below") + fg("muted", " G") : fg("muted", "Space ? keys");
-      out.push(sides(fg("muted", editor.getText() ? "Draft · not sent" : ""), right, width));
-    }
-    else if (roomy) out.push(sides(fg("border", "@ path") + fg("muted", "   / commands" + (width >= 40 ? "   F9 code" : "")), fg("accent", "Preview ⇧↵"), width));
+    while (lines.length < (rows >= 24 ? 3 : 1)) lines.push("");
+    boxTop = out.length - 1;
+    out.push(...lines.map(row));
+    if (roomy) out.push(row(""));
+
+    // Who gets it, that it is not sent, and that tools are held are never cut: they take more rows instead.
+    const facts = [fg("muted", "To ") + theme.bold(fg("toolTitle", lead)), hasDraft() ? fg("muted", "Draft · not sent") : ""].filter(Boolean);
+    out.push(...(visibleWidth(facts.join("   ")) <= inner ? [facts.join("   ")] : facts.flatMap(line => wrapTextWithAnsi(line, inner))).map(row));
+    const children = agents.total;
+    const remaining = children === undefined ? "children unknown" : children ? children + " still active" : "";
+    const held = [agents.held ? "Lead tools held" : "", agents.held || agents.status === "stopped" ? remaining : ""].filter(Boolean).join(" · ");
+    if (held) out.push(...wrapTextWithAnsi(fg("warning", "! " + held), inner).map(row));
+    out.push(rule(EDGES.bottom, below));
     height = out.length;
     popup.sync();
     return air ? out.map(line => " " + line + " ") : out;
@@ -351,11 +429,14 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
   // Pi's editor works in its own rows and columns, inside the box.
   editor.handleMouse = event => {
     if (event.type === "click" && inspected()) return { handled: true };
-    const left = event.width >= 44 ? 2 : 1;
-    return click?.({ ...event, x: Math.max(0, event.x - left), y: event.y - boxTop, width: event.width - left });
+    const left = event.width >= 44 ? 3 : 1;
+    return click?.({ ...event, x: Math.max(0, event.x - left), y: event.y - boxTop, width: event.width - 2 * left });
   };
 
   editor.handleInput = data => {
+    if (kb.matches(data, "app.interrupt")) {
+      if (tabs.open) tabs.hide();
+    } else if (tabs.input(data)) return;
     // In the agents list F8 could be meant for a child, so it does nothing there and
     // the bottom row says so. Everywhere else in our own drawing it stops the lead.
     if (!preview && !tray.open && !places.open && !tools.open && !effort.open && agents.input(data)) return;
@@ -373,6 +454,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       if (matchesKey(data, "ctrl+y") && preview.lines) {
         const { draft, follow } = preview;
         preview = undefined;
+        tabs.refresh();
+        head()?.refresh();
         if (JSON.stringify(snapshot()) !== JSON.stringify(draft)) {
           ctx.ui.notify("Draft, recipient or run state changed. Preview again.", "warning");
         } else {
@@ -417,26 +500,18 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (chord(data)) return;
     handle(data);
   };
-  return () => !preview && !agents.open && !places.open && !tools.open && !effort.open && editor.focused;
+  return () => !tabs.blocked && !preview && !agents.open && !places.open && !tools.open && !effort.open && editor.focused;
 }
 
-/** Who gets the next message, and how to stop them while they work. Usage and cost stay in /session. */
-function bottom(ctx: ExtensionContext, footer: Footer, head: Head, tall: boolean, agents: Agents, statuses: string[], width: number) {
+/** The last row under the pane, level with Neovim's own: the mode and its keys. Usage and cost stay in /session. */
+function bottom(ctx: ExtensionContext, footer: Footer, tall: boolean, statuses: string[], width: number) {
   const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
-  const stop = agents.open ? "F7 close, then F8 stop lead" : "F8 stop lead";
-  const children = agents.total;
-  const remaining = children === undefined ? "children unknown" : children ? children + " still active" : "";
-  const activity = !ctx.isIdle() ? fg("syntaxType", "  working") + fg("muted", " · " + stop)
-    : remaining && (agents.held || agents.status === "stopped") ? fg("warning", " · " + remaining) : "";
-  const left = " " + fg("toolTitle", "To " + route(ctx).lead) + (agents.held ? fg("warning", "  Lead tools held") : "") + activity;
-  const provider = cleanRow(ctx.model?.provider ?? "no model") + " · ";
-  const right = head && !head.shown ? head.brief(width - visibleWidth(left) - 2) + " "
-    : fg("muted", [provider + "/session ", "/session ", ""].find(text => visibleWidth(left + text) < width) ?? "");
-  const out = [fill("surface", sides(left, right, width), width)];
+  const status = footer.status(width);
+  const out = status ? [fill("crust", status, width)] : [];
   // Other extensions report below it. Keep their words, not their colors. Neovim has its messages on the
   // same row, so while there is room it stays, and the two bars line up.
   const said = statuses.map(cleanRow).filter(Boolean).join(" · ");
-  if (said || tall) out.push(fg("muted", truncateToWidth(" " + said, width, "…")));
+  if (said || tall) out.push(fill("crust", fg("muted", truncateToWidth(" " + said, width, "…")), width));
   footer.rows = out.length;
   return out;
 }
@@ -447,12 +522,21 @@ export default function sourceFirst(pi: ExtensionAPI) {
   let panel: Agents | undefined;
   let tools: Tools | undefined;
   let turns: Turns | undefined;
+  let conversations: Tabs | undefined;
   // Not agent_start: background agents that report back start runs too, and those belong to what you asked before.
   pi.on("before_agent_start", async event => { if (event.messageType === "user") await turns?.mark(); });
   pi.on("agent_settled", () => { void turns?.compare(); });
   const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "");
   observe(pi, () => panel);
-  pi.on("session_shutdown", async () => {
+  pi.on("session_before_switch", (event, ctx) => {
+    if (event.reason === "resume" && conversations?.alreadyOpen(event.targetSessionFile)) {
+      ctx.ui.notify("Already open in another Pi tab. Use Space t to switch.", "warning");
+      return { cancel: true };
+    }
+  });
+  pi.on("session_shutdown", async event => {
+    conversations?.dispose(event.reason === "quit");
+    conversations = recipient.tab = undefined;
     panel?.close();
     turns?.close();
     panel = tools = turns = undefined;
@@ -472,11 +556,13 @@ export default function sourceFirst(pi: ExtensionAPI) {
     let redraw = () => {};
     const agents = new Agents(pi, ctx, () => redraw());
     panel = agents;
+    const tabs = conversations = new Tabs(ctx, () => { head()?.refresh(); redraw(); }, () => head()?.where() ?? "checkout unknown");
+    recipient.tab = () => tabs.name;
     const places = new Places(ctx, () => redraw());
     const inspector = tools = new Tools(pi, ctx, () => redraw());
     const engine = new Engine(pi, ctx);
     const effort = new Effort(engine, ctx, () => redraw());
-    const footer: Footer = { rows: 1, branch: () => null };
+    const footer: Footer = { rows: 1, branch: () => null, status: () => "" };
     ctx.ui.setEditorComponent((tui, theme, kb) => {
       function block(reason: string) {
         ctx.ui.notify(reason + ". Prompt disabled; try SOURCE_FIRST_NATIVE_PI=1.", "error");
@@ -495,7 +581,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.setClipboardReadFn(() => editor.getRegister());
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
-      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tui, kb);
+      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tabs, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
       redraw = () => tui.requestRender();
@@ -514,9 +600,11 @@ export default function sourceFirst(pi: ExtensionAPI) {
       return editor;
     });
 
+    // The row above the prompt says what runs, so Pi's own spinner would repeat it.
+    if (available) ctx.ui.setWorkingVisible(false);
     if (available) ctx.ui.setFooter((tui, _theme, data) => {
       footer.branch = () => data.getGitBranch();
-      return { invalidate() {}, render: width => bottom(ctx, footer, head(), tui.terminal.rows >= 24, agents, [...data.getExtensionStatuses().values()], width) };
+      return { invalidate() {}, render: width => bottom(ctx, footer, tui.terminal.rows >= 24, [...data.getExtensionStatuses().values()], width) };
     });
 
     // CLI extensions start before the user's extensions. A later (including

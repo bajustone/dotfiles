@@ -6,6 +6,26 @@ import { tmpdir } from "node:os";
 import * as fleet from "./fleet.ts";
 import * as picker from "./picker.ts";
 
+const parkingName = /^__sf_tabs_[0-9a-f]{32}$(?![\s\S])/;
+const parkingSession = "#{m/r:^__sf_tabs_[0-9a-f]{32#}$,#{session_name}}";
+// An exact parking session protects its pair even while a tab is starting or exited.
+const parkedTabs =
+  "#{W:#{?#{&&:#{m/r:^[0-9a-f]{32#}$,#{@sf-pair}},#{N/s:__sf_tabs_#{@sf-pair}}},1,}}";
+const closeTabsFirst = "source-first: this session has parked Pi tabs; close the extra Pi tabs in its tasks first";
+const stale = "source-first: session changed; reopen the picker";
+
+// When parking exists, tmux's native detach-on-destroy off can select a
+// parking session. Move attached clients to the freshest public session first.
+function killProject(sid: string, name: string) {
+  const fallback =
+    `#{s/ .*//:#{S/tr:#{?#{||:#{==:#{session_id},${sid}},${parkingSession}},,#{session_id} }}}`;
+  const move =
+    `#{L:#{?#{&&:#{==:#{client_session},${name}},${fallback}},switch-client -E -c #{q:client_name} -t ${fallback}; ,}}`;
+  return `if-shell -F '#{S:#{?${parkingSession},1,}}' {
+    run-shell -C "${move}set-option -t '${sid}:' detach-on-destroy on ; kill-session -t '${sid}'"
+  } { set-option -t '${sid}:' detach-on-destroy off ; kill-session -t '${sid}' }`;
+}
+
 export const SHELLS = ["zsh", "bash", "sh", "fish", "login"];
 export const UNSAVED =
   'json_encode(map(filter(getbufinfo({"bufmodified":1}),{_,b->index(["","acwrite"],getbufvar(b.bufnr,"&buftype"))>=0}),{_,b->b.name}))';
@@ -133,8 +153,17 @@ export function close(
   here: boolean,
   last: boolean,
 ): boolean {
+  if (!/^[a-zA-Z0-9_-]+$(?![\s\S])/.test(name) || parkingName.test(name))
+    throw new Error("source-first: unsupported session name");
+  if (!/^\$[0-9]+$(?![\s\S])/.test(sid)) throw new Error(stale);
+  const target = sid + ":";
+  const run = (...args: string[]) =>
+    subprocess.spawnSync(tmux[0], [...tmux.slice(1), "-N", ...args], { env, encoding: "utf8" });
   let asked: [string, string][] | undefined;
   while (true) {
+    const parked = run("display-message", "-p", "-t", target, parkedTabs);
+    if (parked.error || parked.status !== 0) throw new Error(stale);
+    if (parked.stdout.trim()) throw new Error(closeTabsFirst);
     const lines = losses(tmux, tools, sid, root, store, env);
     if (!lines.length || JSON.stringify(lines) === JSON.stringify(asked)) break;
     asked = lines;
@@ -160,24 +189,14 @@ export function close(
     )
       return false;
   }
-  if (!/^[a-zA-Z0-9_-]+$(?![\s\S])/.test(name)) throw new Error("source-first: unsupported session name");
-  if (!/^\$[0-9]+$(?![\s\S])/.test(sid)) throw new Error("source-first: session changed; reopen the picker");
-  const result = subprocess.spawnSync(
-    tmux[0],
-    [
-      ...tmux.slice(1),
-      "-N",
-      "if-shell",
-      "-F",
-      "-t",
-      sid + ":",
-      "#{==:#{session_name}," + name + "}",
-      `set-option -t '${sid}:' detach-on-destroy off ; kill-session -t '${sid}'`,
-      "display-message -p stale",
-    ],
-    { env, encoding: "utf8" },
+  // Recheck the pair in the server's destructive command queue too, in case a
+  // tab was parked after the last loss check.
+  const result = run(
+    "if-shell", "-F", "-t", target, `#{==:#{session_name},${name}}`,
+    `if-shell -F -t '${target}' '${parkedTabs}' { display-message -p parked } { ${killProject(sid, name)} }`,
+    "display-message -p stale",
   );
-  if (result.error || result.status !== 0 || result.stdout)
-    throw new Error("source-first: session changed; reopen the picker");
+  if (result.stdout?.trim() === "parked") throw new Error(closeTabsFirst);
+  if (result.error || result.status !== 0 || result.stdout) throw new Error(stale);
   return true;
 }

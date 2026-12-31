@@ -150,6 +150,40 @@ def exercise(tmp, tree, runtime):
     def screen(name):
         return observe('capture-pane', '-pt', panes()[name][0])
 
+    def top(name):
+        return screen(name).split('\n')[0]
+
+    def styled(name, *args):
+        return observe('capture-pane', '-ept', panes()[name][0], *args)
+
+    def surfaces(active):
+        # Sample below the last file AND below the Start/fixture text. A
+        # title can dim correctly while EndOfBuffer still paints a bright slab.
+        base, inset, gap = '30;30;46', '21;21;32', '17;17;27'
+        def matches():
+            row = styled('main:SOURCE', '-N', '-S', '38', '-E', '38')
+            colors = re.findall(r'48;2;(\d+;\d+;\d+)m', row)
+            return colors == [base if active == 'files' else inset, gap, base if active == 'editor' else inset]
+        until(f'Files and editor backgrounds with {active} focused', matches)
+
+    def comparison(name):
+        # A patch head lists every comparison; only the one shown is underlined.
+        text, on = '', False
+        for code, char in re.findall(r'\x1b\[([0-9;:]*)m|([^\x1b])', styled(name)):
+            if char:
+                text += char if on else ''
+                continue
+            params = iter(code.split(';'))
+            for param in params:
+                if param in ('38', '48', '58'):  # A color, whose values are not attributes.
+                    for _ in range(1 if next(params) == '5' else 3):
+                        next(params)
+                elif param == '4':
+                    on = True
+                elif param in ('', '0', '24'):
+                    on = False
+        return text
+
     def until(description, condition, timeout=10):
         end = time.monotonic() + timeout
         while not condition():
@@ -195,9 +229,12 @@ def exercise(tmp, tree, runtime):
     try:
         terminal = Terminal(launcher, env, project)
         until('both panes', lambda: sock.exists() and set(panes()) == {'main:SOURCE', 'main:PI'}, 15)
-        wait('main:SOURCE', 'FILES', 'demo.txt')
-        wait('main:PI', 'INSERT', 'Ask Pi…', 'To pi:main', 'Preview ⇧↵')
+        wait('main:SOURCE', 'Files', 'demo.txt')
+        wait('main:PI', 'INSERT', 'Ask pi:main…', 'To pi:main')
         until('attached client', lambda: focus() == 'main:SOURCE')
+        if runtime:
+            wait('main:SOURCE', 'Recent files')
+            surfaces('files')
 
         # Space sf is the documented entry point with and without the runtime.
         terminal.press(*' sf')
@@ -213,31 +250,37 @@ def exercise(tmp, tree, runtime):
         if runtime:
             # The tree is on the left: Ctrl-H reaches it inside Neovim, and Ctrl-L
             # comes back through the source before leaving for Pi.
-            wait('main:SOURCE', 'FILES')
+            wait('main:SOURCE', 'Files')
             for key in (LEFT, LEFT, RIGHT):
                 terminal.press(key)
                 terminal.pump(.4)
                 assert focus() == 'main:SOURCE'
+            surfaces('editor')
             move(RIGHT, 'main:PI')
+            surfaces('pi')
             move(LEFT, 'main:SOURCE')
+            surfaces('editor')
             # A file written by an agent appears without a refresh.
             (project / 'from-agent.txt').write_text('new\n')
             wait('main:SOURCE', 'from-agent.txt')
             (project / 'from-agent.txt').unlink()
             until('tree follows deletion', lambda: 'from-agent.txt' not in screen('main:SOURCE'))
             terminal.press(*' e')
-            until('tree closed', lambda: 'FILES' not in screen('main:SOURCE'))
+            until('tree closed', lambda: 'Files' not in top('main:SOURCE'))
             print('PASS: file tree beside the source, live updates, Ctrl-HJKL through splits and panes')
         move(RIGHT, 'main:PI')
         terminal.press(*'explain the main change')
         wait('main:PI', 'explain the main change')
         title('checkout · main · Pi')
-        # One title row in each pane, level with the other and tinted where the keys go.
-        def titled(*expected):
-            until(f'titles {expected}', lambda: tuple(screen(f'main:{role}').split('\n')[0][:9].strip() for role in ('SOURCE', 'PI')) == expected)
-        titled('demo.txt', '▎π pi:mai')
+        # One title row in each pane, level with the other, and a mauve badge only where the keys go.
+        def titled(focused):
+            def shown():
+                return all(name in top(f'main:{role}') and ('48;2;203;166;247' in styled(f'main:{role}', '-S', '0', '-E', '0')) == (role == focused)
+                           for role, name in (('SOURCE', 'demo.txt'), ('PI', 'π pi:main')))
+            until(f'titles with {focused} focused', shown)
+        titled('PI')
         move(LEFT, 'main:SOURCE')
-        titled('▎demo.txt', 'π pi:mai')
+        titled('SOURCE')
         move(RIGHT, 'main:PI')
         print('PASS: attached launch, file opened, Ctrl-L to Pi, draft typed')
 
@@ -295,7 +338,7 @@ def exercise(tmp, tree, runtime):
         terminal.press(ESC)
         wait('main:SOURCE', 'NORMAL')
         terminal.press('u')
-        until('buffer clean', lambda: '[+]' not in screen('main:SOURCE'))
+        until('buffer clean', lambda: 'unsaved' not in top('main:SOURCE'))
         move(RIGHT, 'main:PI')
         terminal.press(PREFIX, RIGHT)
         wait('main:PI', 'Model Name:')
@@ -315,17 +358,18 @@ def exercise(tmp, tree, runtime):
         print('PASS: edges and zoom hold, native Ctrl-H/L and Backspace still work, focus from scrollback')
 
         demo.write_text(BASE + 'agent line\n')
-        wait('main:SOURCE', 'agent line', '1 uncommitted')
+        wait('main:SOURCE', 'agent line', '1 file uncommitted')
         # Repeated edits must keep arriving without a key press in Neovim.
         for number in range(2):
             demo.write_text(BASE + f'agent edit {number}\n')
             wait('main:SOURCE', f'agent edit {number}')
         demo.write_text(BASE + 'agent line\n')
         wait('main:SOURCE', 'agent line')
-        assert focus() == 'main:PI' and '[+]' not in screen('main:SOURCE')
+        assert focus() == 'main:PI' and 'unsaved' not in top('main:SOURCE')
         move(LEFT, 'main:SOURCE')
         terminal.press(*'GA + unsaved', ESC)
-        wait('main:SOURCE', 'agent line + unsaved', '[+]', 'NORMAL')
+        wait('main:SOURCE', 'agent line + unsaved', 'NORMAL')
+        until('unsaved mark in the file title', lambda: 'unsaved' in top('main:SOURCE'))
         title('checkout · main · demo.txt ●')
         move(RIGHT, 'main:PI')
         external = BASE + 'agent rewrite\n'
@@ -340,13 +384,17 @@ def exercise(tmp, tree, runtime):
         wait('main:SOURCE', 'Disk changed. Compare')
         assert demo.read_text() == external
         terminal.press(*' gd')
-        wait('main:SOURCE', '› M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
+        wait('main:SOURCE', 'M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
         terminal.press('v')
-        wait('main:SOURCE', 'HEAD → disk', 'Unsaved draft excluded', '+agent rewrite')
+        wait('main:SOURCE', 'Unsaved draft excluded', '+agent rewrite')
+        until('HEAD → disk is current', lambda: 'HEAD → disk' in comparison('main:SOURCE'))
+        assert 'Disk → draft' not in comparison('main:SOURCE')
         terminal.press('b')
-        wait('main:SOURCE', 'Disk → draft', '-agent rewrite', '+agent line + unsaved')
+        wait('main:SOURCE', '-agent rewrite', '+agent line + unsaved')
+        until('Disk → draft is current', lambda: 'Disk → draft' in comparison('main:SOURCE'))
+        assert 'HEAD → disk' not in comparison('main:SOURCE')
         terminal.press('q')
-        wait('main:SOURCE', '› M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
+        wait('main:SOURCE', 'M  demo.txt:4', '●', 'unsaved edits, which are not compared', '4 + agent rewrite')
         terminal.press('q')
         until('drawer closed', lambda: 'unsaved edits, which are not compared' not in screen('main:SOURCE'))
         assert demo.read_text() == external
@@ -369,8 +417,9 @@ def exercise(tmp, tree, runtime):
         terminal.press(ESC)
 
         def main_kept():
-            wait('main:PI', 'Enter newline', 'CODE  demo.txt:3–4 (unsaved)', '1 staged · F6', 'explain the main change')
-            assert 'Ctrl-Y send' not in screen('main:PI')
+            # Back in the prompt, not left in the preview.
+            wait('main:PI', 'Shift-Enter preview', 'To pi:main', 'CODE  demo.txt:3–4 (unsaved)', '1 staged · F6', 'explain the main change')
+            assert 'Send → pi:main' not in screen('main:PI') and 'Esc edit' not in screen('main:PI')
             wait('main:SOURCE', 'agent line + unsaved', 'DISK CHANGED')
             assert demo.read_text() == external
 
@@ -382,13 +431,13 @@ def exercise(tmp, tree, runtime):
         until('task prompt', lambda: b'without uncommitted changes' in terminal.output[mark:])
         terminal.press(*'retry', ENTER)
         until('task window', lambda: focus() == 'retry:SOURCE', 15)
-        wait('retry:PI', 'Preview ⇧↵')
-        wait('retry:SOURCE', 'FILES', 'demo.txt')
+        wait('retry:PI', 'To pi:retry')
+        wait('retry:SOURCE', 'Files', 'demo.txt')
         terminal.press(*':e demo.txt', ENTER)
         wait('retry:SOURCE', 'third line')
         if runtime:
             terminal.press(*' e')
-            until('tree closed', lambda: 'FILES' not in screen('retry:SOURCE'))
+            until('tree closed', lambda: 'Files' not in top('retry:SOURCE'))
         assert 'agent' not in screen('retry:SOURCE')
         move(RIGHT, 'retry:PI')
         terminal.press(*'separate retry draft')
@@ -451,13 +500,13 @@ def exercise(tmp, tree, runtime):
         until('menu', lambda: b'Open right' in terminal.output[mark:])
         terminal.press('p')
         until('Pi reopened', lambda: focus() == 'main:PI', 15)
-        wait('main:PI', 'SAVED_ANSWER', 'Preview ⇧↵')
+        wait('main:PI', 'SAVED_ANSWER', 'To pi:main')
         terminal.press(*'after reopening')
         wait('main:PI', 'after reopening')
         move(LEFT, 'main:SOURCE')
         assert panes()['main:SOURCE'] == editor and 'agent line + unsaved' in screen('main:SOURCE')
         terminal.press(*' pb')
-        wait('main:PI', 'PATH  demo.txt', '1 staged · F6', 'after reopening')
+        wait('main:PI', 'PATH  demo.txt (disk only; buffer modified)', '1 staged · F6', 'after reopening')
         assert focus() == 'main:SOURCE'
         print('PASS: closed Pi reopened from the menu with its conversation, still paired with the unsaved editor')
 

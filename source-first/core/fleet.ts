@@ -188,6 +188,43 @@ export function show(found: Agent[]): void {
   console.log("LEAD         ACTIVE  TASK · CHECKOUT · PROJECT");
   console.log(rows(found).join("\n"));
 }
+const leadMarks: Record<string, string> = { waiting: "?", error: "⊗", working: "◐", done: "●", stopped: "■", idle: "○", exited: "■" };
+
+export function pickerRows(found: readonly Agent[], cells: number): { heading?: string; lines: string[] } {
+  const { muted, subtle, text } = picker.palette;
+  const detail = (agent: Agent) => agent.project.slice(-4) + " · " + picker.pathLabel(agent.root);
+  const project = (agent: Agent) => picker.safe(basename(agent.root) || agent.root);
+  const paneIssue = (state: string) => state === "ambiguous" || state === "missing";
+  if (cells < 72) return {
+    lines: found.map((agent) => {
+      const [status, color] = paneIssue(agent.state)
+        ? [agent.state + " Pi pane", picker.leadColor(agent.state)] : picker.activity([agent]);
+      return picker.row(`${agent.task} · ${project(agent)}`, status, color, detail(agent), cells);
+    }),
+  };
+  const leadCells = 21, activeCells = 6, placeCells = cells - leadCells - activeCells;
+  const heading = picker.paint("Lead".padEnd(leadCells) + "Project / task".padEnd(placeCells) + "Active", muted);
+  return {
+    heading,
+    lines: found.map((agent) => {
+      let lead = agent.state;
+      if (paneIssue(lead)) lead += " Pi pane";
+      else if (lead === "unavailable") lead = "status unavailable";
+      else if (lead === "waiting") lead = "needs you";
+      else if (agent.children !== "0" && ["idle", "done", "stopped"].includes(lead)) lead = "lead " + lead;
+      const mark = leadMarks[agent.state];
+      if (mark) lead = `${mark} ${lead}`;
+      const name = project(agent), task = agent.task;
+      const taskCells = Math.min(picker.width(task), Math.max(placeCells - picker.width(name) - 5, Math.floor(placeCells / 2)));
+      const place = picker.fit(name, placeCells - taskCells - 5) + " / " + picker.fit(task, taskCells);
+      const active = agent.children === "-" ? "?" : agent.children;
+      return picker.paint(lead, picker.leadColor(agent.state)) + " ".repeat(leadCells - picker.width(lead)) +
+        place + " ".repeat(placeCells - picker.width(place)) +
+        picker.paint(active.padStart(activeCells), active === "?" || active === "0" ? muted : text) +
+        "\n" + " ".repeat(leadCells) + picker.paint(picker.fit(detail(agent), cells - leadCells), subtle);
+    }),
+  };
+}
 export function pick(found: Agent[], env: NodeJS.ProcessEnv): Agent {
   if (!Bun.which("fzf", { PATH: env.PATH }))
     throw new Error("source-first: task search needs fzf; use --fleet to list tasks");
@@ -196,23 +233,17 @@ export function pick(found: Agent[], env: NodeJS.ProcessEnv): Agent {
     (a, b) => Number(!["waiting", "error"].includes(a.state)) - Number(!["waiting", "error"].includes(b.state)),
   );
   const cells = picker.room();
-  const lines = found.map((agent) => {
-    let [status, color] = picker.activity([agent]);
-    if (["ambiguous", "missing"].includes(agent.state)) status = agent.state + " Pi pane";
-    return picker.row(
-      `${agent.task} · ${picker.safe(basename(agent.root))}`,
-      status,
-      color,
-      `${agent.project.slice(-4)} · ${picker.pathLabel(agent.root)}`,
-      cells,
-    );
-  });
+  const { heading, lines } = pickerRows(found, cells);
   const [chosen] = picker.pick(
-    "agent fleet",
-    cells >= 76 ? "Ctrl-S f · switches task, sends nothing" : "Ctrl-S f · switch task",
+    heading ? "Agent fleet" : "agent fleet",
+    heading ? "Switches task, sends nothing" : "Ctrl-S f · switch task",
     "Switch task…",
     lines,
     env,
+    heading ? "↑ ↓ move   Enter go there" : undefined,
+    false,
+    0,
+    heading,
   );
   if (chosen === null) throw new Error("source-first: unknown task selection");
   const agent = found[chosen];

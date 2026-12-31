@@ -5,7 +5,7 @@ local shown = api.nvim_create_namespace('SourceFirstReferenceShown')
 
 return function(drawer, root)
   local last
-  local hints = 'Enter open · o show here · r refresh · Tab next'
+  local hints = 'j k move · Enter open · o show here · r ask again · Tab next tab'
 
   local function lines_of(path)
     local buf = fn.bufnr(path)
@@ -41,29 +41,35 @@ return function(drawer, root)
 
   local function draw(d)
     if not last then
-      drawer.paint(d, { ' No references yet. Put the cursor on a name in the source and press grr.' }, nil, { hints = 'Tab next' })
+      drawer.paint(d, { 'No references yet. Put the cursor on a name in the source and press grr.' }, nil,
+        { head = { {} }, quiet = true, wrap = true, hints = 'Tab next tab' })
       return
     end
+    local target = { ' to ' .. last.word, 'SfNote' }
     if last.message then
-      drawer.paint(d, { ' ' .. last.message }, nil, { hints = 'r refresh · Tab next' })
+      local count = last.items and not last.problem and 'No references' or '? references'
+      drawer.paint(d, { last.message }, nil, { head = { {} }, quiet = true, wrap = true, hints = 'r ask again · Tab next tab',
+        about = { { { count, 'SfPreviewAt' }, target }, { { count, 'SfPreviewAt' } } } })
       return
     end
     local middle, rows = 0, {}
     for _, item in ipairs(last.items) do middle = math.max(middle, fn.strdisplaywidth(item.symbol)) end
     for i, item in ipairs(last.items) do
       local path = vim.startswith(item.filename, root .. '/') and item.filename:sub(#root + 2) or fn.fnamemodify(item.filename, ':~')
-      local symbol = item.symbol .. (' '):rep(middle - fn.strdisplaywidth(item.symbol) + (middle > 0 and 3 or 0))
-      rows[i] = { fn.strtrans(path) .. ':' .. item.lnum, symbol .. item.text, item.import and 'import' or '', 'SfNote' }
+      local symbol = item.symbol .. (' '):rep(middle - fn.strdisplaywidth(item.symbol) + (middle > 0 and 4 or 0))
+      rows[i] = { fn.strtrans(path) .. ':' .. item.lnum, { { symbol, 'SfText' }, { item.text } },
+        item.import and 'import' or '', 'SfNote', path = true }
     end
-    local lines, spans, states = drawer.columns(rows)
-    for i, item in ipairs(last.items) do table.insert(spans, { i, #lines[i] - #item.text, #lines[i], 'SfNote' }) end
-    drawer.paint(d, lines, nil, { hints = hints, spans = spans, states = states, line = last.row, note = { { 'Uses of ' .. last.word } } })
+    local lines, spans, states, strong = drawer.columns(rows)
+    local count = { #rows .. (#rows == 1 and ' reference' or ' references'), 'SfPreviewAt' }
+    drawer.paint(d, lines, nil, { head = { {} }, list = true, hints = hints, spans = spans, states = states, strong = strong,
+      line = last.row, about = { { count, target }, { count } } })
   end
 
   local function go(d, keep)
-    local item = last and last.items and last.items[api.nvim_win_get_cursor(d.win)[1]]
+    local item = last and last.items and last.items[drawer.row(d)]
     if not item then return end
-    last.row = api.nvim_win_get_cursor(d.win)[1]
+    last.row = drawer.row(d)
     local win = drawer.target(d)
     if not keep then drawer.close(d) end
     local ok, err = pcall(api.nvim_win_call, win, function()
@@ -85,6 +91,10 @@ return function(drawer, root)
     drawer.bind(d, '<CR>', function() go(d) end, 'Open')
     drawer.bind(d, 'o', function() go(d, true) end, 'Show, keeping the list')
     drawer.bind(d, 'r', function() if last then last.find() end end, 'Refresh')
+    d.repaint = function()
+      if last and last.items then last.row = drawer.row(d) end
+      draw(d)
+    end
     draw(d)
     return d
   end
@@ -93,7 +103,6 @@ return function(drawer, root)
     local run = { word = word, row = 1, message = 'Finding uses of ' .. word .. '…' }
     run.find = function() if api.nvim_buf_is_valid(buf) then find(buf, mark, word) end end
     last = run
-    drawer.counts.references = '…'
     local d = show()
     local at = api.nvim_buf_get_extmark_by_id(buf, ns, mark, {})
     vim.lsp.buf_request_all(buf, 'textDocument/references', function(client)
@@ -118,10 +127,10 @@ return function(drawer, root)
         return a.lnum < b.lnum
       end)
       run.message = #items == 0 and (problem and 'Language server: ' .. fn.strtrans(problem) or 'No other uses of ' .. word .. ' found.') or nil
-      run.items, drawer.counts.references = items, #items
+      run.items, run.problem = items, problem
       describe(items)
       -- You may have moved to another tab, or closed it. Never take you back.
-      if drawer.alive(d) then draw(d) else vim.cmd.redrawstatus() end
+      if drawer.alive(d) then draw(d) end
     end)
   end
 

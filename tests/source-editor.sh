@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 export NVIM_APPNAME=nvim-source-first
 export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state"
 export CARGO_NET_OFFLINE=true
-unset NVIM VIMINIT
+unset NVIM VIMINIT TMUX TMUX_PANE SOURCE_FIRST_PAIR SOURCE_FIRST_LEAD
 export SF_NVIM="$root/source-first/nvim"
 mkdir -p "$tmp/example/src"
 cd "$tmp/example"

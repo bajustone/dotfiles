@@ -172,12 +172,13 @@ function checkTools(doctor: boolean) {
 function recentDetached(tmux: string[], env: Env) {
   const sessions = server(tmux, env);
   if (!sessions.size) return;
-  const fmt = "#{session_name}\t#{session_attached}\t0#{session_last_attached}";
+  const fmt = "#{session_name}\t#{session_id}\t#{session_attached}\t0#{session_last_attached}";
   const rows = lines(output([...tmux, "list-sessions", "-F", fmt], env))
     .map((row) => row.split("\t"))
-    .filter(([name]) => sessions.has(name));
-  if (!rows.length || rows.some(([, count]) => count !== "0")) return;
-  return sessions.get(rows.sort((a, b) => Number(b[2]) - Number(a[2]))[0][0]);
+    // Only validated project sessions can take part in the attach decision.
+    .filter(([name, sid]) => sid && sessions.get(name)?.sid === sid);
+  if (!rows.length || rows.some(([, , count]) => count !== "0")) return;
+  return sessions.get(rows.sort((a, b) => Number(b[3]) - Number(a[3]))[0][0]);
 }
 
 function pickProject(tmux: string[], tools: Tools, env: Env, sessions: boolean, origin?: string) {

@@ -1,8 +1,9 @@
 """Play the design's Receipts scene in real tmux, Neovim and Pi, and photograph it.
 
-Usage: python3 tests/source-scene.py OUTDIR [--size 170x48] [--keys STEP=KEYS ...]
+Usage: python3 tests/source-scene.py OUTDIR [--startup] [--size 170x48] [--keys STEP=KEYS ...]
 A loopback model reads and edits one file, then answers. Everything is disposable.
 Each picture is OUTDIR/NAME.png, with the same screen as text in NAME.txt.
+--startup starts at Files and Start instead, without opening a file or sending a message.
 --keys adds your own steps after the standard ones: tmux key names sent to Pi,
 separated by spaces, for example --keys agents=F7 --keys tools='Escape C-M-t'.
 Prefix a step with nvim: to send its keys to Neovim, for example --keys nvim:refs='g r r', or
@@ -99,7 +100,7 @@ export default function (pi) {
 }
 '''
 PALETTE = ['#45475a', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#cba6f7', '#94e2d5', '#a6adc8',
-           '#9ba1ba', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#cba6f7', '#94e2d5', '#bac2de']
+           '#8e93ad', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#cba6f7', '#94e2d5', '#bac2de']
 
 
 def color(number):
@@ -174,9 +175,9 @@ def page(screen):
             out.append(f'<span style="{css}">{"".join(map(cell, part))}</span>')
         rows.append('<div>' + ''.join(out) + '</div>')
     # Menlo at this size is exactly 8 pixels wide, as in Ghostty at 13 pt.
-    return ('<meta charset=utf-8><style>body{margin:0;padding:6px 8px;background:#1e1e2e;font:13.288px Menlo}'
-            'div{height:16px;line-height:16px;white-space:pre}span{display:inline-block;height:16px;vertical-align:top}'
-            'i{display:inline-block;width:8px;height:16px;font-style:inherit;overflow:visible;vertical-align:top}</style>' + ''.join(rows))
+    return ('<meta charset=utf-8><style>body{margin:0;padding:6px 8px;background:#11111b;font:13.288px Menlo}'
+            'div{height:18px;line-height:18px;white-space:pre}span{display:inline-block;height:18px;vertical-align:top}'
+            'i{display:inline-block;width:8px;height:18px;font-style:inherit;overflow:visible;vertical-align:top}</style>' + ''.join(rows))
 
 
 def main():
@@ -184,6 +185,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--size', default='170x48')
     parser.add_argument('--keys', action='append', default=[])
+    parser.add_argument('--startup', action='store_true')
     args = parser.parse_args()
     cols, lines = map(int, args.size.split('x'))
     args.out.mkdir(parents=True, exist_ok=True)
@@ -200,7 +202,8 @@ def main():
         (tmp / 'agent/settings.json').write_text(json.dumps(dict(
             defaultProvider='loopback', defaultModel='claude-sonnet-5-6', defaultThinkingLevel='medium', quietStartup='header')))
         (tmp / 'agent/extensions').mkdir()
-        (tmp / 'agent/extensions/subagents.ts').write_text(AGENTS)
+        if not args.startup:
+            (tmp / 'agent/extensions/subagents.ts').write_text(AGENTS)
         runtime = sorted((Path.home() / '.local/share/nvim-source-first').glob('runtime-*'))
         data = tmp / 'data/nvim-source-first'
         data.mkdir(parents=True)
@@ -243,7 +246,7 @@ def main():
                     picture.unlink(missing_ok=True)
                     browser = subprocess.Popen([CHROME, '--headless', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=2',
                                                 f'--user-data-dir={tmp}/chrome', f'--screenshot={picture}',
-                                                f'--window-size={cols * 8 + 16},{lines * 16 + 12}', web.as_uri()],
+                                                f'--window-size={cols * 8 + 16},{lines * 18 + 12}', web.as_uri()],
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     end = time.monotonic() + 20
                     while browser.poll() is None and not picture.exists() and time.monotonic() < end:
@@ -260,7 +263,23 @@ def main():
                     assert time.monotonic() < end, f'{text!r} missing:\n' + run(*inner, 'capture-pane', '-pt', pane)
                     time.sleep(.1)
 
+            def extra_steps():
+                for step in args.keys:
+                    name, keys = step.split('=', 1)
+                    to = name.partition(':')[0]
+                    for key in keys.split():
+                        run(*(outer if to == 'tmux' else inner), 'send-keys', *({'nvim': ('-t', nvim), 'tmux': ()}.get(to, ('-t', pi))), key)
+                        time.sleep(.15)
+                    time.sleep(1.2)
+                    shoot(name.removeprefix('nvim:').removeprefix('tmux:'))
+
             until('INSERT', pi)
+            if args.startup:
+                until('Find file', nvim)
+                time.sleep(.5)
+                shoot('start')
+                extra_steps()
+                return
             run(*inner, 'send-keys', '-t', nvim, ':e src/api/receipts.ts', 'Enter')
             until('receiptPath', nvim)
             time.sleep(1.5)
@@ -282,14 +301,7 @@ def main():
             shoot('expanded')
             run(*inner, 'send-keys', '-t', pi, 'C-o')
             time.sleep(.4)
-            for step in args.keys:
-                name, keys = step.split('=', 1)
-                to = name.partition(':')[0]
-                for key in keys.split():
-                    run(*(outer if to == 'tmux' else inner), 'send-keys', *({'nvim': ('-t', nvim), 'tmux': ()}.get(to, ('-t', pi))), key)
-                    time.sleep(.15)
-                time.sleep(1.2)
-                shoot(name.removeprefix('nvim:').removeprefix('tmux:'))
+            extra_steps()
         finally:
             for server in (outer, inner):
                 subprocess.run([*map(str, server), 'kill-server'], env=env, capture_output=True)

@@ -120,9 +120,9 @@ local function publish()
     end
   end
   M.drafts = drafts
-  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. ' uncommitted'
+  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. (#M.rows == 1 and ' file' or ' files') .. ' uncommitted'
   vim.g.sf_review = #M.rows > 0 or since() or uv.fs_stat(review) ~= nil
-  vim.g.sf_unsaved = (count > 0 and count .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
+  vim.g.sf_unsaved = (count > 0 and count .. (count == 1 and ' file' or ' files') .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
   vim.cmd.redrawstatus()
   SourceFirstHints()
   if M.on_update then M.on_update() end
