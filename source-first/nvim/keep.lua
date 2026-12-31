@@ -188,5 +188,19 @@ function _G.SourceFirstKeep()
   local ok, saved = pcall(M.save)
   return ok and saved and 'kept' or 'failed'
 end
+
+-- Asked before a reload. What runs inside this Neovim would end with it.
+function _G.SourceFirstReload()
+  if SourceFirstChecking and SourceFirstChecking() then return 'busy' end
+  for _, buf in ipairs(api.nvim_list_bufs()) do
+    local bo = vim.bo[buf]
+    local job = bo.buftype == 'terminal' and vim.b[buf].terminal_job_id
+    if job and fn.jobwait({ job }, 0)[1] == -1 then return 'busy' end
+    if bo.modified and (bo.buftype == 'acwrite' or bo.buftype == '' and not draft(buf)) then
+      return 'unsaved'
+    end
+  end
+  return SourceFirstKeep() .. ' ' .. fn.getpid()
+end
 if vim.env.TMUX_PANE then vim.system({ 'tmux', 'set-option', '-p', '-t', vim.env.TMUX_PANE, '@sf-keeps', '1' }) end
 return M

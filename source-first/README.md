@@ -116,6 +116,7 @@ For the other actions press `Ctrl-S`, release, then press:
 | `x` | Close the focused pane after confirmation; save work first |
 | `d` | Detach, leaving processes running |
 | `r` | Restart an exited pane, never replace a running one |
+| `R` | [Load the current version](#load-a-new-version) of tmux, Neovim and Pi in this window |
 | `Ctrl-S` | Forward literal Ctrl-S |
 
 ### Open a pane: where, then what
@@ -472,12 +473,24 @@ Run `source-first --doctor` to see the discovered binaries. Both project/session
 | Task windows, shell panes in their folders, Lazygit and the pane sizes | What a shell or command printed. A command is not run again; its pane is a shell |
 
 - It also works after a crash or a restart of the computer. Edits and the layout are noted about two seconds after a change. A Pi draft needs a normal close, exit or shutdown.
-- `:qa` and then `Ctrl-S r` restarts only Neovim, with the same files. `:qa!` throws unsaved edits away for good.
+- [`Ctrl-S R`](#load-a-new-version) reloads Neovim and Pi in place. `:qa` and then `Ctrl-S r` restarts only Neovim, with the same files. `:qa!` throws unsaved edits away for good.
 - If a file changed on disk while the project was closed, your edit still comes back, marked **changed on disk**. `Space gu` compares, and `Space ww` does not overwrite it unasked.
 - Opening one task with `--task` brings back that task only. A managed worktree that you removed is skipped.
 - pi-subagents may resume **its own workflows** that closing interrupted in the last 24 hours. Its `autoResume` setting turns that off.
-- To start empty, use `/new` in Pi and `:%bd` in Neovim, or delete the project's entries in `$XDG_STATE_HOME/source-first/restore/` while it is closed. These private files hold unsaved text and unsent drafts, and never leave your computer.
+- Restore files have no automatic expiry. New layout and editor snapshots replace old ones. Pi removes an unsent-draft file when it loads that draft again. A project you never reopen can keep restore data indefinitely.
+- To start empty, use `/new` in Pi and `:%bd` in Neovim, or delete the project's entries in `$XDG_STATE_HOME/source-first/restore/` while it is closed. These private files hold unsaved text and unsent drafts. Deleting them does not delete Pi's separate conversation history under `source-first/pi/`.
 - Windows opened before this feature cannot keep their files or drafts. The close warning says so.
+
+### Load a new version
+
+**`Ctrl-S R` reloads the tmux config and restarts Neovim and Pi in this task window.** Use it after you change or update the configuration, a plugin, an extension, Pi or Neovim. If your tmux server does not have the key yet, open a shell pane in the task and run `source-first --reload` once.
+
+- The state covered by session restore comes back in the same panes. Shell panes and Lazygit are not touched.
+- **A Pi that is working, has reported active children or needs your answer is left alone.** It reloads when it reports idle, for up to two hours.
+- Neovim stays open if it is running a check or a terminal, or if it cannot restore an unsaved edit. Fix the issue and press the key again.
+- An outdated Pi prompt is brought up to date first, without a download. Neovim plugins still need `source-first --setup-editor`.
+- It reloads this window only. Press it in each task window that you want to update. tmux settings apply everywhere at once. A setting that was **removed** from `tmux.conf` stays until the last project is closed.
+- A Neovim or Pi from before this feature is only replaced if it has nothing to lose. The message says what to do.
 
 `Ctrl-S w` remains the native tmux-tree fallback without fzf. If zoxide is installed, it includes existing Git roots from `zoxide query -l`, deduplicating visits to subdirectories. Nothing is cloned or launched until you select a project. Use the full path on the command line for a project not listed. The popup bindings require `source-first` on the private tmux server's PATH.
 
@@ -519,7 +532,7 @@ From the dotfiles root, use `bash tests/source-acceptance.sh --check` for prefli
 
 For individual checks run `bash tests/source-first.sh` for the baseline and `bash tests/source-editor.sh` for the installed runtime (requires TypeScript, Pyright and Lua language servers). Run `bash tests/source-search.sh` for the file and text search frame, preview, resize and navigation. To capture the startup layout without sending a message, use `python3 tests/source-scene.py /tmp/sf-start --startup --size 240x63 --keys 'tmux:editor=C-l' --keys 'tmux:pi=C-l'`.
 
-Run `python3 tests/source-restore.py` to close and reopen a project, also after a crash and with damaged files. Run `python3 tests/source-worktrees.py` for an agent that works in worktrees its window does not show. Run `python3 tests/source-logs.py` to freeze a Pi, kill a tab and break an editor, and check what the diagnostic log says about it. Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
+Run `python3 tests/source-restore.py` to close and reopen a project, also after a crash and with damaged files. Run `python3 tests/source-reload.py` for the reload key, also while Pi works. Run `python3 tests/source-worktrees.py` for an agent that works in worktrees its window does not show. Run `python3 tests/source-logs.py` to freeze a Pi, kill a tab and break an editor, and check what the diagnostic log says about it. Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
 
 Detaching leaves agents running. Before resuming edits in the same checkout, verify that any agents writing there have finished or deliberately stop them. Then detach and launch your regular tools. To retire this profile, first save your work and exit all applications, including utility panes and windows, in **every project**. Keep the state directory: it can contain real working copies, not just caches. Inspect the dedicated server before stopping it. Never use a bare `tmux kill-server`.
 

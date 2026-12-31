@@ -16,6 +16,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
       ["Ctrl-S s / t", "Open sessions / task"],
       ["Ctrl-S y", "Read activity timeline"],
       ["Ctrl-S p / n", "Previous / next window"],
+      ["Ctrl-S r / R", "Restart an exited pane / reload all here"],
     ],
   ],
   [

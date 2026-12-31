@@ -106,7 +106,7 @@ function findWindow(tmux: string[], sid: string, project: string, task: string |
 
 // The pair is a routing identity, not a secret. Keep it on the pane command
 // (not tmux -e) so respawn preserves it but unrelated shells never inherit it.
-function editor(tools: Tools, name: string, task: string, pair: string) {
+export function editor(tools: Tools, name: string, task: string, pair: string) {
   return [
     "/usr/bin/env",
     "SOURCE_FIRST_PAIR=" + pair,
@@ -118,12 +118,12 @@ function editor(tools: Tools, name: string, task: string, pair: string) {
     ".",
   ];
 }
-function saved(name: string, task: string) {
+export function saved(name: string, task: string) {
   const path = join(state, "pi", task === "main" ? name : name + "." + task);
   mkdirSync(path, { recursive: true, mode: 0o700 });
   return path;
 }
-function conversation(tools: Tools, name: string, task: string, pair: string, extra: string[] = []) {
+export function conversation(tools: Tools, name: string, task: string, pair: string, extra: string[] = []) {
   return [
     "/usr/bin/env",
     "SOURCE_FIRST_PAIR=" + pair,
@@ -344,7 +344,7 @@ export function prepare(
 
 const unpaired = "Pi is open, but this Neovim predates pairing. To share source: :qa, Ctrl-S x, then Ctrl-S | e";
 
-function taskWindow(tmux: string[], target: string, env: Env) {
+export function taskWindow(tmux: string[], target: string, env: Env) {
   const fields = [
     "session_id",
     "session_name",

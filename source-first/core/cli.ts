@@ -57,6 +57,7 @@ Open an independent Neovim and Pi workspace for a checkout.
   --pick-agent       Switch to an existing task
   --timeline         Browse activity history, not live status
   --history          List recent activity; --history --help for filters and privacy
+  --reload           Load the current version of tmux, Neovim and Pi in this window
   --keys             Show the keyboard guide
   --doctor           Check the toolchain without starting a workspace
   --diagnose         Report recent problems and what runs now; --diagnose --help
@@ -271,6 +272,17 @@ async function dispatch(args: string[]) {
     return (await import("./history-cli.ts")).main(args);
   if (args[0] === "--logs" || args[0] === "--diagnose" || args[0] === "--explain")
     return (await import("./diagnose.ts")).main(args);
+  if (args[0] === "--reload") {
+    const tools = checkTools(false), env = workspaceEnvironment(tools.git);
+    const tmux = [tools.tmux, "-u", "-S", socket];
+    if (/^@\d+$/.test(args[1] ?? "") && args.length === 2) return (await import("./reload.ts")).reload(tmux, tools, args[1], env);
+    if (args.length > 1) usage("--reload takes no arguments");
+    const pane = process.env.TMUX_PANE;
+    if (!pane || !currentSocket() || canonical(currentSocket()) !== socket) fail("reload from inside a Source First window");
+    // tmux runs it, because the program that asked may be the one that restarts.
+    const window = output([...tmux, "display-message", "-p", "-t", pane, "#{window_id}"], env);
+    return void output([...tmux, "run-shell", "-b", `source-first --reload '${window}' >/dev/null 2>&1 || :`], env);
+  }
   const opts = parse(args);
   if (opts.help) return console.log(help);
   if (opts["setup-pi"]) return pi.install();

@@ -143,7 +143,7 @@ export class TabHost {
           !!local[key.owner] || !!local["@sf-role"] || !pairId.test(launchId) || local.window_name !== "tab-" + launchId ||
           process.env.SOURCE_FIRST_TAB_HOME !== this.home))) return;
       if (!parked && local["@sf-role"] !== "PI") return;
-      this.localId = existing ?? (parked ? launchId : randomBytes(16).toString("hex"));
+      this.localId = existing ?? (pairId.test(launchId) ? launchId : randomBytes(16).toString("hex"));
       const savedName = (existing && nameOf(decode(local[key.name]))) ||
         nameOf(process.env.SOURCE_FIRST_TAB_NAME ?? "") || this.task;
       const updates = [

@@ -324,6 +324,7 @@ return function(changes, drawer, paint)
       end)
     end)
   end
+  function _G.SourceFirstChecking() return last ~= nil and last.busy == true end
   vim.api.nvim_create_user_command('SourceCheck', function(opts) start(opts.fargs) end,
     { nargs = '+', desc = 'Run a local check with explicit argv (no shell expansion)' })
   return {

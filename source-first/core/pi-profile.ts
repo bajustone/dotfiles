@@ -98,6 +98,11 @@ export function installed() {
   return complete(revision());
 }
 
+/** Installed once, but not for these files. Bringing it up to date needs no download. */
+export function outdated() {
+  return process.env.SOURCE_FIRST_NATIVE_PI !== "1" && existsSync(pkg) && !installed();
+}
+
 export function status(env: Env) {
   if (env.SOURCE_FIRST_NATIVE_PI === "1") return "native (SOURCE_FIRST_NATIVE_PI=1)";
   const dir = revision();
