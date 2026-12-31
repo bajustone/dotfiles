@@ -22,7 +22,7 @@ function M.run(argv, opts, done)
     bytes = bytes + #data
   end
   local ok, job = pcall(vim.system, argv, {
-    cwd = M.root, stdin = opts.stdin, timeout = opts.timeout or 8000,
+    cwd = opts.cwd or M.root, stdin = opts.stdin, timeout = opts.timeout or 8000,
     env = { GIT_NO_LAZY_FETCH = '1', GIT_TERMINAL_PROMPT = '0' },
     stdout = collect, stderr = opts.merge and collect or false,
   }, vim.schedule_wrap(function(result)
@@ -129,13 +129,16 @@ local function publish()
     end
   end
   M.drafts = drafts
-  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and 'clean' or #M.rows .. (#M.rows == 1 and ' file' or ' files') .. ' uncommitted'
-  vim.g.sf_review = #M.rows > 0 or since() or uv.fs_stat(review) ~= nil
+  vim.g.sf_changes = M.error and 'Git ?' or not M.ready and '' or #M.rows == 0 and (M.elsewhere and 'clean here' or 'clean') or #M.rows .. (#M.rows == 1 and ' file' or ' files') .. ' uncommitted'
+  vim.g.sf_elsewhere = not M.error and M.ready and M.elsewhere or ''
+  vim.g.sf_review = #M.rows > 0 or since() or M.elsewhere ~= nil or uv.fs_stat(review) ~= nil
   vim.g.sf_unsaved = (count > 0 and count .. (count == 1 and ' file' or ' files') .. ' unsaved' or '') .. (conflicts > 0 and ' · DISK CHANGED' or '')
   vim.cmd.redrawstatus()
   SourceFirstHints()
   if M.on_update then M.on_update() end
 end
+
+M.publish = publish
 
 function M.refresh(done)
   if done then table.insert(waiting, done) end
@@ -202,6 +205,7 @@ function visible_refresh()
   end
   if settling then vim.defer_fn(function() visible_refresh() end, 300) end
   M.refresh()
+  if M.on_visible then M.on_visible() end
 end
 
 -- Poll while the workspace is visible, including when Pi has pane focus.
@@ -246,8 +250,10 @@ end
 
 -- One row per change since the message, HEAD or checkpoint. Both sides come as
 -- text from one moment, so nothing here is read again later.
-function M.compare(scope, done)
-  M.run({ turns, 'turns', 'changes', scope }, { limit = 64 * 1024 * 1024, timeout = 22000 }, function(code, raw, clipped)
+-- With a root, another worktree: scope is then the commit to start from, or 'all' for what is not committed.
+function M.compare(scope, done, root)
+  local args = root and scope ~= 'all' and { 'commit', scope } or { scope }
+  M.run(vim.list_extend({ turns, 'turns', 'changes' }, args), { limit = 64 * 1024 * 1024, timeout = 22000, cwd = root }, function(code, raw, clipped)
     local stop = raw:find('\n', 1, true)
     if code ~= 0 or clipped or not stop then return done() end
     local all, start = vim.json.decode(raw:sub(1, stop), { luanil = { object = true, array = true } }), uv.hrtime()

@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { withLockAsync } from "./lock.ts";
 import { fsdecode, limitFiles } from "./turns-private.ts";
+import { parse, remember } from "./worktrees.ts";
 
 const LARGE = 2 * 1024 * 1024,
   MANY = 5000,
@@ -426,7 +427,7 @@ class Turns {
     const home = this.home!;
     mkdir(this.turns);
     mkdir(home);
-    for (const name of ["mark", "changed"]) {
+    for (const name of ["mark", "changed", "worktrees"]) {
       try {
         unlinkSync(join(home, name));
       } catch (error) {
@@ -438,6 +439,8 @@ class Turns {
     const at = now(),
       id = snapshotID(),
       directory = join(home, id);
+    // Where every worktree was, to tell later which ones changed. The mark does not depend on it.
+    const others = checkout.git(["worktree", "list", "--porcelain", "-z"]).then((raw) => remember(home, at, parse(raw.toString()))).catch(() => {});
     mkdirSync(directory, { mode: 0o700 });
     this.temporary.add(directory);
     try {
@@ -445,6 +448,7 @@ class Turns {
       const [tree, left] = await checkout.snapshot();
       if (now() > deadline) throw new Error();
       publish(join(home, "mark"), { id, at, root: checkout.root, tree, left });
+      await others;
       this.temporary.delete(directory);
     } catch (error) {
       remove(directory);
@@ -533,7 +537,8 @@ class Turns {
       }
     }
   }
-  async changes(requested?: string): Promise<void> {
+  /** commit: compare with that one instead, for another worktree and what its branch added. */
+  async changes(requested?: string, commit?: string): Promise<void> {
     const checkout = await this.checkout(),
       asked = marked(this.home, checkout.root);
     const directory = this.reviewHome(checkout.root),
@@ -549,6 +554,12 @@ class Turns {
       );
       let files: ChangedFile[], left: Left;
       if (mark) [files, left] = await this.since(checkout, mark);
+      else if (commit) {
+        const before = (await checkout.git(["rev-parse", "--verify", "--quiet", commit + "^{tree}"])).toString().trim();
+        const [after, omitted] = await checkout.snapshot();
+        left = omitted;
+        files = await checkout.compare(before, after);
+      }
       else {
         scope = "all";
         const head = await checkout.head(),
@@ -631,6 +642,9 @@ export async function main(args: string[]): Promise<void> {
           record(saved.root, [{ at: saved.at, kind: "review", state: args[1] === "disk" ? "saved" : "pinned", ref: saved.id }]);
         } catch { /* Optional metadata, not part of the Git checkpoint. */ }
       }
+    } else if (args[0] === "changes" && args[1] === "commit") {
+      if (!/^[0-9a-f]{40,64}$/.test(args[2] ?? "")) throw new Error();
+      await turns.changes("commit", args[2]);
     } else if (args[0] === "changes") await turns.changes(args[1]);
     else throw new Error();
   } catch {

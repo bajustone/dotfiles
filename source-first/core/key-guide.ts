@@ -23,6 +23,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
     [
       ["Space gd", "Review changes from Neovim or Pi Normal"],
       ["j/k · ]h/[h", "Next / previous change across files"],
+      ["Space gw / W", "Other worktrees / from the changes list"],
       ["S", "Switch comparison scope"],
       ["P / A", "Pin pre-message files / checkpoint disk"],
       ["Enter / Esc", "Open here / restore your place"],

@@ -12,6 +12,7 @@ import { Tabs } from "./tabs.ts";
 import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
 import { watch } from "./watch.ts";
+import { follow } from "./worked.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 
@@ -262,10 +263,11 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
 
   // Space starts the same keys as in Neovim, wherever it would do nothing else: in Normal mode, unless it is
   // what a command such as f or r waits for.
-  const chords: Record<string, { says: string; go: () => void }> = {
+  const chords: Record<string, { says: string; go: () => void; deep?: true }> = {
     t: { says: "tabs", go: () => { tabs.update(!!editor.getText().trim(), tray.count); tabs.show(); } },
     c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
     gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
+    gw: { says: "worktrees", deep: true, go: () => visit(pair => `v:lua.SourceFirstShow('${pair}','worktrees')`, lost) },
     ph: { says: "history", go: () => {
       if (!process.env.TMUX) return ctx.ui.notify("The activity timeline is available in a Source First workspace.", "info");
       execFile("tmux", ["sf-history"], { timeout: 1000 }, error => {
@@ -336,7 +338,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (!lit) return sides(tag, brief(width - visibleWidth(tag) - 3) + " ", width);
     if (typed !== undefined) {
       const left = tag + "  " + theme.fg("accent", "Space" + (typed && " " + typed) + "…") + " ";
-      const next = Object.entries(chords).filter(([keys]) => keys.startsWith(typed!)).map(([keys, { says }]) => keys + " " + says);
+      const next = Object.entries(chords).filter(([keys, { deep }]) => keys.startsWith(typed!) && (typed || !deep)).map(([keys, { says }]) => keys + " " + says);
       const where = brief(width - visibleWidth(left) - 12);
       const room = width - visibleWidth(left) - (where ? visibleWidth(where) + 1 : 0);
       return sides(left + hints(theme, next, room, visibleWidth(next.join("  ")) <= room ? "  " : " "), where, width);
@@ -371,8 +373,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const out: string[] = [];
     const doing = rows >= 14 ? head()?.activity(width, agents.total) : undefined;
     if (doing) out.push(doing, ...(roomy ? [""] : []));
-    const info = head()?.info(width);
-    if (info) out.push(info);
+    out.push(...head()?.info(width) ?? []);
 
     // It has a frame only while typing lands in it.
     const lit = head()?.focused !== false;
@@ -528,7 +529,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
   // Not agent_start: background agents that report back start runs too, and those belong to what you asked before.
   pi.on("before_agent_start", async event => { if (event.messageType === "user") await turns?.mark(); });
   pi.on("agent_settled", () => { void turns?.compare(); });
-  const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "");
+  const worked = follow(pi, () => head()?.refresh());
+  const head = look(pi, () => panel?.status ?? "idle", () => turns?.note ?? "", worked);
   observe(pi, () => panel);
   watch(pi);
   // Only Source First's own Pi learns how to read these logs.

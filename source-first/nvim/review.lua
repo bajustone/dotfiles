@@ -5,6 +5,7 @@ local changes = dofile(here .. '/changes.lua')
 local api, fn = vim.api, vim.fn
 local drawer = dofile(here .. '/drawer.lua')
 local preview = dofile(here .. '/preview.lua')
+local worktrees = dofile(here .. '/worktrees.lua')(changes, drawer)
 local checks
 local labels = { all = 'HEAD → disk', staged = 'HEAD → index', work = 'Index → disk', draft = 'Disk → draft' }
 -- Keep tabs: a patch is read, and shared, as the file's own text.
@@ -52,13 +53,20 @@ local function notes(d)
       { ' Press r to refresh before checkpointing disk.', 'SfText' }, indent = 3 } })
   end
   local row, words, out = selected(d), {}, d.all.left
-  local draft = row and changes.drafts[row.path]
+  local draft = row and not d.other and changes.drafts[row.path]
   if out.many then table.insert(words, 'Without untracked files: there are more than 5000') end
   if out.large > 0 then table.insert(words, 'Without ' .. plural(out.large, 'untracked file') .. ' over 2 MB') end
   if out.nested > 0 then table.insert(words, 'Without ' .. (out.nested == 1 and 'a nested repository' or out.nested .. ' nested repositories')) end
   local line = {}
   if draft then table.insert(line, { 'This file has unsaved edits, which are not compared. b shows them', 'SfAsk' }) end
   if #words > 0 then table.insert(line, { (draft and ' · ' or '') .. table.concat(words, ' · ') }) end
+  if d.other then
+    local said = { { d.scope.commit == 'all' and 'Only what is not committed there.' or 'Its commits and its uncommitted files together.' },
+      { ' These files belong to another worktree, so you can read them here but not edit them.' } }
+    return drawer.note(d, #line > 0 and { said, line } or { said })
+  end
+  local more = worktrees.pointer()
+  if more then return drawer.note(d, #line > 0 and { line, { { '' } }, more } or { more }) end
   drawer.note(d, #line > 0 and { line } or nil)
 end
 
@@ -67,9 +75,9 @@ local function follow(d)
   if not alive(d) or d.view ~= 'list' or not d.all then return end
   local at = drawer.row(d)
   local row = d.all.rows[at]
-  if row then left = { path = row.path, line = row.line } end
+  if row and not d.other then left = { path = row.path, line = row.line } end
   notes(d)
-  if api.nvim_get_current_win() == d.win then preview.show(drawer.above(d), changes.root, d.all, at) end
+  if api.nvim_get_current_win() == d.win then preview.show(drawer.above(d), d.other and d.other.path or changes.root, d.all, at) end
 end
 
 -- The row of a file at or after a line, or its last one.
@@ -107,12 +115,12 @@ local function draw(d, at)
     local name = (row.file.old and row.file.old .. ' → ' or '') .. row.path .. (row.line and ':' .. row.line or '')
     local detail = { { fn.strtrans(fn.strcharpart(row.symbol or row.text or '', 0, 400)) } }
     if row.file.staged_only then detail = { { 'staged only', 'SfAsk' }, { ' · ' .. detail[1][1] } } end
-    rows[i] = { fn.strtrans(name), detail, { { changes.drafts[row.path] and '●' or ' ', 'SfAsk' },
+    rows[i] = { fn.strtrans(name), detail, { { not d.other and changes.drafts[row.path] and '●' or ' ', 'SfAsk' },
       { count('+', row.added, more), 'SfNew' }, { count('−', row.removed, less), 'SfGone' } }, path = true, mark = letters[row.status] }
   end
   local lines, spans, states, strong = drawer.columns(rows, drawer.room(d))
-  local since = all.scope ~= 'all' and ' since ' .. scopes[all.scope] .. ' at ' .. clock(all.at)
-  local next, empty = next_scope(all), #rows == 0
+  local since = not d.other and all.scope ~= 'all' and ' since ' .. scopes[all.scope] .. ' at ' .. clock(all.at)
+  local next, empty = not d.other and next_scope(all) or nil, #rows == 0
   local bold = { since and (empty and 'No changes' or plural(#rows, 'change')) or empty and 'Nothing uncommitted' or 'Uncommitted', 'SfPreviewAt' }
   local files, tail = { ' in ' .. plural(#all.files, 'file') }, { since or empty and ' between HEAD and disk' or ' · ' .. plural(#all.files, 'file') }
   -- In a narrow drawer the time goes before the sums, and what it is since goes last.
@@ -122,16 +130,47 @@ local function draw(d, at)
     table.insert(about, words)
   end
   local head = { {} }
-  if empty then
+  if d.other then
+    local whose, from = { fn.strtrans(worktrees.name(d.other)), 'SfPath' }, d.scope.since and ' since ' .. d.scope.since or ' uncommitted'
+    local what = { empty and (d.scope.since and 'No changes' or 'Nothing uncommitted') or plural(#rows, 'change'), 'SfPreviewAt' }
+    if empty and not d.scope.since then from = '' end
+    about = {}
+    for _, words in ipairs({ { { 'In ' }, whose, { '   ' }, what, empty and { '' } or files, { from } }, { { 'In ' }, whose, { '   ' }, what, { from } },
+      { { 'In ' }, whose, { '   ' }, what }, { { 'In ' }, whose }, { whose } }) do
+      table.insert(about, vim.tbl_extend('force', words, { sums = true, right = sums(d) }))
+      table.insert(about, words)
+    end
+    local line = { { 'S', 'SfText' }, { '  ' } }
+    for i, choice in ipairs(d.scopes) do
+      if i > 1 then table.insert(line, { '    ' }) end
+      table.insert(line, { choice.since and 'since ' .. choice.since or 'uncommitted', choice == d.scope and 'SfTabOff' or 'SfNote' })
+    end
+    vim.list_extend(head, drawer.wrap(line, drawer.room(d), 3))
+    if empty then
+      table.insert(head, {})
+      local count = d.other.total or 0
+      if not d.scope.since and count > 0 then table.insert(head, { { 'Its ' .. plural(count, 'commit') .. (count == 1 and ' is' or ' are') .. ' in the other scopes.' } })
+      else table.insert(head, { { 'Nothing to look at.' } }) end
+    end
+    if d.other.parent and d.scope.commit == d.other.root then
+      table.insert(head, {})
+      vim.list_extend(head, drawer.wrap({ { 'Also holds ' .. d.other.parent:gsub('^refs/heads/', '') .. ', which this branch is built on.' } }, drawer.room(d)))
+    elseif #d.scopes == 1 then
+      table.insert(head, {})
+      vim.list_extend(head, drawer.wrap({ { 'No default branch found.', 'SfAsk' }, { ' Its commits are not shown. ' }, { ':SourceBase', 'SfText' }, { ' and a branch sets one for this project.' } }, drawer.room(d)))
+    end
+    if not empty then table.insert(head, {}) end
+  elseif empty then
     table.insert(head, { { 'Nothing to look at.' } })
     if next then table.insert(head, { { 'S', 'SfText' }, { ' next scope: ' .. scopes[next] } }) end
   end
+  local hints = d.other and (empty and 'r refresh · ' or 'j k move · Enter patch · ') .. (#d.scopes > 1 and 'S next scope · ' or '') .. 'Esc worktrees · Tab next tab'
   d.repaint = function() if d.view == 'list' and d.all then draw(d, drawer.row(d)) end end
   paint(d, lines, nil, {
     head = head, list = not empty, quiet = empty, line = at, spans = spans, states = states, strong = strong, room = 1, about = about,
-    hints = (empty and 'r refresh · ' or 'j k move · Enter open · ') .. (all.scope == 'asked' and 'P pin · ' or '')
+    hints = hints or (empty and 'r refresh · ' or 'j k move · Enter open · ') .. (all.scope == 'asked' and 'P pin · ' or '')
       .. (next and 'S next scope · ' or '') .. (all.review and 'A advance · ' or 'A checkpoint · ')
-      .. (empty and '' or 'v patch · Space pa to Pi · ') .. 'Tab next tab',
+      .. (empty and '' or 'v patch · Space pa to Pi · ') .. (worktrees.pointer() and 'W worktrees · ' or '') .. 'Tab next tab',
   })
   follow(d)
 end
@@ -142,9 +181,35 @@ local function list(d, at)
   d.revision = d.revision + 1
   local revision = d.revision
   changes.refresh()
-  changes.compare(scope, function(all)
+  changes.compare(d.other and d.scope.commit or scope, function(all)
     if not alive(d) or d.view ~= 'list' or d.revision ~= revision then return end
     d.stale, d.seen, d.failed = false, nil, false
+    -- Nothing to show here is no reason to stop: the work can be in another worktree.
+    if d.auto == 'ask' then
+      d.auto = false
+      if all and #all.rows == 0 then
+        local function decide()
+          if not alive(d) or d.view ~= 'list' or d.revision ~= revision then return end
+          if worktrees.all and #worktrees.all.others == 0 then return draw(d, 1) end
+          d.auto = true
+          d.trees()
+        end
+        d.all, d.seen = all, changes.seen(all)
+        if worktrees.all then decide() else worktrees.read(decide) end
+        return
+      end
+    end
+    if d.other then
+      d.all = all
+      if all then
+        all.owner = worktrees.name(d.other)
+        return draw(d, at[1] and at[1].path and find(all.rows, at[1].path, at[1].line) or 1)
+      end
+      preview.hide()
+      local gone = not vim.uv.fs_stat(d.other.path)
+      return paint(d, { gone and 'This worktree’s folder is gone. Its branch may still have the commits.' or 'Git could not compare this worktree.' }, nil,
+        { head = { {} }, quiet = true, wrap = true, about = { { { 'In ' }, { fn.strtrans(worktrees.name(d.other)), 'SfPath' } } }, hints = 'r refresh · Esc worktrees · Tab next tab' })
+    end
     if not all then
       d.all = nil
       preview.hide()
@@ -170,14 +235,15 @@ local function list(d, at)
       if start then break end
     end
     draw(d, start or 1)
-  end)
+  end, d.other and d.other.path)
 end
 
 -- From the current change, or the row that a new list puts in its place.
-local function relist(d) list(d, { selected(d) or left }) end
+local function relist(d) list(d, { selected(d) or not d.other and left or nil }) end
 
 local function checkpoint(d, pin)
   if d.view ~= 'list' or not d.all or d.saving then return end
+  if d.other then return warn('A checkpoint belongs to the window that works there.') end
   local all, revision = d.all, d.revision
   if pin and (all.scope ~= 'asked' or not all.asked) then return warn('Use P in Since your message to pin its baseline.') end
   if not pin and d.stale then return warn('Press r to refresh before checkpointing disk.') end
@@ -206,12 +272,14 @@ end
 
 local function patch(d, row, mode)
   if not row or not alive(d) then return end
+  if d.other and mode ~= 'all' then return warn('For another worktree there is one patch, of the scope you chose.') end
   if mode == 'all' and row.file and row.file.staged_only then mode = 'staged' end
   d.view, d.row, d.mode = 'patch', row, mode
   preview.hide()
   d.revision = d.revision + 1
   local revision = d.revision
   local title, where = labels[mode], fn.strtrans(row.path)
+  local other = d.other
   local slash = where:match('^.*()/') or 0
   local function look(more)
     local note = more.time and ' at ' .. more.time or ''
@@ -226,7 +294,8 @@ local function patch(d, row, mode)
     table.insert(about, more.clipped and { { 'TRUNCATED', 'SfDirty' } } or { file })
     -- Which two sides these are, and the key for each of the others.
     local head, line, room = { {} }, {}, drawer.room(d)
-    for _, key in ipairs({ 'v', 's', 'w', 'b' }) do
+    if other then line = { { 'In ' }, { fn.strtrans(worktrees.name(other)), 'SfPath' }, { d.scope.since and '   since ' .. d.scope.since .. ', with what is not committed' or '   not committed' }, { '   read only', 'SfAsk' } } end
+    for _, key in ipairs(other and {} or { 'v', 's', 'w', 'b' }) do
       local choice = ({ v = 'all', s = 'staged', w = 'work', b = 'draft' })[key]
       local item = choice == mode and { { key .. ' ' .. labels[choice], 'SfTabOff' } } or { { key, 'SfText' }, { ' ' .. labels[choice] } }
       if #line > 0 and drawer.wide(line) + 4 + drawer.wide(item) > room then
@@ -237,13 +306,13 @@ local function patch(d, row, mode)
       vim.list_extend(line, item)
     end
     table.insert(head, line)
-    if mode ~= 'draft' and changes.drafts[row.path] then
+    if not other and mode ~= 'draft' and changes.drafts[row.path] then
       vim.list_extend(head, drawer.wrap({ { 'Unsaved draft excluded', 'SfAsk' }, { ' · ' }, { 'b', 'SfText' }, { ' compares disk to memory' } }, room))
     end
     table.insert(head, {})
     -- The first line stands for the whole patch, as it does for sharing.
     return { tall = true, mode = 'patch', head = head, about = about, line = more.line or 2 - #head, note = more.note,
-      spans = more.spans, hints = ']h next hunk · Space pa hunk to Pi · Enter open file · Esc ' .. (d.from_list and 'back to list' or 'close') .. ' · r refresh' }
+      spans = more.spans, hints = ']h next hunk · ' .. (other and '' or 'Space pa hunk to Pi · Enter open file · ') .. 'Esc ' .. (d.from_list and 'back to list' or 'close') .. (other and '' or ' · r refresh') }
   end
   d.repaint = nil
   paint(d, { 'Reading patch…' }, nil, look({}))
@@ -289,6 +358,11 @@ local function patch(d, row, mode)
     end
     d.repaint()
   end
+  if other then
+    local f = row.file
+    local text = f.kind == 'text' and vim.diff(table.concat(f.before, '\n') .. '\n', table.concat(f.after, '\n') .. '\n', { ctxlen = 3, algorithm = 'patience', indent_heuristic = true })
+    return render(text and text ~= '' and text or 'There is no text to compare.')
+  end
   changes.refresh(function()
     if not alive(d) or d.view ~= 'patch' or d.revision ~= revision then return end
     local fresh = { path = row.path, xy = '  ' }
@@ -306,6 +380,11 @@ local function patch(d, row, mode)
 end
 
 local function open_file(d)
+  if d.view == 'worktrees' then
+    local w = d.others and d.others[drawer.row(d)]
+    return w and d.look(w)
+  end
+  if d.other then return d.view == 'list' and patch(d, selected(d), 'all') end
   local change = d.view == 'list' and selected(d)
   local row = change or d.row
   if not row then return end
@@ -375,6 +454,7 @@ end
 -- Stage part of the patch exactly as shown: the hunk under the cursor, a Visual
 -- selection of lines, or from the heading, the whole patch.
 local function share_patch(d, visual)
+  if d.other or d.view == 'worktrees' then return warn('Pi accepts source from this window’s checkout only.') end
   if d.view == 'list' then
     local row = selected(d)
     local request = row and share_change(row)
@@ -416,6 +496,7 @@ local function share_patch(d, visual)
 end
 
 local function share_path(d)
+  if d.other or d.view == 'worktrees' then return warn('Pi accepts source from this window’s checkout only.') end
   local row = d.view == 'list' and selected(d) or d.row
   if not row then return end
   SourceFirstPi.send({
@@ -423,23 +504,70 @@ local function share_path(d)
   })
 end
 
-local function show_changes(path, mode, at)
+local function show_changes(path, mode, at, trees)
   local d = drawer.open('changes', 'list')
   d.from_list = not mode
   drawer.changes = d
+  -- One step up from the changes: the worktrees, and from one of them its changes.
+  function d.trees(path_there)
+    preview.hide()
+    d.view, d.other, d.scope, d.row, d.revision = 'worktrees', nil, nil, nil, d.revision + 1
+    worktrees.draw(d, path_there)
+  end
+  local function read_trees(path_there)
+    d.view, d.revision = 'worktrees', d.revision + 1
+    local revision = d.revision
+    worktrees.read(function()
+      if alive(d) and d.view == 'worktrees' and d.revision == revision then
+        local row = d.others and d.others[drawer.row(d)]
+        d.trees(path_there or row and row.path)
+      end
+    end)
+  end
+  function d.look(w)
+    if w.missing then return warn('Its folder is gone, so there is nothing to compare. The branch may still have the commits.') end
+    d.view, d.other, d.scopes, d.all = 'list', w, worktrees.scopes(w), nil
+    d.scope = d.scopes[1]
+    paint(d, { 'Comparing…' }, nil, { head = { {} }, quiet = true, room = 1, about = { { { 'In ' }, { fn.strtrans(worktrees.name(w)), 'SfPath' } } }, hints = 'Esc worktrees' })
+    list(d, {})
+  end
   local function back()
     if d.view == 'patch' and d.from_list then
       local row = d.row
       d.view, d.revision, d.row = 'list', d.revision + 1, nil
       if d.all then draw(d, find(d.all.rows, row.path, row.line) or 1) else relist(d) end
+    elseif d.other then d.trees(d.other.path)
+    elseif d.view == 'worktrees' and d.up then
+      d.view, d.revision, d.up = 'list', d.revision + 1, nil
+      relist(d)
     else close(d) end
   end
+  drawer.bind(d, 'W', function()
+    if d.view ~= 'list' or d.other then return end
+    d.up = true
+    preview.hide()
+    d.view = 'worktrees'
+    if worktrees.all then d.trees() end
+    read_trees()
+  end, 'Other worktrees')
   drawer.bind(d, 'q', back, 'Back')
   drawer.bind(d, '<Esc>', back, 'Back')
   drawer.bind(d, 'r', function()
+    if d.view == 'worktrees' then return read_trees() end
+    if d.view == 'patch' and d.other then return end -- it was read at one moment, with its list
     if d.view == 'patch' then patch(d, d.row, d.mode) else relist(d) end
   end, 'Refresh')
   drawer.bind(d, 'S', function()
+    if d.view == 'worktrees' and d.auto and d.all then d.view = 'list' end
+    if d.view == 'list' and d.other then
+      for i, choice in ipairs(d.scopes) do
+        if choice == d.scope then
+          d.scope = d.scopes[i % #d.scopes + 1]
+          break
+        end
+      end
+      return relist(d)
+    end
     if d.view ~= 'list' or not d.all then return end
     local next = next_scope(d.all)
     if not next then return warn('No message or checkpoint here. A saves a disk checkpoint.') end
@@ -455,14 +583,14 @@ local function show_changes(path, mode, at)
   for key, choice in pairs({ v = 'all', w = 'work', s = 'staged', b = 'draft' }) do
     drawer.bind(d, key, function()
       local row = d.view == 'list' and selected(d) or d.row
-      if row then patch(d, row, choice) end
+      if row and d.view ~= 'worktrees' then patch(d, row, choice) end
     end, 'Compare ' .. labels[choice])
   end
   for key, step in pairs({ [']h'] = 1, ['[h'] = -1, j = 1, k = -1 }) do
     drawer.bind(d, key, function()
       if d.view == 'patch' and #key == 2 then return fn.search('^@@', step > 0 and 'w' or 'bw') end
       local line = api.nvim_win_get_cursor(d.win)[1] + step * vim.v.count1
-      api.nvim_win_set_cursor(d.win, { math.max(d.view == 'list' and d.head + 1 or 1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
+      api.nvim_win_set_cursor(d.win, { math.max(d.view ~= 'patch' and d.head + 1 or 1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
       follow(d)
     end, step > 0 and 'Next change' or 'Previous change')
   end
@@ -485,6 +613,11 @@ local function show_changes(path, mode, at)
     if drawer.changes == d then drawer.changes = nil end
   end })
   if mode then patch(d, { path = path }, mode); return end
+  if trees then
+    if worktrees.all then d.trees() else paint(d, { 'Reading the worktrees…' }, nil, { head = { {} }, quiet = true, room = 1, mode = 'worktrees', hints = 'Esc close' }) end
+    return read_trees()
+  end
+  d.auto = 'ask'
   paint(d, { 'Comparing…' }, nil, { head = { {} }, quiet = true, room = 1, hints = 'Tab next tab' })
   list(d, at)
 end
@@ -508,7 +641,7 @@ api.nvim_create_autocmd({ 'WinEnter', 'WinResized' }, {
 
 changes.on_update = function()
   local d = drawer.changes
-  if not alive(d) or d.view ~= 'list' or not d.seen or d.stale then return end
+  if not alive(d) or d.view ~= 'list' or d.other or not d.seen or d.stale then return end
   d.stale = changes.moved(d.seen)
   notes(d)
 end
@@ -541,14 +674,15 @@ end
 vim.keymap.set('n', '<leader>pt', function() drawer.show('agents') end, { desc = 'Pi: agents of the paired conversation' })
 _G.SourceFirstReview = function() review() end
 -- Called by the paired Pi through this editor's own socket: Space gd works there too.
-function _G.SourceFirstShow(pair)
+function _G.SourceFirstShow(pair, what)
   if pair ~= vim.env.SOURCE_FIRST_PAIR then return 'not the paired editor' end
   if fn.getcmdtype() ~= '' then return 'finish the command line in Neovim first' end
   vim.cmd.stopinsert()
-  review()
+  if what == 'worktrees' then show_changes(nil, nil, { left }, true) else review() end
   return 'ok'
 end
 vim.keymap.set('n', '<leader>gd', _G.SourceFirstReview, { desc = 'See what changed' })
+vim.keymap.set('n', '<leader>gw', function() show_changes(nil, nil, { left }, true) end, { desc = 'Other worktrees of this project' })
 vim.keymap.set('n', '<leader>gv', function() review('all') end, { desc = 'Patch of this file since HEAD' })
 vim.keymap.set('n', '<leader>gu', function() review('draft') end, { desc = 'Your unsaved edits in this file' })
 vim.keymap.set('n', '<leader>gt', function() drawer.show('checks') end, { desc = 'Last local check' })

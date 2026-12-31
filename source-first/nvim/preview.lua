@@ -14,14 +14,23 @@ function _G.SourceFirstPreviewTitle()
   local path = fn.strtrans((row.file.old and row.file.old .. ' → ' or '') .. row.path)
   local at, file = 'change ' .. p.at .. ' of ' .. #p.all.rows, '  ·  file ' .. row.file.index .. ' of ' .. #p.all.files
   local room = api.nvim_win_get_width(p.host) - 5 - fn.strdisplaywidth(at)
+  -- Another worktree's file looks like yours, so its name and that you cannot edit it stay the longest.
+  local owner, only = '', ''
+  if p.all.owner then
+    only = '%#SfAsk#read only%#SfNote#  ·  '
+    owner = SourceFirstClip(fn.strtrans(p.all.owner), math.max(8, math.floor(room / 3)), true)
+    room = room - fn.strdisplaywidth(owner) - 16
+    owner = '%#SfPath#' .. literal(owner) .. '%#SfNote#  '
+    if room < 12 then at, room = '', room + fn.strdisplaywidth(at) + 5; only = '%#SfAsk#read only' end
+  end
   if room - fn.strdisplaywidth(file) < 24 then file = '' end
   room = room - fn.strdisplaywidth(file)
   path = SourceFirstClip(path, room, true)
   local slash = path:match('^.*()/') or 0
   local name = row.symbol and fn.strdisplaywidth(path .. ' › ' .. row.symbol) <= room and ' › ' .. literal(row.symbol) or ''
   -- Never drawn as the pane with the keys: they stay in the list.
-  return '%#SfNote#  ' .. literal(path:sub(1, slash)) .. '%#SfPreviewAt#' .. literal(path:sub(slash + 1)) .. '%#SfNote#' .. name
-    .. '%=  %#SfPreviewAt#' .. at .. '%#SfNote#' .. file .. '  '
+  return '%#SfNote#  ' .. owner .. literal(path:sub(1, slash)) .. '%#SfPreviewAt#' .. literal(path:sub(slash + 1)) .. '%#SfNote#' .. name
+    .. '%=  ' .. only .. '%#SfPreviewAt#' .. at .. '%#SfNote#' .. file .. '  '
 end
 
 -- A bar for the file's other changes, the number, and + or − for this one.

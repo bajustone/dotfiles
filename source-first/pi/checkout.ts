@@ -23,7 +23,7 @@ function attempt<T>(get: () => T): T | undefined {
 }
 
 /** The checkout around a folder, or nothing outside Git. Throws when Git's files don't make sense. */
-function find(cwd: string) {
+export function find(cwd: string) {
   if (!statSync(cwd).isDirectory()) throw new Error("not a folder");
   for (let root = cwd; ; root = dirname(root)) {
     const dot = join(root, ".git");
@@ -74,6 +74,23 @@ function describe(at: NonNullable<ReturnType<typeof find>>, head: string): Place
   const commit = /^([0-9a-f]{8})[0-9a-f]{32,}$/.exec(head)?.[1];
   if (!commit) throw new Error("not a HEAD");
   return place([tree + "  ·  detached @ " + commit, tree + " @ " + commit, "detached @ " + commit].map(text => ({ text, folder: true })));
+}
+
+/** A worktree that is not this pane's own: its branch or folder, and a short form for a narrow row. */
+export type Spot = { names: string[]; known: boolean; gone?: boolean };
+export function spot(root: string): Spot {
+  try {
+    if (!statSync(root, { throwIfNoEntry: false })) return { names: [folder(root)], known: true, gone: true };
+    const at = find(root);
+    if (at?.root !== root) return { names: [folder(root)], known: true, gone: true };
+    if (at.head === ELSEWHERE) return { names: [folder(root)], known: true };
+    const [first, ...rest] = describe(at, at.head).names;
+    if (first.folder) return { names: [(rest[0] ?? first).text], known: true }; // detached: …/folder @ commit
+    const last = first.text.split("/").at(-1)!;
+    return { names: last === first.text ? [last] : [first.text, "…/" + last], known: true };
+  } catch {
+    return { names: [], known: false };
+  }
 }
 
 /** Only while each one is shorter than the last. */

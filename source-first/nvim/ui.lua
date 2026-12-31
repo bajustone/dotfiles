@@ -440,6 +440,12 @@ function _G.SourceFirstState(width)
   if offered[1] then add(left, offered[1][2], offered[1][1]) end
   local changes = {}
   add(changes, 'SfText', vim.g.sf_changes)
+  local elsewhere = vim.g.sf_elsewhere or ''
+  local later = not urgent and fn.strdisplaywidth(check ~= '' and icon .. check or 'no check yet') + 2 or 0
+  if #changes > 0 and elsewhere ~= '' and fn.strdisplaywidth(elsewhere) + 3 + later <= room then
+    room = room - fn.strdisplaywidth(elsewhere) - 3
+    table.insert(changes, segment('SfNote', ' · ' .. elsewhere))
+  end
   if not urgent then add(result, check_group, check ~= '' and icon .. check or 'no check yet') end
   local branch = {}
   local name = vim.g.sf_branch or ''

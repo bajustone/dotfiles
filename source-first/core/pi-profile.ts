@@ -53,6 +53,7 @@ const adapter = [
   "protocol",
   "log",
   "watch",
+  "worked",
 ];
 const files = [
   ...adapter.map((name) => "pi/" + name + ".ts"),
@@ -63,6 +64,7 @@ const files = [
   "mise.toml",
   "core/turns.ts",
   "core/turns-private.ts",
+  "core/worktrees.ts",
   "core/lock.ts",
   "core/activity.ts",
   "core/history.ts",

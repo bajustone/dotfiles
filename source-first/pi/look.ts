@@ -12,6 +12,7 @@ import {
   type TUI, TuiAltScreen, type TuiMouseEvent, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Checkout, type Name } from "./checkout.ts";
+import { type Said, type Worked } from "./worked.ts";
 import { type Color, DIVIDER, fill, icon, question, route, surfaces as rgb, tail } from "./modal.ts";
 
 type Data = Record<string, unknown>;
@@ -731,7 +732,7 @@ class Head {
   private began?: number;
   private ticks?: ReturnType<typeof setInterval>;
 
-  constructor(public ctx: ExtensionContext, private mood: () => string, private news: () => string) {
+  constructor(public ctx: ExtensionContext, private mood: () => string, private news: () => string, private worked: () => Worked | undefined) {
     this.checkout = new Checkout(ctx.cwd, () => this.tui?.requestRender());
   }
 
@@ -894,11 +895,12 @@ class Head {
 
   /** Where it works, with what, and how full it is. The meter goes first, then what is left and the provider,
       the start of a branch, the end of the model's name, and the start of the folder last. */
-  private facts(room: number, fits: Fit[], meter = false, spread = true) {
+  private facts(room: number, fits: Fit[], meter = false, spread = true, own = "") {
     const t = theme();
     const { known, names } = this.checkout.place;
     const row = ({ text, folder }: Name, engine: string, usage: string) => {
-      const left = t.fg(known ? "mdLink" : "warning", (folder ? FOLDER : BRANCH) + "  " + text) + (engine ? "  " + engine : "");
+      const mark = (folder ? FOLDER : BRANCH) + "  ", tone = known ? "mdLink" : "warning";
+      const left = (own ? t.fg(tone, mark) + t.fg("muted", own) + t.fg(tone, text) : t.fg(tone, mark + text)) + (engine ? "  " + engine : "");
       return { left, right: usage, free: room - visibleWidth(left) - (usage ? visibleWidth(usage) + 2 : 0) };
     };
     const join = ({ left, right, free }: ReturnType<typeof row>) => left + (right ? " ".repeat(2 + (spread ? Math.max(0, free) : 0)) + right : "");
@@ -914,17 +916,63 @@ class Head {
     }
     const least = this.usage("short").text;
     const last = names.at(-1)!;
-    const space = room - 3 - (least ? visibleWidth(least) + 2 : 0);
+    const space = room - 3 - own.length - (least ? visibleWidth(least) + 2 : 0);
     // Less than this says nothing about the place.
     return space < 4 ? t.fg(known ? "mdLink" : "warning", tail(last.text, room)) : join(row({ ...last, text: tail(last.text, space) }, "", least));
   }
 
-  /** The row above the prompt, or nothing when there is none here: then the bottom row has it, in brief. */
-  info(width: number) { return this.shown && this.prompted() ? this.line(width) : undefined; }
-  private line(width: number) {
-    const room = Math.max(1, width - 1 - (width < 60 ? 0 : 1));
+  private spoken({ icon: name, pieces }: Said) {
+    const t = theme();
+    const mark = name === "gone" ? t.fg("warning", "\uea6c") : name === "unknown" ? t.fg("warning", "?") : t.fg("mdLink", icon(name));
+    return mark + "  " + pieces.map(({ text, look }) => look === "place" ? t.bold(t.fg("mdLink", text)) : look === "other" ? t.fg("mdLink", text)
+      : look === "ask" ? t.bold(t.fg("warning", text)) : t.fg(look === "quiet" ? "muted" : "text", text)).join("");
+  }
+  /** Where it worked, if that is not here. The start of the latest name is the last thing to go. */
+  private elsewhere(room: number, said = [...this.worked()?.said() ?? [], ...this.worked()?.brief() ?? []]) {
+    // In a very narrow pane the count goes too, before the name is cut.
+    const whole = said.find(one => 3 + visibleWidth(one.pieces.map(p => p.text).join("")) <= room);
+    const least = said.at(-1);
+    if (whole || !least) return whole && this.spoken(whole);
+    const at = least.pieces.findIndex(p => p.look === "place" || p.look === "ask");
+    const rest = visibleWidth(least.pieces.filter((_, i) => i !== at).map(p => p.text).join(""));
+    if (at < 0 || room - 3 - rest < 6) return truncateToWidth(this.spoken(least), room, "…");
+    return this.spoken({ ...least, pieces: least.pieces.map((p, i) => i === at ? { ...p, text: tail(p.text, room - 3 - rest) } : p) });
+  }
+  /** Both facts in one row, for a pane without space for two. */
+  private both(room: number) {
+    const worked = this.worked(), said = worked?.said() ?? [];
+    if (!worked || !said.length) return;
+    const t = theme();
+    const usage = this.usage("short").text, right = usage ? visibleWidth(usage) + 2 : 0;
+    const { names, known } = this.checkout.place;
+    const join = (left: string) => left + " ".repeat(Math.max(2, room - visibleWidth(left) - visibleWidth(usage))) + usage;
+    for (const one of said.slice(0, 2)) {
+      const left = this.spoken(one) + t.fg("muted", " · Pi in ") + t.fg(known ? "mdLink" : "warning", names[0].text);
+      const free = room - visibleWidth(left) - right;
+      if (free >= 0) {
+        const engine = this.engine("cut", free - 2);
+        return join(left + (free - 2 >= visibleWidth(engine) && engine ? "  " + engine : ""));
+      }
+    }
+    const here = said[0].pieces[0].text.startsWith("edited here");
+    const brief = worked.brief().map(one => here ? one : { ...one, pieces: [...one.pieces.filter(p => p.text !== ", edited here"), { text: ", not here" }] });
+    const fits = brief.some(({ pieces }) => 3 + right + visibleWidth(pieces.map(p => p.text).join("")) <= room);
+    return fits ? join(this.elsewhere(room - right, brief) ?? "") : this.elsewhere(room, brief);
+  }
+
+  /** The rows above the prompt, or none when there is no space here: then the bottom row has them, in brief. */
+  info(width: number): string[] {
+    if (!this.shown || !this.prompted()) return [];
+    const elsewhere = this.roomy && this.elsewhere(this.room(width));
+    return elsewhere ? [truncateToWidth(" " + elsewhere, width, ""), this.line(width, "Pi in ")] : [this.line(width)];
+  }
+  private room(width: number) { return Math.max(1, width - 1 - (width < 60 ? 0 : 1)); }
+  private line(width: number, own = "") {
+    const room = this.room(width);
+    const both = !own && this.both(room);
+    if (both) return truncateToWidth(" " + both, width, "");
     return truncateToWidth(" " + this.facts(room, this.roomy ? FITS : FITS.filter(fit => fit.engine !== "provider")
-      .map(fit => fit.usage === "left" ? { ...fit, usage: "size" } : fit), this.roomy), width, "");
+      .map(fit => fit.usage === "left" ? { ...fit, usage: "size" } : fit), this.roomy, true, own), width, "");
   }
   private readonly above: Component = {
     invalidate() {},
@@ -932,7 +980,7 @@ class Head {
   };
 
   /** The same facts for one short row. */
-  brief(room: number) { return room < 1 ? "" : this.facts(room, FITS.filter(fit => fit.name === "short" && fit.usage !== "left"), false, false); }
+  brief(room: number) { return room < 1 ? "" : this.both(room) ?? this.facts(room, FITS.filter(fit => fit.name === "short" && fit.usage !== "left"), false, false); }
 
   tabs?: { title(width: number, focused: boolean): string | undefined; overflow(width: number): string | undefined; click(x: number): void; blur(): void; focus(): void };
   private readonly overflow: Component = {
@@ -1006,7 +1054,7 @@ class Opening implements Component {
 }
 
 /** Returns the pane's head, once a session has one. mood names what the lead is doing, news what it leaves to look at. */
-export function look(pi: ExtensionAPI, mood: () => string, news: () => string) {
+export function look(pi: ExtensionAPI, mood: () => string, news: () => string, worked: () => Worked | undefined) {
   tools(pi);
   messages();
   let head: Head | undefined;
@@ -1021,7 +1069,7 @@ export function look(pi: ExtensionAPI, mood: () => string, news: () => string) {
   pi.on("session_start", (_event, ctx) => {
     head?.close();
     if (ctx.mode !== "tui") return;
-    const current = head = new Head(ctx, mood, news);
+    const current = head = new Head(ctx, mood, news, worked);
     current.pad = pi.getSettings().outputPad ?? 1;
     empty = !spoken(ctx);
     host.expanded = () => ctx.ui.getToolsExpanded();
