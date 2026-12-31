@@ -464,7 +464,8 @@ export class TabHost {
     if (!cli || !pathOK(cli) || !statSync(cli).isFile() || !pathOK(process.execPath) || !pathOK(this.sessionDir)) {
       throw new Error("Pi tabs need the installed Source First launcher.");
     }
-    const args = [process.execPath, cli, "--session-dir", this.sessionDir];
+    // A standalone Pi names its built-in script. Passed on, that would be read as a message to send.
+    const args = [process.execPath, ...(cli.startsWith("/$bunfs/") ? [] : [cli]), "--session-dir", this.sessionDir];
     if (saved) args.push("--session", saved.file);
     else args.push("--name", this.lead);
     // Do not carry positional text, prompt files, modes, extensions, or session-selection flags from argv.

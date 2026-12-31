@@ -724,6 +724,7 @@ class Head {
   prompted = () => true;
   private tui?: TUI;
   private root?: VStack;
+  private closed = false;
   private roomy = true;
   private readonly checkout: Checkout;
   private heard?: Set<unknown>;
@@ -791,6 +792,8 @@ class Head {
 
   // An overlay would hide the first lines, stop text selection from scrolling and block switching the screen mode.
   mount(tui: TUI) {
+    // Pi can draw the old header once more after its session has ended. Do not put its rows back.
+    if (this.closed) return;
     this.tui = tui;
     this.listen();
     const root = isViewportTUI(tui) ? (tui as unknown as { layoutRoot?: unknown }).layoutRoot : undefined;
@@ -815,6 +818,7 @@ class Head {
   }
 
   close() {
+    this.closed = true;
     this.checkout.close();
     clearInterval(this.ticks);
     this.began = this.ticks = undefined;
