@@ -13,6 +13,7 @@ const { existsSync, readFileSync } = require("node:fs");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { Agents, observe } = require("./agents.js");
 const { Tray, listen } = require("./context.js");
+const { recipient } = require("./modal.js");
 const rpc = "subagents:rpc:v1:";
 const bus = new EventEmitter(), lifecycle = new EventEmitter();
 const pi = { on: lifecycle.on.bind(lifecycle), events: {
@@ -108,6 +109,21 @@ const connect = () => listen(ctx, new Tray(), () => true, () => {}, agents, () =
     assert.ok(agents.setHold(false, (await agents.snapshot(true)).lead.ticket));
     idle = true;
     assert.equal(agents.setHold(false, (await agents.snapshot(true)).lead.ticket), undefined);
+    // A rename invalidates the old ticket even before a fresh snapshot is read.
+    process.env.SOURCE_FIRST_LEAD = "demo-0123456789ab/main";
+    let { name, ticket } = (await agents.snapshot(true)).lead;
+    assert.equal(name, "pi:main");
+    assert.equal((await agents.snapshot(true)).lead.ticket, ticket);
+    recipient.tab = () => "tests\\x1b\\u202e";
+    assert.match(agents.setHold(true, ticket), /^Lead changed/);
+    const renamed = (await agents.snapshot(true)).lead;
+    assert.equal(renamed.name, "pi:tests");
+    assert.match(agents.setHold(true, ticket), /^Lead changed/);
+    recipient.tab = undefined;
+    assert.match(agents.setHold(true, renamed.ticket), /^Lead changed/);
+    ({ name, ticket } = (await agents.snapshot(true)).lead);
+    assert.equal(name, "pi:main");
+    assert.ok(!agents.held && ticket !== renamed.ticket);
     const message = { role: "toolResult", toolName: "edit", toolCallId: "secret-tool-id", isError: false,
       content: ["secret-output"], arguments: { path: "/secret-argument" } };
     leaf = { type: "message", message, id: "abcdef01" };
@@ -164,7 +180,7 @@ test("native Pi only records verified, deduped and bounded activity", () => {
     }
     const tui = join(dir, "node_modules/@earendil-works/pi-tui");
     mkdirSync(tui, { recursive: true });
-    writeFileSync(join(tui, "index.js"), "module.exports = {};");
+    writeFileSync(join(tui, "index.js"), "exports.stripTerminalSequences = s => s;");
     writeFileSync(join(dir, "fixture.cjs"), fixture);
     writeFileSync(join(dir, "observations.jsonl"), "");
     writeFileSync(join(dir, "tmux"), `#!/bin/sh

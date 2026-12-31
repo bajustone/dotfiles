@@ -467,6 +467,8 @@ def exercise(tmp):
         # Closing the session on screen moves this window, and the list still works.
         run(LAUNCHER, '--detach', tmp / 'dotfiles')
         ask('web-app')
+        client.wait('Stops Pi, lead done in main · 1 active')
+        client.wait('Active child jobs may continue.')
         client.wait('You are in this session')
         client.seen = b''
         client.press('y')

@@ -26,7 +26,15 @@ export const FIELDS = [
   "@sf-state",
   "@sf-children",
   "@sf-plain",
+  "@sf-pair",
+  "@sf-background",
+  "@sf-tabs-home",
+  "@sf-tab-owner",
+  "window_name",
+  "window_panes",
 ];
+// Most urgent state of a task's parked Pi tabs, as published by pi/tab-host.ts.
+const BACKGROUND = ["waiting", "error", "working"];
 export class Agent {
   constructor(
     public session: string,
@@ -40,6 +48,7 @@ export class Agent {
     public context = "",
     public state = "missing",
     public children = "-",
+    public background = "",
   ) {}
   get target(): string {
     return `${this.session}:${this.window}`;
@@ -97,6 +106,31 @@ export function panes(tmux: string[], env: NodeJS.ProcessEnv): Map<string, strin
       : [];
   });
 }
+const checkoutOf = (agent: Agent, store: string) =>
+  agent.task === "main" ? agent.root : join(store, agent.project, agent.task);
+/** Whether a pane is this task's own parked tab, by the same rules as pi/tab-host.ts. */
+function parked(pane: Map<string, string>, agent: Agent, pair: string, store: string): boolean {
+  const get = (key: string) => pane.get(key) ?? "";
+  if (
+    !/^[0-9a-f]{32}$(?![\s\S])/.test(pair) ||
+    get("session_name") !== "__sf_tabs_" + pair ||
+    get("window_panes") !== "1" ||
+    get("@sf-project") ||
+    get("@sf-task") ||
+    get("pane_start_path") !== checkoutOf(agent, store)
+  )
+    return false;
+  // A starting tab has only its generated window name until Pi registers.
+  if (!get("@sf-tab-owner")) return !get("@sf-role") && /^tab-[0-9a-f]{32}$(?![\s\S])/.test(get("window_name"));
+  const [group, pid, id, extra] = get("@sf-tab-owner").split(":");
+  return (
+    get("@sf-role") === "PI-PARKED" &&
+    group === pair &&
+    pid === get("pane_pid") &&
+    /^[0-9a-f]{32}$(?![\s\S])/.test(id ?? "") &&
+    extra === undefined
+  );
+}
 export function lead(agent: Agent, records: Map<string, string>[], store: string): Agent {
   const leads = records.filter((pane) => pane.get("@sf-role") === "PI");
   if (leads.length !== 1)
@@ -114,8 +148,7 @@ export function lead(agent: Agent, records: Map<string, string>[], store: string
     context: get("@sf-context"),
     state: "unavailable",
   });
-  const checkout = agent.task === "main" ? agent.root : join(store, agent.project, agent.task);
-  if (get("pane_start_path") !== checkout) {
+  if (get("pane_start_path") !== checkoutOf(agent, store)) {
     agent.state = "ambiguous";
     return agent;
   }
@@ -132,11 +165,19 @@ export function lead(agent: Agent, records: Map<string, string>[], store: string
   ) {
     agent.state = get("@sf-state");
     agent.children = /^(0|[1-9][0-9]{0,3})$(?![\s\S])/.test(get("@sf-children")) ? get("@sf-children") : "-";
+    if (
+      get("@sf-window") === agent.window &&
+      get("@sf-pid") === agent.pid &&
+      agent.context.startsWith(get("@sf-pair") + ":") &&
+      BACKGROUND.includes(get("@sf-background"))
+    )
+      agent.background = get("@sf-background");
   }
   return agent;
 }
 export function agents(tmux: string[], store: string, env: NodeJS.ProcessEnv, warn = false): Agent[] {
   const windows = new Map<string, [Agent, Map<string, string>[]]>(),
+    others: Map<string, string>[] = [],
     skipped = new Set<string>();
   for (const pane of panes(tmux, env)) {
     const get = (key: string) => pane.get(key) ?? "";
@@ -153,7 +194,17 @@ export function agents(tmux: string[], store: string, env: NodeJS.ProcessEnv, wa
       const key = JSON.stringify(agent);
       if (!windows.has(key)) windows.set(key, [agent, []]);
       windows.get(key)![1].push(pane);
-    } else if (get("@sf-plain") !== "1") skipped.add(get("window_id"));
+    } else if (get("@sf-plain") !== "1") others.push(pane);
+  }
+  // Parking panes can precede their task in the listing. Resolve each home once by exact session:window.
+  const homes = new Map<string, { agent: Agent; pair: string }>();
+  for (const [agent, records] of windows.values())
+    homes.set(agent.target, { agent, pair: records[0].get("@sf-pair") ?? "" });
+  const live = new Set<string>();
+  for (const pane of others) {
+    const home = homes.get(pane.get("@sf-tabs-home") ?? "");
+    if (!home || !parked(pane, home.agent, home.pair, store)) skipped.add(pane.get("window_id") ?? "");
+    else if (pane.get("@sf-tab-owner") && pane.get("pane_dead") === "0") live.add(home.agent.target);
   }
   if (warn && skipped.size)
     console.error(
@@ -169,7 +220,10 @@ export function agents(tmux: string[], store: string, env: NodeJS.ProcessEnv, wa
     if (counts.get(JSON.stringify([agent.project, agent.task])) !== 1) {
       agent.state = "ambiguous";
       agent.children = "-";
+      agent.background = "";
     }
+    // The label can outlive the tabs it described.
+    if (!live.has(agent.target)) agent.background = "";
     return agent;
   });
 }
@@ -177,7 +231,7 @@ export function rows(found: Agent[]): string[] {
   const width = Math.max(...found.map((agent) => Array.from(agent.task).length));
   return found.map(
     (agent) =>
-      `${agent.state.padEnd(11)}  ${agent.children.padStart(6)}  ${agent.task.padEnd(width)}  ${agent.project.slice(-4)}  ${picker.repr(agent.root)}`,
+      `${agent.state.padEnd(11)}  ${agent.children.padStart(6)}  ${agent.task.padEnd(width)}  ${agent.project.slice(-4)}  ${picker.repr(agent.root)}${agent.background && `  parked tab ${agent.background}`}`,
   );
 }
 export function show(found: Agent[]): void {
@@ -211,17 +265,19 @@ export function pickerRows(found: readonly Agent[], cells: number): { heading?: 
       if (paneIssue(lead)) lead += " Pi pane";
       else if (lead === "unavailable") lead = "status unavailable";
       else if (lead === "waiting") lead = "needs you";
-      else if (agent.children !== "0" && ["idle", "done", "stopped"].includes(lead)) lead = "lead " + lead;
+      else if ((agent.children !== "0" || agent.background) && ["idle", "done", "stopped"].includes(lead)) lead = "lead " + lead;
       const mark = leadMarks[agent.state];
       if (mark) lead = `${mark} ${lead}`;
       const name = project(agent), task = agent.task;
       const taskCells = Math.min(picker.width(task), Math.max(placeCells - picker.width(name) - 5, Math.floor(placeCells / 2)));
       const place = picker.fit(name, placeCells - taskCells - 5) + " / " + picker.fit(task, taskCells);
       const active = agent.children === "-" ? "?" : agent.children;
+      const background = agent.background && `${leadMarks[agent.background]} parked tab ${agent.background}`;
       return picker.paint(lead, picker.leadColor(agent.state)) + " ".repeat(leadCells - picker.width(lead)) +
         place + " ".repeat(placeCells - picker.width(place)) +
         picker.paint(active.padStart(activeCells), active === "?" || active === "0" ? muted : text) +
-        "\n" + " ".repeat(leadCells) + picker.paint(picker.fit(detail(agent), cells - leadCells), subtle);
+        "\n" + (background && picker.paint(background, picker.leadColor(agent.background))) +
+        " ".repeat(leadCells - picker.width(background)) + picker.paint(picker.fit(detail(agent), cells - leadCells), subtle);
     }),
   };
 }
@@ -229,9 +285,8 @@ export function pick(found: Agent[], env: NodeJS.ProcessEnv): Agent {
   if (!Bun.which("fzf", { PATH: env.PATH }))
     throw new Error("source-first: task search needs fzf; use --fleet to list tasks");
   if (!found.length) throw new Error("source-first: no live tasks; open a project first");
-  found = [...found].sort(
-    (a, b) => Number(!["waiting", "error"].includes(a.state)) - Number(!["waiting", "error"].includes(b.state)),
-  );
+  const urgent = (agent: Agent) => [agent.state, agent.background].some((state) => ["waiting", "error"].includes(state));
+  found = [...found].sort((a, b) => Number(urgent(b)) - Number(urgent(a)));
   const cells = picker.room();
   const { heading, lines } = pickerRows(found, cells);
   const [chosen] = picker.pick(

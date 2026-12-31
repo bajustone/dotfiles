@@ -24,8 +24,12 @@ end
 local function decode(text)
   local ok, data = pcall(vim.json.decode, text or '', { luanil = { object = true } })
   if not ok or type(data) ~= 'table' or data.version ~= 1 or type(data.observed) ~= 'number'
-    or type(data.lead) ~= 'table' or type(data.lead.ticket) ~= 'string' or type(data.lead.held) ~= 'boolean'
+    or type(data.lead) ~= 'table' or type(data.lead.id) ~= 'string' or type(data.lead.ticket) ~= 'string'
+    or type(data.lead.held) ~= 'boolean'
     or type(data.rows) ~= 'table' or not vim.islist(data.rows) then return end
+  -- An older Pi does not say who its prompt goes to. The task is not a substitute.
+  local name = type(data.lead.name) == 'string' and vim.trim(fn.strtrans(data.lead.name)) or ''
+  data.lead.name = name ~= '' and name or nil
   return data
 end
 
@@ -51,7 +55,10 @@ return function(drawer)
   local function visible(d)
     return drawer.alive(d) and api.nvim_win_get_tabpage(d.win) == api.nvim_get_current_tabpage()
   end
-  local function lead_name() return task and 'pi:' .. task or 'the lead' end
+  -- A conversation can be renamed or replaced within its task, so each is named for what it is.
+  local function identity(lead)
+    return 'Conversation ' .. (lead.name or 'name not reported') .. (task and ' · task ' .. task or '') .. ' · session ' .. lead.id
+  end
 
   -- Everything that is not an entry: a mark, a state in bold and what it means. Nothing here
   -- is ever cut; a narrow drawer gets more lines.
@@ -81,8 +88,9 @@ return function(drawer)
   local function seen(d) return d.observed and 'last seen ' .. d.observed or '' end
 
   local function status(d, data)
-    local lead, name = data.lead, lead_name()
-    local start = name:sub(1, 1) == 'p' and name or 'The lead'
+    local lead, name, released = data.lead, data.lead.name or 'the lead', d.released
+    -- The first answer after a handback has the ticket it left. Any later one belongs to another run or conversation.
+    if released then released.ticket = released.ticket or lead.ticket end
     local mark, group = unpack(leads[lead.state] or { '?', 'SfAsk' })
     local title, lines = 'Lead ' .. (lead.state == 'waiting' and 'waiting for you' or lead.state), {}
     if lead.held then
@@ -93,13 +101,13 @@ return function(drawer)
         lines[2] = { { 'Wait for the lead and its queue before handback.', 'SfAsk' },
           { (lead.state == 'working' or lead.state == 'waiting') and ' F8 in Pi interrupts the lead, not background agents.' or ' Existing work may continue.' } }
       end
-    elseif d.released == lead.state then
+    elseif released and released.id == lead.id and released.state == lead.state and released.ticket == lead.ticket then
       mark, title, group = '●', 'Lead tools released', 'SfAgent'
       lines[1] = { { 'New tool calls by ' .. name .. ' are allowed.', 'SfText' },
         { ' Nothing was sent or replayed. What the lead does next is not known here.' } }
     else
       d.released = nil
-      lines[1] = { { start .. ' can start tools.', 'SfText' },
+      lines[1] = { { (lead.name or 'The lead') .. ' can start tools.', 'SfText' },
         { lead.busy and ' T holds its new calls so you can edit; it does not stop agents.' or ' No hold on this session.' } }
     end
     if not data.total then table.insert(lines, { { activity(data) .. '.', 'SfAsk' }, { ' Its agents are unknown, not zero.' } })
@@ -108,6 +116,7 @@ return function(drawer)
     if data.omitted > 0 then table.insert(missing, data.omitted .. ' omitted') end
     if data.partial then table.insert(missing, 'recent results limited') end
     if #missing > 0 then table.insert(lines, { { table.concat(missing, ' · ') } }) end
+    table.insert(lines, { { identity(lead) } })
     return block(d, mark, title, group, lines)
   end
 
@@ -247,12 +256,15 @@ return function(drawer)
       if not hold and lead.busy then return vim.notify('Wait for the lead and its queue before handback.', vim.log.levels.WARN) end
       -- Freeze this prompt's target, not the row number or the current pane.
       d.changing, d.revision = true, d.revision + 1
+      local name = lead.name or 'the lead'
       local agreed = drawer.confirm({
-        title = (hold and 'Take over ' or 'Hand back ') .. lead_name(), yes = 'Yes', does = hold and 'hold' or 'allow',
+        -- The title is one row of the pop-up; the whole name is in the text, which wraps.
+        title = SourceFirstClip((hold and 'Take over ' or 'Hand back ') .. name, math.min(vim.o.columns - 8, 88) - 3), yes = 'Yes', does = hold and 'hold' or 'allow',
         said = {
           hold and 'Take over: block new lead tools until handback or Pi reload/exit?'
             or 'Hand back: allow new lead tools? Nothing will be sent or restarted.',
-          'Lead ' .. lead.id .. ' · ' .. lead.state .. ' · ' .. activity(data),
+          identity(lead),
+          'Lead ' .. lead.state .. ' · ' .. activity(data),
           'Existing tools and children can still write. This is not a lock.',
         },
       })
@@ -266,7 +278,7 @@ return function(drawer)
       end
       if data.rows[1] then d.selected = data.rows[drawer.row(d)].id end
       plain(d, '⋮', hold and 'Hold requested…' or 'Handback requested…', 'SfChanged',
-        { {}, { { 'Waiting for ' .. lead_name() .. '. Not confirmed. The count is unknown until it answers.' } } },
+        { {}, { { 'Waiting for ' .. name .. '. Not confirmed. The count is unknown until it answers.' } } },
         sentence('?', lead.id, ''), 'Tab next tab · Esc close')
       request(hold and 'hold' or 'release', lead.ticket, function(result, failure)
         d.changing = false
@@ -279,7 +291,7 @@ return function(drawer)
             return
           end
         else
-          d.released = not hold and lead.state or nil
+          d.released = not hold and { id = lead.id, state = lead.state } or nil
           if not visible(d) then vim.notify(vim.trim(result)) end
         end
         if visible(d) then inspect() elseif drawer.alive(d) then later(d.revision) end

@@ -293,10 +293,10 @@ print('ok: one status line names the view and offers whole keys at every width')
 -- Words, whichever line they were wrapped to.
 local function says(part) return (text():gsub('%s+', ' ')):find((part:gsub('%s+', ' ')), 1, true) ~= nil end
 local function saying(part) wait(part, function() return says(part) end) end
-local system, sent, reply = vim.system, {}, nil
+local system, sent, reply, place = vim.system, {}, nil, '0:0:0:0' -- a window nobody looks at is not sampled
 local function lead(change, more)
   return vim.tbl_deep_extend('force', { version = 1, observed = 1.7e12, total = 2, omitted = 0, partial = false,
-    lead = { id = '5be3185a', state = 'working', model = 'fixture/model · low', held = false, ticket = 'one', busy = true, },
+    lead = { id = '5be3185a', name = 'pi:tests', state = 'working', model = 'fixture/model · low', held = false, ticket = 'one', busy = true, },
     rows = {
       { id = 'a', name = 'reviewer', state = 'active', subject = 'Check every caller', detail = { 'model-a · high', 'Goal: Check every caller',
         'Now: Reading charges.ts', 'Started: 16:46:31', 'Permissions not reported by fleet status.' } },
@@ -306,7 +306,7 @@ local function lead(change, more)
 end
 vim.system = function(args, opts, done)
   if args[1] ~= 'tmux' and args[2] ~= 'context' then return system(args, opts, done) end
-  if args[1] == 'tmux' then return done({ code = 0, stdout = args[#args]:find('sf-task', 1, true) and 'retry\n' or '0:0:0:0' }) end
+  if args[1] == 'tmux' then return done({ code = 0, stdout = args[#args]:find('sf-task', 1, true) and 'retry\n' or place }) end
   local asked = vim.json.decode(opts.stdin)
   table.insert(sent, asked)
   local answer = reply(asked)
@@ -317,16 +317,18 @@ vim.env.TMUX_PANE = '%0'
 local getchar = fn.getcharstr
 local function answer(key, press)
   local asked
-  fn.getcharstr = function() asked = true; return press end
+  fn.getcharstr = function() asked = text(); return press end
   keys(key)
   fn.getcharstr = getchar
   assert(asked, key .. ' asked nothing')
+  return asked
 end
 local state = lead()
 reply = function() return state end
 keys(' pt')
 saying('◐  Lead working')
-assert(says('pi:retry can start tools.') and bar():find('Agents +Checks +2 active'), bar())
+assert(says('pi:tests can start tools.') and says('Conversation pi:tests · task retry · session 5be3185a') and not says('pi:retry'), text())
+assert(bar():find('Agents +Checks +2 active'), bar())
 assert(says('◐  active') and says('⊗  failed') and fn.getline('.'):find('reviewer', 1, true), text())
 for _, part in ipairs({ 'Now +Reading charges%.ts', 'Goal +Check every caller', 'Model +model%-a · high', 'Started +16:46:31', 'May do +Permissions not' }) do
   assert(note():find(part), part .. ': ' .. note())
@@ -345,12 +347,13 @@ api.nvim_exec_autocmds('CursorMoved', { buffer = 0 })
 assert(fn.getline('.'):find('test writer', 1, true), 'the cursor left the list: ' .. fn.getline('.'))
 -- Enter is not consent, and what is sent names the lead that was on screen.
 state = lead()
-answer('T', '\r')
+local asked = answer('T', '\r')
+assert(asked:find('Take over pi:tests ', 1, true) and asked:find('Conversation pi:tests · task retry · session 5be3185a', 1, true), asked)
 saying('◐  Lead working')
 assert(#vim.tbl_filter(function(r) return r.kind ~= 'inspect' end, sent) == 0)
 reply = function(asked) return asked.kind == 'hold' and 'source-first: context link unavailable; check the paired Pi draft before retrying\nTry source-first --help' or lead({ held = true }) end
 answer('T', 'y')
-assert(says('⋮  Hold requested…') and says('Not confirmed. The count is unknown until it answers.') and bar():find('? active', 1, true), text())
+assert(says('⋮  Hold requested…') and says('Waiting for pi:tests.') and says('Not confirmed. The count is unknown until it answers.') and bar():find('? active', 1, true), text())
 saying('?  Lead control not confirmed')
 assert(sent[#sent].kind == 'hold' and sent[#sent].ticket == 'one')
 assert(says('Context link unavailable') and not says('Try source-first') and not says('tools held'), text())
@@ -370,7 +373,7 @@ for _, width in ipairs({ 80, 57, 40 }) do
   assert(api.nvim_win_get_width(0) == width)
   api.nvim_exec_autocmds('VimResized', {})
   local said = text():gsub('%s+', ' ')
-  assert(said:find('New tool calls by pi:retry are refused. This is not a lock: agents, running commands and your shell can still write.', 1, true), said)
+  assert(said:find('New tool calls by pi:tests are refused. This is not a lock: agents, running commands and your shell can still write.', 1, true), said)
   assert(bar():find('2 active', 1, true) or width == 40, bar())
   for _, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do assert(fn.strdisplaywidth(line) <= math.max(width - 4, 32), line) end
 end
@@ -383,7 +386,44 @@ wait('H is offered', function() return (vim.b.sf_hints or ''):find('H hand back'
 state = lead({ state = 'done', busy = false })
 answer('H', 'y')
 saying('●  Lead tools released')
-assert(says('Nothing was sent or replayed.'))
+assert(says('New tool calls by pi:tests are allowed. Nothing was sent or replayed.'))
+-- That is over with the next run or conversation, even one that looks just as idle.
+local function handed_back(next_lead, expected)
+  state = lead({ held = true, state = 'done', busy = false })
+  keys('r')
+  wait('H is offered', function() return (vim.b.sf_hints or ''):find('H hand back', 1, true) end)
+  state = lead({ state = 'done', busy = false, ticket = 'two' })
+  answer('H', 'y')
+  saying('●  Lead tools released')
+  state = lead(vim.tbl_extend('force', { state = 'done', busy = false }, next_lead))
+  place = '1:1:0:1'
+  saying(expected) -- its own sample, because r starts afresh anyway
+  place = '0:0:0:0'
+  assert(says('●  Lead done') and not says('tools released'), text())
+end
+handed_back({ ticket = 'three' }, 'pi:tests can start tools.')
+handed_back({ ticket = 'three', id = '77aa0011', name = 'pi:docs' }, 'Conversation pi:docs · task retry · session 77aa0011')
+-- A name of any length is whole in the question, and an older Pi has none: the task does not stand in for it.
+local long_name = 'pi:' .. ('a-long-name.'):rep(6) .. 'END'
+for _, width in ipairs({ 80, 57, 40 }) do
+  vim.o.columns = width
+  vim.cmd('wincmd =')
+  api.nvim_exec_autocmds('VimResized', {})
+  for _, name in ipairs({ long_name, 'pi:tests', false }) do
+    state = lead({ state = 'done', busy = false, name = name or '' })
+    if not name then state.lead.name = nil end
+    keys('r')
+    saying(name and 'Conversation' or 'The lead can start tools.')
+    wait('named', function() return text():gsub('%s+', ''):find('Conversation' .. (name or 'namenotreported') .. '·taskretry·session5be3185a', 1, true) end)
+    asked = answer('T', '\27')
+    assert(asked:gsub('%s+', ''):find('Conversation' .. (name or 'namenotreported') .. '·taskretry·session5be3185a', 1, true), asked)
+    assert(asked:find('Take over ' .. (name == long_name and 'pi:a' or name or 'the lead'), 1, true) and not asked:find('pi:retry', 1, true), asked)
+    for _, line in ipairs(vim.split(asked, '\n')) do assert(fn.strdisplaywidth(line) <= width - 8, line) end
+    for _, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do assert(fn.strdisplaywidth(line) <= width - 4, line) end
+  end
+end
+vim.o.columns = 80
+vim.cmd('wincmd =')
 state = lead({ state = 'idle', busy = false }, { total = 0 })
 state.rows = {}
 keys('r')

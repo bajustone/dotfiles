@@ -73,6 +73,7 @@ test("losses prioritizes unsaved files, owned activity and non-shell commands", 
       "Not saved: private\\x1b.txt",
       "Stops Pi, working in main · 3 active",
       "Stops Pi, waiting for you in docs",
+      "Active child jobs may continue.",
       "Also stops: make",
       "Unsent Pi drafts are lost. Conversations, branches and saved files stay.",
     ]);
@@ -81,6 +82,86 @@ test("losses prioritizes unsaved files, owned activity and non-shell commands", 
   } finally {
     agents.mockRestore();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+const drafts = "Unsent Pi drafts are lost. Conversations, branches and saved files stay.";
+function lossesWith(...leads: [task: string, state: string, children: string][]) {
+  run = spyOn(subprocess, "spawnSync").mockImplementation(
+    (command) => ({ status: 0, stdout: command === "ps" ? "" : "0\t11\tPI\tpi\n", stderr: "" }) as never,
+  );
+  const agents = spyOn(fleet, "agents").mockReturnValue(
+    leads.map(
+      ([task, state, children], i) =>
+        new fleet.Agent("$0", `@${i}`, "p", task, "/root", "", "", "", "", state, children),
+    ),
+  );
+  try {
+    return closing
+      .losses(["tmux"], {}, "$0", "/root", "/store", { XDG_RUNTIME_DIR: "/does-not-exist" })
+      .map(([, text]) => text);
+  } finally {
+    agents.mockRestore();
+    run.mockRestore();
+  }
+}
+test("losses counts children that outlive a finished lead without claiming they stop", () => {
+  for (const state of ["done", "stopped", "idle", "error"]) {
+    expect(lossesWith(["main", state, "2"])).toEqual([
+      `Stops Pi, lead ${state} in main · 2 active`,
+      "Active child jobs may continue.",
+      drafts,
+    ]);
+    expect(lossesWith(["main", state, "0"])).toEqual([drafts]);
+  }
+  expect(lossesWith(["main", "done", "2"], ["docs", "working", "1"], ["api", "idle", "0"])).toEqual([
+    "Stops Pi, lead done in main · 2 active",
+    "Stops Pi, working in docs · 1 active",
+    "Active child jobs may continue.",
+    drafts,
+  ]);
+});
+test("losses reports an unknown child count as unknown, neither zero nor active", () => {
+  for (const state of ["done", "stopped", "idle", "error"])
+    expect(lossesWith(["main", state, "-"])).toEqual(["Child activity unknown in main", drafts]);
+  expect(lossesWith(["main", "working", "-"], ["docs", "waiting", "-"], ["api", "done", "3"])).toEqual([
+    "Stops Pi, working in main",
+    "Stops Pi, waiting for you in docs",
+    "Stops Pi, lead done in api · 3 active",
+    "Active child jobs may continue.",
+    "Child activity unknown in main, docs",
+    drafts,
+  ]);
+  for (const state of ["missing", "exited", "ambiguous", "unavailable"])
+    expect(lossesWith(["main", state, "-"])).toEqual([drafts]);
+});
+test("close asks again when a finished lead's remaining children change", () => {
+  run = spyOn(subprocess, "spawnSync").mockImplementation(
+    (command, args?) =>
+      ({
+        status: 0,
+        stdout: command !== "ps" && (args as string[]).includes("list-panes") ? "0\t11\tPI\tpi\n" : "",
+        stderr: "",
+      }) as never,
+  );
+  const lead = new fleet.Agent("$0", "@0", "p", "main", "/root", "", "", "", "", "done", "0");
+  const agents = spyOn(fleet, "agents").mockReturnValue([lead]);
+  const later = ["2", "-"];
+  const confirm = spyOn(picker, "confirm").mockImplementation(() => {
+    lead.children = later.shift() ?? lead.children;
+    return true;
+  });
+  try {
+    expect(
+      closing.close(["tmux"], {}, "$0", "/root", "/store", { XDG_RUNTIME_DIR: "/does-not-exist" }, "project", false, false),
+    ).toBe(true);
+    expect(confirm.mock.calls.map(([, , , lines]) => lines[0][1])).toEqual([
+      drafts,
+      "Stops Pi, lead done in main · 2 active",
+      "Child activity unknown in main",
+    ]);
+  } finally {
+    agents.mockRestore();
+    confirm.mockRestore();
   }
 });
 test("close asks again on changed losses, names current/last session, cancels without killing", () => {

@@ -126,12 +126,22 @@ export function losses(
     );
   if (names.length) lines.push(["#fab387", "Not saved: " + picker.safe(names.join(", "))]);
   if (silent) lines.push(["#fab387", "Neovim did not answer, so it may have unsaved files"]);
-  for (const agent of fleet.agents(tmux, store, env))
-    if (agent.session === sid && ["working", "waiting"].includes(agent.state)) {
-      const doing = agent.state === "working" ? "working" : "waiting for you";
-      const active = !["-", "0"].includes(agent.children) ? ` · ${agent.children} active` : "";
-      lines.push(["#fab387", `Stops Pi, ${doing} in ${agent.task}${active}`]);
-    }
+  const unknown: string[] = [];
+  let remaining = false;
+  // A finished lead can leave children running, so its state alone never hides them.
+  for (const agent of fleet.agents(tmux, store, env)) {
+    if (agent.session !== sid || !fleet.STATES.includes(agent.state)) continue;
+    const busy = ["working", "waiting"].includes(agent.state),
+      active = !["-", "0"].includes(agent.children);
+    if (agent.children === "-") unknown.push(agent.task);
+    if (active) remaining = true;
+    if (!busy && !active) continue;
+    const doing = agent.state === "waiting" ? "waiting for you" : busy ? agent.state : `lead ${agent.state}`;
+    lines.push(["#fab387", `Stops Pi, ${doing} in ${agent.task}${active ? ` · ${agent.children} active` : ""}`]);
+  }
+  // Closing stops Pi, not necessarily its children.
+  if (remaining) lines.push(["#bac2de", "Active child jobs may continue."]);
+  if (unknown.length) lines.push(["#bac2de", "Child activity unknown in " + unknown.join(", ")]);
   const others = [
     ...new Set(
       live

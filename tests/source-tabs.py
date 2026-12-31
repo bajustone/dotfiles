@@ -40,7 +40,7 @@ def exercise(tmp, port):
     env = e2e.environment(tmp, launcher, port)
     models = tmp / 'agent/models.json'
     config = json.loads(models.read_text())
-    config['providers']['loopback']['models'].append(dict(id='second-model'))
+    config['providers']['loopback']['models'].append(dict(id='second-model', reasoning=True))
     models.write_text(json.dumps(config))
     project = tmp / 'checkout'
     project.mkdir()
@@ -121,6 +121,12 @@ def exercise(tmp, port):
         assert 'second-model' not in screen(first)
         until('task still working while the active tab is idle', lambda:
               mx('display-message', '-pt', first, '#{@sf-state}:#{E:@sf-task-state}') == 'idle:working')
+        # The fleet still identifies the visible lead, but its row must also
+        # report the parked writer. A parking session isn't another task.
+        fleet = subprocess.run([launcher, '--fleet'], cwd=project, env=env, text=True, capture_output=True, check=True)
+        rows = fleet.stdout.splitlines()[1:]
+        assert len(rows) == 1 and rows[0].startswith('idle') and 'parked tab working' in rows[0], fleet
+        assert not fleet.stderr, fleet
         assert 'private first draft' not in json.dumps(Provider.requests) and 'visible source' not in json.dumps(Provider.requests)
         Provider.release.set()
         until('background reply', lambda: 'Completed in the background.' in screen(second))
@@ -133,11 +139,32 @@ def exercise(tmp, port):
         wait('1 hidden', '1 draft', '2 tabs', 'demo-branch')
         mx('resize-window', '-t', window, '-x', 240, '-y', 56)
         wait('1 main', '2 chat-2')
+        # This detached window doesn't poll the drawer. Rename between its
+        # snapshot and confirmation; neither the task nor the session changed.
+        session = mx('display-message', '-pt', second, '#{@sf-tab-conversation}')[-8:]
+        assert len(session) == 8
+        target = f' · task main · session {session}'
+        mx('select-pane', '-t', source)
+        keys(source, 'Space', 'p', 't')
+        until('original lead in Agents', lambda: 'Conversation pi:chat-2' + target in screen(source))
+        mx('select-pane', '-t', second)
         chord(second, 'e')
         wait('Rename tab')
         keys(second, 't', 'e', 's', 't', 's', 'Enter')
         wait('To pi:tests', 'Completed in the background.')
         mx('select-pane', '-t', source)
+        keys(source, 'T')
+        until('original confirmation', lambda: 'Take over pi:chat-2' in screen(source))
+        keys(source, 'y')
+        until('stale hold refused', lambda: 'Lead changed' in screen(source))
+        assert 'Lead tools held' not in screen(second)
+        keys(source, 'r')
+        until('renamed lead in Agents', lambda: 'Conversation pi:tests' + target in screen(source) and 'T take over' in screen(source))
+        keys(source, 'T')
+        until('takeover names the chat', lambda: 'Take over pi:tests' in screen(source))
+        keys(source, 'Escape', 'q')
+        assert 'Lead tools held' not in screen(second)
+        print('PASS: fleet reports parked work; takeover refuses a stale name and refreshes to the visible tab')
         keys(source, 'Space', 'p', 'a')
         wait('1 staged')
         mx('select-pane', '-t', second)
@@ -180,6 +207,90 @@ def exercise(tmp, port):
         wait('private first draft', '1 staged', 'To pi:main')
         assert len(Provider.requests) == 1
         print('PASS: resume saved conversation and quit natively without orphaning the first tab')
+
+        # A choice belongs to the conversation that listed it, even when another
+        # one has the same model. Tabs swap panes; /new keeps the pane and process.
+        def running(pane):
+            return next((' '.join(row.split()) for row in reversed(screen(pane).splitlines())
+                         if 'no-send-fixture' in row or 'second-model' in row), '')
+
+        def on(pane, text):
+            until(f'{pane} is not on {text}', lambda: text in running(pane))
+
+        def menu(key, title):
+            keys(source, 'Escape', 'Space', 'p', key)
+            until(title, lambda: title in screen(source) and '· current' in screen(source))
+
+        def choose(text):
+            row = next(row for row in screen(source).splitlines() if text in row and row.strip()[:1].isdigit())
+            keys(source, row.split(':')[0].strip(), 'Enter')
+
+        def refused(what):
+            until(what, lambda: 'conversation changed' in ' '.join(screen(source).split()))
+            keys(source, 'Enter', 'Escape', ':mess', 'Space', 'clear', 'Enter', 'C-l')
+            until('refusal cleared', lambda: 'conversation changed' not in ' '.join(screen(source).split()))
+
+        chord(first, 'o')
+        until('another live tab', lambda: panes()['PI'] != first)
+        other = panes()['PI']
+        wait('INSERT', 'To pi:chat-')
+        keys(other, 'Escape')
+        menu('m', 'Model for this conversation')
+        choose('second-model')
+        on(other, 'second-model')
+        menu('e', 'Effort for second-model')
+        choose(': high')
+        on(other, 'second-model · high')
+        assert 'no-send-fixture' in running(first), running(first)
+
+        menu('m', 'Model for this conversation')
+        chord(other, '1')
+        until('first tab', lambda: panes()['PI'] == first)
+        choose('second-model')
+        refused('model chosen for another tab')
+        assert 'no-send-fixture' in running(first), running(first)
+        menu('m', 'Model for this conversation')
+        choose('second-model')
+        on(first, 'second-model')
+        menu('e', 'Effort for second-model')
+        choose(': low')
+        on(first, 'second-model · low')
+
+        menu('e', 'Effort for second-model')
+        chord(first, '2')
+        until('other tab', lambda: panes()['PI'] == other)
+        choose(': minimal')
+        refused('effort chosen for another tab')
+        assert 'second-model · high' in running(other) and 'second-model · low' in running(first)
+
+        for key, title, choice in (('m', 'Model for this conversation', 'second-model'),
+                                   ('e', 'Effort for second-model', ': minimal')):
+            if 'second-model' not in running(other):
+                menu('m', 'Model for this conversation')
+                choose('second-model')
+                on(other, 'second-model')
+            pid, endpoint = mx('display-message', '-pt', other, '#{pane_pid} #{@sf-context}').split()
+            menu(key, title)
+            keys(other, 'i')
+            mx('send-keys', '-t', other, '-l', '/new')
+            keys(other, 'C-y')
+            until('new session endpoint', lambda: mx('display-message', '-pt', other, '#{@sf-context}') not in ('', endpoint))
+            assert mx('display-message', '-pt', other, '#{pane_pid}') == pid and panes()['PI'] == other
+            # A new session starts on Pi's default model.
+            on(other, 'no-send-fixture')
+            choose(choice)
+            refused('choice made before /new')
+            assert 'no-send-fixture' in running(other), running(other)
+            keys(other, 'Escape')
+
+        # An editor still running the previous version cannot say which list it used.
+        server = mx('display-message', '-pt', source, '#{@sf-server}')
+        run('nvim', '--server', server, '--remote-expr', "luaeval('SourceFirstPi.send({ kind = \"model\", "
+            "provider = \"loopback\", id = \"second-model\" })')")
+        until('older editor refused', lambda: 'restart Neovim' in screen(source))
+        assert 'no-send-fixture' in running(other) and 'second-model · low' in running(first)
+        assert len(Provider.requests) == 1 and 'private first draft' in screen(first)
+        print('PASS: Space pm and pe change only the conversation that listed them; tab and session changes refused')
     finally:
         Provider.release.set()
         # Wait for Pi's socket cleanup and compile-cache flush before removing its XDG tree.

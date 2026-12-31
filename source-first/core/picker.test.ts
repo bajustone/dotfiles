@@ -64,6 +64,28 @@ describe("picker row hierarchy and owned activity", () => {
       "1 active · 1 working · 1 lead done", "#94e2d5",
     ]);
   });
+  test("parked activity is named apart from leads and active counts", () => {
+    const idle = { state: "idle", children: "0" };
+    expect(picker.activity([{ ...idle, background: "" }])).toEqual(picker.activity([idle]));
+    expect(picker.activity([{ ...idle, background: "working" }])).toEqual(["parked tab working · lead idle", "#f9e2af"]);
+    expect(picker.activity([{ ...idle, background: "waiting" }])).toEqual(["parked tab waiting · lead idle", "#fab387"]);
+    expect(picker.activity([{ ...idle, background: "error" }])).toEqual(["parked tab error · lead idle", "#f38ba8"]);
+    expect(picker.activity([{ state: "waiting", children: "3", background: "error" }])).toEqual([
+      "waiting for you · parked tab error · 3 active", "#f38ba8",
+    ]);
+    expect(picker.activity([{ state: "working", children: "-", background: "working" }])[0]).toBe(
+      "? active · parked tab working · lead working",
+    );
+    expect(picker.activity([{ state: "done", children: "0", background: "working" }])).toEqual([
+      "parked tab working · lead done", "#f9e2af",
+    ]);
+    expect(picker.activity([{ ...idle, background: "waiting" }, { ...idle, background: "waiting" }, idle])).toEqual([
+      "parked tab waiting · 3 leads idle", "#fab387",
+    ]);
+    const parked = { ...idle, background: "waiting", root, task: "receipts" };
+    for (const cells of [86, 52, 32])
+      expect(picker.entries(roots, [parked], cells)[0]).toContain("parked tab waiting");
+  });
   test("labels escape controls and bidi, preserve Unicode cell widths and repr", () => {
     expect(picker.safe("a\x1b[31m\n\t\u202eb")).toBe("a\\x1b[31m\\n\\t\\u202eb");
     expect(picker.safe("\u200d\0\ud800")).toBe("\\u200d\\x00\\ud800");

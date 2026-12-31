@@ -70,7 +70,8 @@ map('n', 'p', 'focus', 'focus paired conversation')
 map('x', 's', 'code', 'stage selection')
 
 -- Model and effort of the paired lead, for its current session only. The list and
--- the change are separate requests, so nothing is held while you choose.
+-- the change are separate requests, so nothing is held while you choose. The endpoint
+-- ties them together: another tab or session refuses the choice.
 local function pad(text, width) return text .. (' '):rep(math.max(0, width - vim.fn.strdisplaywidth(text))) end
 vim.keymap.set('n', '<leader>pm', function()
   send({ kind = 'engine' }, function(engine)
@@ -83,7 +84,7 @@ vim.keymap.set('n', '<leader>pm', function()
         return pad(m.id, width) .. '  ' .. m.provider .. ' · ' .. table.concat(m.levels, ' / ') .. (now and '  · current' or '')
       end,
     }, function(m)
-      if m then send({ kind = 'model', provider = m.provider, id = m.id }) end
+      if m then send({ kind = 'model', provider = m.provider, id = m.id, endpoint = engine.endpoint }) end
     end)
   end)
 end, { desc = 'Pi: choose model' })
@@ -96,7 +97,9 @@ vim.keymap.set('n', '<leader>pe', function()
       prompt = 'Effort for ' .. model.id,
       format_item = function(level) return level .. (level == engine.level and '  · current' or '') end,
     }, function(level)
-      if level then send({ kind = 'effort', provider = model.provider, id = model.id, level = level }) end
+      if level then
+        send({ kind = 'effort', provider = model.provider, id = model.id, level = level, endpoint = engine.endpoint })
+      end
     end)
   end)
 end, { desc = 'Pi: choose effort' })

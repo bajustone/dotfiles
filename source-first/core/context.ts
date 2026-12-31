@@ -20,6 +20,8 @@ const fields = [
 ] as const;
 const reads = new Set(["inspect", "places", "engine"]);
 const settings = new Set(["model", "effort", "hold", "release"]);
+// The endpoint that listed the choices. Checked here, so Pi panes with an older adapter are covered too.
+type Request = EditorRequest & { endpoint?: string };
 
 class Refusal extends Error {}
 function requireThat(ok: unknown, reason: string): asserts ok {
@@ -88,7 +90,7 @@ function exchange(path: string, request: ContextRequest, timeout: number): Promi
   });
 }
 
-async function send(request: EditorRequest) {
+async function send({ endpoint, ...request }: Request) {
   const { SOURCE_FIRST_PAIR: pair = "", TMUX_PANE: source = "" } = process.env;
   requireThat(
     /^[a-f0-9]{32}$/.test(pair) && /^%\d+$/.test(source),
@@ -118,6 +120,11 @@ async function send(request: EditorRequest) {
   );
 
   const { kind } = request;
+  if (kind === "model" || kind === "effort") {
+    requireThat(endpoint, "restart Neovim to change model or effort: :qa, then Ctrl-S r");
+    // Each Pi process and session has its own token. Two tabs can share a task, model and label.
+    requireThat(endpoint === token, "conversation changed; nothing applied. Open the list again");
+  }
   if (kind === "focus") {
     // The client must still be here when tmux executes the command.
     const test = "#{&&:#{window_active},#{&&:#{pane_active},#{==:#{window_id}," + editor.window_id + "}}}";
@@ -161,6 +168,12 @@ async function send(request: EditorRequest) {
     control ? 3500 : 1500,
   );
   if (!reply.ok) throw new Refusal(reply.message);
+  if (kind === "engine" && "lines" in reply) {
+    const choices = reply.lines;
+    requireThat(choices && typeof choices === "object" && "models" in choices && Array.isArray(choices.models),
+      "model list unavailable; check the paired Pi adapter");
+    return JSON.stringify({ ...choices, endpoint: token });
+  }
   if (reads.has(kind) && "lines" in reply) return JSON.stringify(reply.lines);
   if (!reads.has(kind) && "session" in reply) return reply.message + " · " + task + " · " + reply.session;
   throw new Error("invalid reply");

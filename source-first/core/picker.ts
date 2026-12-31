@@ -142,7 +142,7 @@ export function pathLabel(path: string): string {
   const rel = relative(homedir(), path);
   return safe(!isAbsolute(rel) && rel !== ".." && !rel.startsWith("../") ? "~/" + (rel || ".") : path);
 }
-export type ActivityAgent = Pick<Agent, "state" | "children">;
+export type ActivityAgent = Pick<Agent, "state" | "children"> & Partial<Pick<Agent, "background">>;
 export function leadColor(state: string): string {
   switch (state) {
     case "error":
@@ -167,13 +167,16 @@ export function activity(agents: readonly ActivityAgent[]): [string, string] {
   const known = agents.filter((agent) => agent.children !== "-");
   const active = known.reduce((n, agent) => n + Number(agent.children), 0),
     partial = known.length !== agents.length;
-  const color = counts.has("error")
+  const background = new Set(agents.map((agent) => agent.background).filter(Boolean));
+  const color = counts.has("error") || background.has("error")
     ? red
-    : counts.has("waiting") || counts.has("exited")
+    : counts.has("waiting") || counts.has("exited") || background.has("waiting")
       ? peach
-      : active || counts.has("done")
+      : active
         ? teal
-        : counts.has("working") ? yellow : muted;
+        : background.has("working")
+          ? yellow
+          : counts.has("done") ? teal : counts.has("working") ? yellow : muted;
   const labels: string[] = [];
   for (const state of ["error", "waiting"]) {
     const count = counts.get(state) ?? 0;
@@ -183,18 +186,22 @@ export function activity(agents: readonly ActivityAgent[]): [string, string] {
       labels.push(agents.length === 1 ? label : `${count} ${label}`);
     }
   }
+  // One label covers every parked tab in a task, so it cannot supply a tab count.
+  for (const state of ["error", "waiting"]) if (background.has(state)) labels.push(`parked tab ${state}`);
   if (active) labels.push(`${active}${partial ? "+" : ""} active`);
   else if (
     partial &&
     (labels.length || ["working", "stopped", "done", "idle"].some((state) => counts.has(state)))
   )
     labels.push("? active");
+  if (background.has("working")) labels.push("parked tab working");
   for (const state of ["working", "exited", "stopped", "done", "idle"]) {
     const count = counts.get(state) ?? 0;
     counts.delete(state);
     if (count) {
       const label =
-        (active || partial) && ["stopped", "done", "idle"].includes(state)
+        ((active || partial) && ["stopped", "done", "idle"].includes(state)) ||
+        (background.size && ["working", "stopped", "done", "idle"].includes(state))
           ? `lead${count !== 1 ? "s" : ""} ${state}`
           : state;
       labels.push(agents.length === 1 ? label : `${count} ${label}`);
@@ -222,7 +229,7 @@ export function row(title: string, status: string, color: string, detail: string
 }
 export function entries(
   roots: Map<string, string>,
-  agents: readonly Pick<Agent, "root" | "task" | "state" | "children">[],
+  agents: readonly (Pick<Agent, "root" | "task"> & ActivityAgent)[],
   cells: number,
 ): string[] {
   return Array.from(roots, ([path, state]) => {

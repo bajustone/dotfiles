@@ -101,15 +101,19 @@ export class Agents {
   // /reload of the same session. Never store or automatically replay a hold.
   private readonly roster = randomUUID();
   private ticket = randomUUID();
+  private shown?: string; // the recipient that ticket was given out under
   private hold = false;
 
   get held() { return this.hold; }
 
   invalidateTicket() { this.ticket = randomUUID(); }
 
+  /** The recipient as the prompt names it now: a renamed tab, not the task. */
+  private get recipient() { return clean(route(this.ctx).lead); }
+
   setHold(held: boolean, ticket: string | undefined) {
     if (this.stopped || this.ctx.sessionManager.getSessionId() !== this.id ||
-        ticket !== this.ticket || this.hold === held) return "Lead changed. Refresh before confirming.";
+        ticket !== this.ticket || this.recipient !== this.shown || this.hold === held) return "Lead changed. Refresh before confirming.";
     if (!held && (!this.ctx.isIdle() || this.ctx.hasPendingMessages())) return "Wait for the lead and its queue to finish before handback.";
     this.hold = held;
     this.invalidateTicket();
@@ -261,10 +265,13 @@ export class Agents {
     // Keep the old string protocol for editors running before this update.
     if (structured) {
       const s = this.summary;
+      const name = this.recipient;
+      // Someone who agreed to one name has not agreed to another.
+      if (name !== this.shown) { this.shown = name; this.invalidateTicket(); }
       return {
         version: 1, observed: Date.now(), total: s?.total ?? null, omitted: s?.omitted ?? 0,
         partial: s?.partial ?? false,
-        lead: { id: this.id.slice(-8), state: this.status, model: this.modelLabel(),
+        lead: { id: this.id.slice(-8), name, state: this.status, model: this.modelLabel(),
           held: this.held, ticket: this.ticket, busy: !this.ctx.isIdle() || this.ctx.hasPendingMessages() },
         rows: (s?.rows ?? []).map(row => ({
           id: createHash("sha256").update(this.roster).update(row.key).digest("hex"),
