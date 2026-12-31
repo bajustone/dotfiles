@@ -351,6 +351,7 @@ function _G.SourceFirstWinbar()
   end
   local dirty = vim.bo.modified and source_buffer() and (not vim.b.sf_plan or vim.b.sf_plan_failed)
   if dirty then mark(warn, 'unsaved') end
+  if (vim.b.sf_plan_progress or '') ~= '' then mark(bg, vim.b.sf_plan_progress, vim.b.sf_plan_done) end
   if vim.b.sf_conflict == 1 then mark(warn, 'changed on disk', 'disk changed') end
   if vim.bo.readonly and source_buffer() then mark(warn, '[RO]') end
   if (vim.b.sf_landed or '') ~= '' then
@@ -432,6 +433,7 @@ local function keys(mode)
       if vim.b.sf_conflict == 1 then key('Space gu compare draft', 'SfAsk')
       elseif vim.bo.modified and not plan then key('Space ww save', 'SfAsk') end
       if plan and vim.env.SOURCE_FIRST_PAIR then key('Space pr step to Pi', 'SfHintPi') end
+      if plan and (vim.b.sf_plan_progress or '') ~= '' then key('K report') end
       if plan then key('Space pn hide plan') end
       if (vim.b.sf_landed or '') ~= '' then key(']e next change', 'SfNew'); key('Esc seen')
       elseif vim.g.sf_review then key('Space gd changes') end

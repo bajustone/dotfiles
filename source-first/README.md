@@ -326,10 +326,25 @@ The bridge uses an owner-only Unix socket directory and checks the tmux roles, l
 
 A step is a heading with a number, such as `## 1.1 Retry failed refunds`, up to the next heading of its size. Use a heading without a number, such as `## Later`, for what you have not split up yet.
 
-- **Nothing is sent.** In Pi, `Shift-Enter` previews exactly what it will get, `Alt-Enter` does so for a follow-up while Pi works, and `F6` removes a staged step. One added line tells Pi to do only this step, report its check and stop.
+- **Nothing is sent.** In Pi, `Shift-Enter` previews exactly what it will get, `Alt-Enter` does so for a follow-up while Pi works, and `F6` removes a staged step. One added line tells Pi to do only this step, report on it and stop.
 - **A step needs a name, a `Result:` and a `Done when:`** before it can be staged. `Not included:` is optional.
 - The copy is frozen, so go on writing. If you stage a step again before sending it, the new text takes the place of the old.
 - Staged plan text is not kept when Pi exits or reloads. Stage it again. Discarding the plan does not take a staged step out of an open Pi; use `F6`.
+
+**Beside each step you see how far it is and how long it took**, for example `✓ done · 18m  retry tests pass, 6 of 6`. The bar above the plan sums it up: `3/8 done · 1.4 working 25m · last report 6m ago`. `K` shows the whole report on the step under the cursor; press `K` again to go into it, for example to yank it.
+
+| Beside a step | Meaning |
+| --- | --- |
+| `working` | Pi has it. A step that waits in the queue shows nothing yet. |
+| `done` | Pi says that the check passed, and what it showed. Nothing else counts as done. |
+| `too big` / `blocked` | Pi stopped: the note has smaller steps, or what it needs from you. |
+| `no report` | Pi answered and stopped without a report. Read its answer. |
+| `stopped` | You stopped it, or that Pi exited. |
+| `stale` | You changed the step after you handed it over. Stage it again if it needs more work. |
+
+- **Time runs from when Pi gets the step until it reports**, including its agents and your answers to its questions during the run. Time in the queue and after a stop does not count. Steps that you send together run at the same time.
+- Reports are drawn, never written into the plan: they do not touch your text, cursor or undo. Moving or renumbering a step keeps its result.
+- Only the conversation that got the step can report on it, also from a Pi tab that you left. Its agents report to that Pi, not to the plan. Times and notes are private files beside the plan, and go when you discard it.
 
 ## Open what Pi mentions
 

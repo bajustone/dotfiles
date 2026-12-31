@@ -4,7 +4,8 @@ local api, fn, uv = vim.api, vim.fn, vim.uv
 local dir = SourceFirstKeeper.dir
 local M = {}
 if dir then dir = uv.fs_realpath(dir) or dir end
-local file = dir and dir .. '/plan.md'
+local file, reports = dir and dir .. '/plan.md', dir and dir .. '/plan-steps'
+local progress = dofile(fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/progress.lua')
 local group = api.nvim_create_augroup('SourceFirstPlan', { clear = true })
 local start = { '# ', '', '## 1.1 ', 'Result: ', 'Done when: ', 'Not included: ' }
 
@@ -23,6 +24,7 @@ api.nvim_create_autocmd({ 'BufReadPre', 'BufNewFile' }, { group = group, callbac
   local bo = vim.bo[event.buf]
   bo.swapfile, bo.undofile, bo.modeline = false, false, false
   vim.b[event.buf].sf_plan = true
+  vim.keymap.set('n', 'K', function() M.read_report() end, { buffer = event.buf, desc = 'Plan: read the report on this step' })
   if event.event ~= 'BufNewFile' then return end
   -- Something to fill in. It becomes a plan with your first edit.
   local levels = bo.undolevels
@@ -120,10 +122,14 @@ local function filled(lines, step, name)
   return false
 end
 
-local function stage(name, lines, step)
+local function stage(name, lines, step, whole)
   local text = (table.concat(lines, '\n'):gsub('%s+$', ''))
   if #text > 32768 then return warn('that is more than 32 KiB. Pi needs a shorter one') end
-  SourceFirstPi.send({ kind = 'plan', name = fn.strcharpart(name, 0, 120), step = step, text = text })
+  local handoff = step and progress.new(reports, whole, step)
+  if step and not handoff then return warn('not handed over. Check the disk') end
+  SourceFirstPi.send({
+    kind = 'plan', name = fn.strcharpart(name, 0, 120), step = step and step.number, handoff = handoff, text = text,
+  }, nil, handoff and function() progress.drop(reports, handoff) end)
 end
 
 -- The step under the cursor, with the title and objective. Never the other steps.
@@ -148,7 +154,7 @@ local function stage_step()
   local part = vim.list_slice(lines, 1, plan.intro)
   while part[#part] and not part[#part]:find('%S') do table.remove(part) end
   if #part > 0 then table.insert(part, '') end
-  stage(found.number .. ' ' .. found.title, vim.list_extend(part, vim.list_slice(lines, found.first, found.last)), found.number)
+  stage(found.number .. ' ' .. found.title, vim.list_extend(part, vim.list_slice(lines, found.first, found.last)), found, lines)
 end
 
 local function stage_plan()
@@ -158,12 +164,49 @@ local function stage_plan()
   stage(parse(lines).title or 'Untitled plan', lines)
 end
 
+-- Look for reports only while the plan is on the screen.
+local function refresh()
+  local buf = buffer()
+  if not buf or #fn.win_findbuf(buf) == 0 then return end
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local plan = parse(lines)
+  return progress.show(buf, reports, lines, plan), plan
+end
+if file then
+  api.nvim_create_autocmd({ 'BufWinEnter', 'TextChanged', 'InsertLeave' }, { group = group, callback = function(event)
+    if vim.b[event.buf].sf_plan then refresh() end
+  end })
+  uv.new_timer():start(2000, 2000, vim.schedule_wrap(refresh))
+end
+
+-- All that Pi said about the step under the cursor. Press K again to go into it, for example to yank it.
+local function read_report()
+  local found, plan = refresh()
+  local row = fn.line('.')
+  for i, step in ipairs(plan and plan.steps or {}) do
+    if row >= step.first and row <= step.last then
+      local report = found[i]
+      if not report.status then return warn('nothing reported on step ' .. step.number .. ' yet') end
+      local lines = { (progress.words(report)), '', report.note or 'No note.', '', 'Last change ' .. progress.time(report.ago) .. ' ago' }
+      vim.lsp.util.open_floating_preview(lines, '', { focus_id = 'sf_plan', border = 'single', wrap = true, max_width = 80 })
+      return
+    end
+  end
+  warn('no step here')
+end
+
 local function discard()
   local buf = buffer()
   if not (buf and vim.bo[buf].modified) and not (file and uv.fs_stat(file)) then return warn('this task has none') end
+  local said = { 'Delete this task’s plan?', 'It cannot be undone. Your code, and what you already sent to Pi, stay as they are.' }
+  local lines = buf and api.nvim_buf_get_lines(buf, 0, -1, false) or fn.readfile(file)
+  local plan = parse(lines)
+  for i, report in ipairs(progress.steps(reports, lines, plan)) do
+    if report.status == 'working' then table.insert(said, 'Pi works on step ' .. plan.steps[i].number .. ' and goes on with it.') end
+  end
   if not SourceFirstConfirm({
     title = 'Discard plan',
-    said = { 'Delete this task’s plan?', 'It cannot be undone. Your code, and what you already sent to Pi, stay as they are.' },
+    said = said,
     yes = 'Discard', does = 'discard',
   }) then return end
   buf = buffer()
@@ -173,10 +216,11 @@ local function discard()
   end
   for _, path in ipairs({ file, file .. '~' }) do uv.fs_unlink(path) end
   SourceFirstKeeper.save() -- the kept session no longer names it
-  if uv.fs_stat(file) then return warn('could not delete ' .. file) end
+  if not progress.clear(reports) or uv.fs_stat(file) then return warn('could not delete all of it in ' .. dir) end
   vim.notify('Plan discarded.')
 end
 
+M.read_report = read_report
 vim.keymap.set('n', '<leader>pn', open, { desc = 'Plan: open or hide' })
 vim.keymap.set('n', '<leader>pr', stage_step, { desc = 'Plan: stage this step' })
 vim.keymap.set('n', '<leader>pR', stage_plan, { desc = 'Plan: stage all of it' })

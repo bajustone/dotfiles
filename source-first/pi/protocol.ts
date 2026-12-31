@@ -6,6 +6,7 @@ export type ContextRequest = {
   path?: string; modified?: boolean;
   first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
   name?: string; step?: string; // a plan: what to call it, and the number of the one step it holds
+  handoff?: string; // under which Pi reports on that step
   provider?: string; id?: string; level?: string;
   version?: number; ticket?: string;
   op?: string; // the same action in both logs

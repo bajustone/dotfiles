@@ -16,7 +16,8 @@ type Item = { name: string; label: string; body: string; sample?: string; plan?:
 
 // Sent with a plan, and shown in the preview like the rest.
 const rules = {
-  step: "Do only this step, then stop and report what its “Done when” check showed. If it is too big or unclear, stop and say so.",
+  step: (handoff: string) => "Do only this step, then stop. Report with plan_update, handoff " + handoff
+    + ": done with what the “Done when” check showed, too_big with smaller steps to take instead, or blocked with what you need.",
   plan: "This is the current plan, to discuss. Do not start a step until you are asked to.",
 };
 const unprintable = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
@@ -36,12 +37,13 @@ function quoted(text: unknown, language = "") {
 }
 
 function planFor(r: Request): Item {
-  const { name, step } = r;
+  const { name, step, handoff } = r;
   if (typeof name !== "string" || !name.trim() || name.length > 512 || unprintable.test(name) ||
-      step !== undefined && (typeof step !== "string" || !/^\d[\d.]{0,31}$/.test(step))) throw Error();
+      step !== undefined && (typeof step !== "string" || !/^\d[\d.]{0,31}$/.test(step) ||
+        typeof handoff !== "string" || !/^[0-9a-f]{8}$/.test(handoff))) throw Error();
   const { block, sample } = quoted(r.text);
   return { name, label: name, sample, plan: step === undefined ? "plan" : "step " + step,
-    body: [(step === undefined ? "Plan: " : "Plan step: ") + name, step === undefined ? rules.plan : rules.step, block].join("\n") };
+    body: [(step === undefined ? "Plan: " : "Plan step: ") + name, step === undefined ? rules.plan : rules.step(handoff!), block].join("\n") };
 }
 
 function itemFor(r: Request): Item {

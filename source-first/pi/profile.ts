@@ -14,6 +14,7 @@ import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
 import { bring, keep } from "./keep.ts";
 import { watch } from "./watch.ts";
+import { progress } from "./progress.ts";
 import { follow } from "./worked.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -543,6 +544,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
     return drawn;
   });
   watch(pi);
+  progress(pi, () => panel?.total);
   // Only Source First's own Pi learns how to read these logs.
   pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));
   pi.on("session_before_switch", (event, ctx) => {

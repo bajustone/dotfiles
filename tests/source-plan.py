@@ -1,7 +1,9 @@
-"""The plan of a task: it opens in its own tab, saves itself, comes back, leaves nothing once discarded, and is handed to Pi one step at a time."""
+"""The plan of a task: it opens in its own tab, saves itself, comes back and leaves nothing once discarded.
+Pi gets it one step at a time, and its reports are drawn beside the steps."""
 from http.server import ThreadingHTTPServer
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,10 +17,66 @@ spec = importlib.util.spec_from_file_location('restore', ROOT / 'tests/source-re
 restore = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(restore)
 e2e, Provider = restore.e2e, restore.tabs.Provider
+
+
+class Planner(Provider):
+    """Answers from a script: a report on the step it was given last, a pause until `go`, or plain words."""
+    script, go, paused = [], threading.Event(), threading.Event()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.requests.append(body)
+        steps = re.findall(r'handoff ([0-9a-f]{8}):', json.dumps(body['messages'], ensure_ascii=False))
+        act = self.script.pop(0) if self.script else 'Completed in the background.'
+        if act == 'pause':
+            self.paused.set()
+            self.go.wait(40)
+            self.go.clear()
+            self.paused.clear()
+            act = self.script.pop(0)
+        if isinstance(act, str):
+            deltas = [(dict(role='assistant', content=act), None), ({}, 'stop')]
+        else:
+            status, note, *other = act
+            args = dict(handoff=other[0] if other else steps[-1], status=status, note=note)
+            deltas = [(dict(role='assistant', tool_calls=[dict(index=0, id=f'c{len(self.requests)}', type='function',
+                       function=dict(name='plan_update', arguments=json.dumps(args)))]), None), ({}, 'tool_calls')]
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            for delta, finish in deltas:
+                chunk = dict(id='sf', model='no-send-fixture', object='chat.completion.chunk',
+                             choices=[dict(index=0, delta=delta, finish_reason=finish)])
+                self.wfile.write(f'data: {json.dumps(chunk)}\n\n'.encode())
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            pass  # stopped with F8
+
+
+# pi-subagents, as far as Pi asks it how many agents are active. The number is in a file.
+AGENTS = '''import { readFileSync } from "node:fs";
+const rpc = "subagents:rpc:v1:";
+export default function (pi) {
+  let id;
+  pi.on("session_start", (_, ctx) => { id = ctx.sessionManager.getSessionId(); });
+  pi.events.on(rpc + "request", r => {
+    let n = 0;
+    try { n = Number(readFileSync(process.env.PI_CODING_AGENT_DIR + "/active", "utf8")); } catch {}
+    const entries = Array.from({ length: n }, (_, i) => ({ key: "a" + i, agent: "worker" }));
+    const data = r.method === "ping"
+      ? { version: 1, session: { sessionId: id }, capabilities: { fleetStatus: { version: 1 } } }
+      : { fleet: { version: 1, totalActive: n, omitted: 0, entries }, asyncSnapshot: { version: 1, runs: [] } };
+    pi.events.emit(rpc + "reply:" + r.requestId, { version: 1, requestId: r.requestId, success: true, data });
+  });
+}
+'''
 SECRET = 'zebrafish'  # in every version of the plan, and nowhere else
 
 
 def exercise(p):
+    (p.tmp / 'agent/extensions').mkdir()
+    (p.tmp / 'agent/extensions/agents.ts').write_text(AGENTS)
     p.open()
     source, pi = p.ready()
     p.attach()
@@ -222,8 +280,10 @@ def handover(p):
     sent = [m for m in Provider.requests[0]['messages'] if m['role'] == 'user'][-1]['content']
     sent = sent if isinstance(sent, str) else ''.join(part.get('text', '') for part in sent)
     step = '\n'.join([*lines[:6], '', *lines[7:8], 'Result: tried up to 7 times', *lines[9:14]])
-    assert sent == ('go ahead\n\n[Source context]\n\nPlan step: 1.1 Retry failed refunds\nDo only this step, then stop and report what its '
-                    '“Done when” check showed. If it is too big or unclear, stop and say so.\n````\n' + step + '\n````'), sent
+    handoff = re.search(r'handoff ([0-9a-f]{8}):', sent)[1]
+    assert sent == ('go ahead\n\n[Source context]\n\nPlan step: 1.1 Retry failed refunds\nDo only this step, then stop. Report with plan_update, '
+                    f'handoff {handoff}: done with what the “Done when” check showed, too_big with smaller steps to take instead, or blocked '
+                    'with what you need.\n````\n' + step + '\n````'), sent
     p.see(pi, 'step  1.1 Retry failed refunds', 'Completed in the background.')
     assert len(Provider.requests) == 1
     print('PASS: Pi receives exactly the newest text of that step; restaging replaces, F6 removes, the chat folds it')
@@ -241,15 +301,195 @@ def handover(p):
     print('PASS: a staged plan leaves no copy when Pi exits; the draft itself is kept')
 
 
+def progress(p):
+    p.open()
+    source, pi = p.ready()
+    folder = p.tmp / f'state/source-first/restore/{p.name}.main'
+    steps = folder / 'plan-steps'
+    lines = ['# Refund retries', '']
+    for n in (1, 2, 3):
+        lines += [f'## 1.{n} Part {n}', f'Result: part {n} works', f'Done when: test {n} passes', '']
+    if p.ask(source, "expand('%:t')") != 'plan.md':
+        p.keys(source, 'Escape', 'Space', 'p', 'n')
+    p.until('plan', lambda: p.ask(source, "expand('%:t')") == 'plan.md')
+    p.do(source, '%delete _', 'call setline(1, ' + json.dumps(lines) + ')')
+    p.keys(pi, 'Escape', 'i', 'C-u')
+    before = len(Provider.requests)
+
+    def drawn():
+        return p.ask(source, "luaeval('vim.json.encode(vim.tbl_map(function(m) return { m[2] + 1, m[4].virt_text[1][1] .. m[4].virt_text[2][1] } end,"
+                     " vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace(\"SourceFirstProgress\"), 0, -1, { details = true })))')")
+
+    def shows(row, *words):
+        p.until(f'{row} {words}', lambda: any(r == row and all(w in text for w in words) for r, text in json.loads(drawn() or '[]')), 12)
+
+    def hand(row, *keys):
+        p.do(source, str(row))
+        p.keys(source, 'Escape', 'Space', 'p', 'r')
+        p.until('staged', lambda: '1 staged' in p.screen(p.panes()['PI']))
+        p.keys(p.panes()['PI'], *(keys or ('C-y',)))
+
+    def told(text):
+        p.until(text, lambda: text in json.dumps(Provider.requests[-1]['messages'], ensure_ascii=False))
+
+    # Reports arrive while you write the next step. Nothing of yours changes.
+    Planner.script[:] = [('working', 'reading the retry code'), 'pause', ('done', 'test 1 passes'), 'All good.']
+    p.type(pi, 'go')
+    hand(3)
+    shows(3, '◐ working', 'reading the retry code')
+    p.until('paused', Planner.paused.is_set)
+    p.see(source, '0/3 done · 1.1 working')
+    time.sleep(1.2)
+    p.do(source, '8')
+    p.keys(source, 'A')
+    p.type(source, ' and more')
+    mine = "json_encode([mode(),getpos('.'),getline(1,'$'),undotree().seq_cur,len(undotree().entries),getreg('\"'),winsaveview().topline,win_getid()])"
+    was = p.ask(source, mine)
+    assert json.loads(was)[0] == 'i'
+    Planner.go.set()
+    shows(3, '✓ done', 's  test 1 passes')
+    assert p.ask(source, mine) == was, (p.ask(source, mine), was)
+    p.keys(source, 'Escape', 'u')
+    assert json.loads(p.ask(source, 'json_encode(getline(8))')) == lines[7]
+    p.see(source, '1/3 done')
+    p.see(pi, 'All good.', 'plan_update done · test 1 passes')
+    told('Stop here. The user decides what is next.')
+    record = [json.loads(x.read_text()) for x in steps.glob('*.json')]
+    record = next(r for r in record if r.get('note') == 'test 1 passes')
+    assert 1000 < record['spent'] < 60000 and 'since' not in record, record
+    assert steps.stat().st_mode & 0o777 == 0o700 and all(x.stat().st_mode & 0o777 == 0o600 for x in steps.iterdir())
+    print('PASS: working, then done with the check and the time, drawn while you type; text, cursor, mode and undo stay')
+
+    # The result belongs to the text that was handed over, not to a number or a place.
+    p.do(source, 'call setline(4, "Result: something else")')
+    shows(3, '↶ stale · was done')
+    p.see(source, '0/3 done')
+    p.do(source, 'undo')
+    shows(3, '✓ done')
+    p.do(source, 'call append(1, "Objective: added later")', 'call setline(4, "## 2.7 Part 1")')
+    shows(4, '✓ done')
+    p.do(source, 'silent undo 0', '%delete _', 'call setline(1, ' + json.dumps(lines) + ')')
+    shows(3, '✓ done')
+    p.do(source, '3')
+    p.keys(source, 'K')
+    p.see(source, 'Last change')
+    p.keys(source, 'j')
+    print('PASS: a changed step is stale, a moved or renumbered one keeps its result; K shows the whole report')
+
+    # A step that waits in the queue has not started. A step without a report is not done.
+    Planner.script[:] = ['pause', 'I forgot to report.', 'pause', ('too_big', 'split it: 1.3a parse, 1.3b store'), 'Stopped.']
+    p.type(pi, 'next')
+    hand(7)
+    shows(7, '◐ working')
+    p.until('paused', Planner.paused.is_set)
+    p.type(pi, 'then')
+    hand(11, 'M-Enter')
+    p.see(pi, 'Follow-up → pi:main')
+    p.keys(pi, 'C-y')
+    p.see(pi, 'Follow-up: then')
+    time.sleep(2.5)
+    assert '[11,' not in drawn(), drawn()
+    Planner.go.set()
+    shows(11, '◐ working')
+    shows(7, '? no report')
+    p.until('paused again', Planner.paused.is_set)
+    Planner.go.set()
+    shows(11, '! too big', 'split it')
+    p.see(source, '1/3 done')
+    print('PASS: the clock starts when a queued step reaches Pi; no report is never done; too big comes with a split')
+
+    # Stopped by you, and taken up again in the same conversation.
+    Planner.script[:] = ['pause', 'never seen']
+    p.type(pi, 'again')
+    hand(7)
+    shows(7, '◐ working')
+    p.until('paused', Planner.paused.is_set)
+    p.keys(pi, 'F8')
+    shows(7, '■ stopped')
+    Planner.go.set()
+    p.until('released', lambda: not Planner.paused.is_set())
+    Planner.script[:] = [('blocked', 'which currency?'), ('done', 'wrong one', 'deadbeef'), 'Waiting.']
+    p.keys(pi, 'Escape', 'i', 'C-u')
+    p.type(pi, 'go on')
+    p.keys(pi, 'C-y')
+    shows(7, '! blocked', 'which currency?')
+    told('This plan was discarded, so nothing was recorded')
+    p.see(pi, 'Waiting.')
+    print('PASS: F8 stops the clock, a later report continues it; an unknown handoff is refused')
+
+    # The lead has answered, but its agents go on. The step ends when they have.
+    active = p.tmp / 'agent/active'
+    active.write_text('1')
+    Planner.script[:] = ['The agents are on it.']
+    p.type(pi, 'delegate')
+    hand(11)
+    p.see(pi, 'The agents are on it.')
+    time.sleep(5)
+    shows(11, '◐ working')
+    active.write_text('0')
+    shows(11, '? no report')
+    print('PASS: a step goes on while agents of Pi work, after Pi itself has answered')
+
+    # Finished in a tab that you left, then in a Pi that was killed.
+    Planner.script[:] = ['pause', ('done', 'finished in the background'), 'Done.']
+    p.type(pi, 'once more')
+    hand(11)
+    p.until('paused', Planner.paused.is_set)
+    p.mx('select-window', '-t', f'={p.name}:=main')
+    p.mx('select-pane', '-t', pi)
+    p.keys(pi, 'Escape', 'Space', 't', 'o')
+    second = p.until('second tab', lambda: (now := p.panes()['PI']) != pi and now)
+    p.see(second, 'INSERT')
+    Planner.go.set()
+    shows(11, '✓ done', 'finished in the background')
+    Planner.script[:] = ['pause', 'never seen']
+    p.type(second, 'last')
+    hand(7)
+    shows(7, '◐ working')
+    p.until('paused', Planner.paused.is_set)
+    subprocess.run(['kill', '-9', p.mx('display-message', '-pt', second, '#{pane_pid}')])
+    shows(7, '■ stopped')
+    Planner.go.set()
+    print('PASS: a parked tab still reports; a killed Pi does not look busy')
+
+    # Everything is there again after a restart, and gone after a discard, also for a Pi that still works.
+    p.keys(source, 'Escape', ':', 'q', 'a', '!', 'Enter')
+    p.until('exited', lambda: p.mx('display-message', '-pt', source, '#{pane_dead}') == '1')
+    p.mx('respawn-pane', '-t', source)
+    p.mx('respawn-pane', '-t', second)
+    p.ready()
+    p.until('plan is back', lambda: 'plan.md' in p.windows(source))
+    shows(3, '✓ done', 'test 1 passes')
+    shows(7, '■ stopped')
+    Planner.script[:] = ['pause', ('done', 'too late'), 'Reported.']
+    p.see(second, 'To pi:')
+    p.type(second, 'very last')
+    hand(11)
+    p.until('paused', Planner.paused.is_set)
+    shows(11, '◐ working')
+    p.keys(source, 'Escape', 'Space', 'p', 'D')
+    p.see(source, 'Pi works on step 1.3 and goes on with it.')
+    p.keys(source, 'd')
+    p.until('gone', lambda: not steps.exists() and not (folder / 'plan.md').exists())
+    Planner.go.set()
+    told('This plan was discarded, so nothing was recorded')
+    p.see(second, 'Reported.')
+    time.sleep(3)
+    assert not steps.exists() and not list(folder.glob('plan*')), list(folder.iterdir())
+    assert len(Provider.requests) > before and not p.run('git', '-C', p.root, 'status', '--porcelain')
+    print('PASS: reports survive a restart; discard removes them, and a late report does not bring them back')
+
+
 if __name__ == '__main__':
     Provider.release.set()
     with tempfile.TemporaryDirectory(prefix='sf-plan.', dir='/tmp', ignore_cleanup_errors=True) as temp:
-        with ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
+        with ThreadingHTTPServer(('127.0.0.1', 0), Planner) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             project = restore.Project(Path(temp).resolve(), server.server_port, e2e.installed_runtime(ROOT))
             try:
                 exercise(project)
                 handover(project)
+                progress(project)
             finally:
                 subprocess.run(['tmux', '-S', str(project.sock), 'kill-server'], env=project.env, capture_output=True)
                 server.shutdown()

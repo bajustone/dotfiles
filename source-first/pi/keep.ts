@@ -9,11 +9,17 @@ import type { Tray } from "./context.ts";
 
 type Kept = { version: 1; draft: string; staged: ReturnType<Tray["save"]> };
 
-function place(conversation: string) {
+/** What this task keeps while it is closed. Neovim has its own files there. */
+export function folder() {
   const lead = /^([A-Za-z0-9_-]+-[0-9a-f]{12})\/([a-z][a-z0-9_-]{0,31})$/.exec(process.env.SOURCE_FIRST_LEAD ?? "");
-  if (!lead || !/^[a-zA-Z0-9_-]{1,128}$/.test(conversation)) return;
+  if (!lead) return;
   const base = process.env.XDG_STATE_HOME;
-  const dir = join(base && isAbsolute(base) ? base : join(homedir(), ".local/state"), "source-first/restore", lead[1] + "." + lead[2]);
+  return join(base && isAbsolute(base) ? base : join(homedir(), ".local/state"), "source-first/restore", lead[1] + "." + lead[2]);
+}
+
+function place(conversation: string) {
+  const dir = folder();
+  if (!dir || !/^[a-zA-Z0-9_-]{1,128}$/.test(conversation)) return;
   return { dir, file: join(dir, "pi-" + conversation + ".json") };
 }
 

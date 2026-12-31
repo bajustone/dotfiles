@@ -7,8 +7,9 @@ local function busy()
   return pending
 end
 
-local function send(request, done)
-  if busy() then return end
+-- failed: called when Pi did not take it, or may not have.
+local function send(request, done, failed)
+  if busy() then return failed and failed() end
   -- A native TUI can launch a separate --embed child for the editor core.
   request.pid, request.parent = vim.fn.getpid(), vim.uv.os_getppid()
   if request.text and (#request.text > 32768 or request.text:find('%z')) then
@@ -24,6 +25,7 @@ local function send(request, done)
     finish(result)
     local ok = result.code == 0
     if ok and done then return done(vim.json.decode(result.stdout, { luanil = { object = true } })) end
+    if not ok and failed then failed() end
     local message = vim.trim((ok and result.stdout or result.stderr) or '')
     if message == '' then message = 'Request timed out; check Pi before retrying' end
     vim.notify('Pi: ' .. message, ok and vim.log.levels.INFO or vim.log.levels.WARN)
