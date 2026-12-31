@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 
 export const KINDS = [
   // Requests from Neovim
-  "code", "patch", "location", "path", "inspect", "hold", "release", "places", "engine", "model", "effort", "focus",
+  "code", "patch", "plan", "location", "path", "inspect", "hold", "release", "places", "engine", "model", "effort", "focus",
   // Why a session started or ended
   "startup", "quit", "reload", "new", "resume", "fork",
   // Tools and dialogs

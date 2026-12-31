@@ -152,7 +152,9 @@ async function send({ endpoint, ...request }: Request) {
   }
   const cwd = checkout(root, task, worktrees, process.env, false);
   const control = reads.has(kind) || settings.has(kind);
-  if (!control) {
+  // A plan is kept outside the checkout. Its text comes along, and its place is not told.
+  if (kind === "plan") delete request.path;
+  else if (!control) {
     const path = request.path;
     requireThat(
       path &&

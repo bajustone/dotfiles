@@ -443,10 +443,11 @@ function attached(text: string): { said: string; items: Attachment[] } | undefin
   let rest = text.slice(at).trimStart().slice(ATTACHED.length);
   const items: Attachment[] = [];
   while (rest) {
-    const head = /^(Reference|Snapshot|Patch): ([^\n]+)(?:\n|$)/.exec(rest);
+    const head = /^(Reference|Snapshot|Patch|Plan step|Plan): ([^\n]+)(?:\n|$)/.exec(rest);
     if (!head) return;
     rest = rest.slice(head[0].length);
-    const item: Attachment = { kind: { Reference: "path", Snapshot: "code", Patch: "patch" }[head[1]]!, label: head[2] };
+    const item: Attachment = { kind: { Reference: "path", Snapshot: "code", Patch: "patch", "Plan step": "step", Plan: "plan" }[head[1]]!, label: head[2] };
+    if (head[1].startsWith("Plan")) rest = rest.replace(/^[^`\n][^\n]*\n/, ""); // what Pi should do with it
     if (head[1] !== "Reference") {
       const fence = /^(`{3,})(?:diff)?(?=\n)/.exec(rest);
       const end = fence ? rest.indexOf("\n" + fence[1], fence[0].length) : -1;
@@ -512,11 +513,13 @@ class You implements Component {
     if (parts && !this.open) {
       fold = lines.length;
       for (const { kind, label, lines: n } of parts.items) {
-        const [, file, state] = /^(.*?)( \(.*\))?$/.exec(clean(label))!;
+        const planned = kind === "step" || kind === "plan";
+        const [, file, state] = planned ? ["", clean(label), ""] : /^(.*?)( \(.*\))?$/.exec(clean(label))!;
         const space = room - 3 - kind.length - 2 - visibleWidth(state ?? "");
         const size = n ? "  " + count(n, "line") : "";
         const fits = space - size.length >= Math.min(12, visibleWidth(file));
-        const shown = tail(file, fits ? space - size.length : space), name = shown.lastIndexOf("/") + 1;
+        const wide = fits ? space - size.length : space;
+        const shown = planned ? truncateToWidth(file, wide, "…") : tail(file, wide), name = planned ? 0 : shown.lastIndexOf("/") + 1;
         lines.push(fg("muted", CLIP + "  " + kind + "  " + shown.slice(0, name)) + fg("text", shown.slice(name)) + fg("muted", (state ?? "") + (fits ? size : "")));
       }
     }

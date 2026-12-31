@@ -34,6 +34,9 @@ local function share(kind, visual)
   if busy() then return end
   local request = { kind = kind }
   if kind ~= 'focus' then
+    if vim.b.sf_plan then
+      return vim.notify('Plan: Space pr stages this step, Space pR all of it', vim.log.levels.WARN)
+    end
     request.path = vim.api.nvim_buf_get_name(0)
     if vim.bo.buftype ~= '' or request.path == '' then
       return vim.notify('Pi: open a named source buffer first', vim.log.levels.WARN)

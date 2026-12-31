@@ -1,4 +1,4 @@
-"""The plan of a task: it opens in its own tab, saves itself, comes back, and leaves nothing once discarded."""
+"""The plan of a task: it opens in its own tab, saves itself, comes back, leaves nothing once discarded, and is handed to Pi one step at a time."""
 from http.server import ThreadingHTTPServer
 import importlib.util
 import json
@@ -158,6 +158,89 @@ def exercise(p):
     print('PASS: discard asks, then leaves no copy, also after opening the project again')
 
 
+def handover(p):
+    # A plan with things that look like steps but are not.
+    source, pi = p.ready()
+    lines = ['# Refund retries', 'Objective: no refund is lost', '', '```', '## 9.9 not a step', '```', '',
+             '## 1.1 Retry failed refunds', 'Result: tried up to 5 times', '**Done when:**', '- retry tests pass', '```md', '## 8.8 an example', '```', '',
+             '## 1.2 Wire in/out charges', 'Result: ', 'Done when: ', '',
+             '## Later', 'secret idea']
+    p.do(source, 'call setline(1, ' + json.dumps(lines) + ')', '10')
+    text = lambda: p.ask(source, 'json_encode(getline(1,"$"))')
+    before = text(), p.ask(source, 'json_encode([getpos("."),undotree().seq_cur,getreg("\\"")])')
+
+    def leader(*keys):
+        p.keys(source, 'Escape', 'Space', *keys)
+
+    leader('p', 'r')
+    p.see(pi, 'STEP  1.1 Retry failed refunds', '1 staged')
+    assert before == (text(), p.ask(source, 'json_encode([getpos("."),undotree().seq_cur,getreg("\\"")])'))
+    p.keys(pi, 'Escape', 'i')
+    p.type(pi, 'go ahead')
+    p.keys(pi, 'S-Enter')
+    p.see(pi, 'Do only this step', 'no refund is lost', 'tried up to 5 times')
+    assert '1.2 Wire' not in p.screen(pi) and 'secret idea' not in p.screen(pi), p.screen(pi)
+    p.keys(pi, 'Escape')
+    assert not Provider.requests
+    print('PASS: Space pr stages one step with the title and objective, changes nothing in the plan and sends nothing')
+
+    # What is not ready is refused, with the reason.
+    for row, change, said in [
+        (17, None, 'step 1.2 has no "Result:" yet'),
+        (17, 'Result: charges retry', 'step 1.2 has no "Done when:" yet'),
+        (16, '## 1.2', 'step 1.2 has no name yet'),
+        (16, '## 1.1 Again', 'more than one step is numbered 1.1'),
+        (21, None, 'no step here'),
+        (18, '```', 'the code block on line 18 has no end'),
+    ]:
+        p.do(source, 'messages clear', str(row))
+        if change:
+            p.do(source, f'call setline({row}, {json.dumps(change)})')
+        leader('p', 'r')
+        p.until(said, lambda: said in p.ask(source, 'execute("messages")'), 6)
+        if row == 16:
+            p.do(source, 'call setline(16, "## 1.2 Wire in/out charges")')
+    p.do(source, 'call setline(18, "Done when: ")', 'messages clear')
+    leader('p', 'a')
+    p.until('pointed to pr', lambda: 'Space pr stages' in p.ask(source, 'execute("messages")'))
+    assert '1 staged' in p.screen(pi)
+    print('PASS: a step without a name, result or check, a double number and an open code block are refused')
+
+    # Changed before sending: one copy, the newer one. The whole plan is separate, also with the plan hidden.
+    p.do(source, 'call setline(9, "Result: tried up to 7 times")', '9')
+    leader('p', 'r')
+    p.until('replaced', lambda: 'Replaced the staged step 1.1' in p.ask(source, 'execute("messages")'))
+    leader('p', 'n')
+    leader('p', 'R')
+    p.see(pi, 'STEP  1.1 Retry failed refunds', 'PLAN  Refund retries', '2 staged')
+    p.keys(pi, 'F6')
+    p.see(pi, 'Staged source', 'step', 'plan')
+    p.keys(pi, 'd', 'Escape')
+    p.see(pi, '1 staged')
+    p.keys(pi, 'C-y')
+    p.until('sent', lambda: Provider.requests)
+    sent = [m for m in Provider.requests[0]['messages'] if m['role'] == 'user'][-1]['content']
+    sent = sent if isinstance(sent, str) else ''.join(part.get('text', '') for part in sent)
+    step = '\n'.join([*lines[:6], '', *lines[7:8], 'Result: tried up to 7 times', *lines[9:14]])
+    assert sent == ('go ahead\n\n[Source context]\n\nPlan step: 1.1 Retry failed refunds\nDo only this step, then stop and report what its '
+                    '“Done when” check showed. If it is too big or unclear, stop and say so.\n````\n' + step + '\n````'), sent
+    p.see(pi, 'step  1.1 Retry failed refunds', 'Completed in the background.')
+    assert len(Provider.requests) == 1
+    print('PASS: Pi receives exactly the newest text of that step; restaging replaces, F6 removes, the chat folds it')
+
+    # Staged but not sent, then Pi exits: the plan file stays the only copy.
+    leader('p', 'R')
+    p.see(pi, 'PLAN  Refund retries')
+    p.keys(pi, 'Escape', 'i')
+    p.type(pi, 'unsent words')
+    p.see(pi, 'unsent words')
+    p.close('The rest comes back')
+    kept = list((p.tmp / f'state/source-first/restore/{p.name}.main').glob('pi-*.json'))
+    assert kept and 'unsent words' in kept[0].read_text() and 'secret idea' not in kept[0].read_text(), kept
+    assert not p.run('git', '-C', p.root, 'status', '--porcelain')
+    print('PASS: a staged plan leaves no copy when Pi exits; the draft itself is kept')
+
+
 if __name__ == '__main__':
     Provider.release.set()
     with tempfile.TemporaryDirectory(prefix='sf-plan.', dir='/tmp', ignore_cleanup_errors=True) as temp:
@@ -166,6 +249,7 @@ if __name__ == '__main__':
             project = restore.Project(Path(temp).resolve(), server.server_port, e2e.installed_runtime(ROOT))
             try:
                 exercise(project)
+                handover(project)
             finally:
                 subprocess.run(['tmux', '-S', str(project.sock), 'kill-server'], env=project.env, capture_output=True)
                 server.shutdown()

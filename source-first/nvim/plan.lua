@@ -8,6 +8,7 @@ local file = dir and dir .. '/plan.md'
 local group = api.nvim_create_augroup('SourceFirstPlan', { clear = true })
 local start = { '# ', '', '## 1.1 ', 'Result: ', 'Done when: ', 'Not included: ' }
 
+-- Keep these short: Neovim waits for Enter after a message that does not fit on one row.
 local function warn(text) vim.notify('Plan: ' .. text, vim.log.levels.WARN) end
 
 local function buffer()
@@ -79,6 +80,84 @@ local function open()
   if fresh then api.nvim_win_set_cursor(0, { 1, #start[1] - 1 }) end
 end
 
+-- A step is a heading such as "## 1.1 Retry failed refunds", up to the next heading of its size or larger.
+-- What comes before the first of those is the title and the objective. Code blocks can hold anything.
+local function parse(lines)
+  local plan, fence, step, intro = { steps = {}, intro = #lines }, nil, nil, true
+  for i, line in ipairs(lines) do
+    local mark = line:match('^ ? ? ?(```+)[^`]*$') or line:match('^ ? ? ?(~~~+)')
+    if fence then
+      if mark and mark:sub(1, 1) == fence:sub(1, 1) and #mark >= #fence and line:match('^[ `~]+%s*$') then
+        fence, plan.unclosed = nil, nil
+      end
+    elseif mark then
+      fence, plan.unclosed = mark, i
+    else
+      local level, text = line:match('^(##?)%s+(.-)%s*$')
+      if level and (level == '##' or not intro) then
+        if intro then intro, plan.intro = false, i - 1 end
+        if step then step.last = i - 1 end
+        local number, title = text:match('^(%d[%d.]*)%s*(.*)$')
+        step = level == '##' and number and { first = i, last = #lines, number = (number:gsub('%.+$', '')), title = title } or nil
+        if step then table.insert(plan.steps, step) end
+      elseif level and not plan.title and text ~= '' then plan.title = text end
+    end
+  end
+  return plan
+end
+
+local fields = { result = true, ['done when'] = true, ['not included'] = true }
+-- Whether something is written after "Result:", on that line or below it.
+local function filled(lines, step, name)
+  local inside = false
+  for i = step.first + 1, step.last do
+    local label, rest = lines[i]:match('^[%s%*_%-]*(%a[%a ]-)[%*_]*:[%*_]*%s*(.*)$')
+    if label and fields[label:lower()] then
+      inside = label:lower() == name
+      if inside and rest ~= '' then return true end
+    elseif inside and lines[i]:find('%S') then return true end
+  end
+  return false
+end
+
+local function stage(name, lines, step)
+  local text = (table.concat(lines, '\n'):gsub('%s+$', ''))
+  if #text > 32768 then return warn('that is more than 32 KiB. Pi needs a shorter one') end
+  SourceFirstPi.send({ kind = 'plan', name = fn.strcharpart(name, 0, 120), step = step, text = text })
+end
+
+-- The step under the cursor, with the title and objective. Never the other steps.
+local function stage_step()
+  if not vim.b.sf_plan then return warn('put the cursor in a step first. Space pn opens the plan') end
+  local lines, row, found = api.nvim_buf_get_lines(0, 0, -1, false), fn.line('.'), nil
+  local plan = parse(lines)
+  local count = {}
+  for _, step in ipairs(plan.steps) do
+    count[step.number] = (count[step.number] or 0) + 1
+    if row >= step.first and row <= step.last then found = step end
+  end
+  if plan.unclosed and (not found or plan.unclosed >= found.first and plan.unclosed <= found.last) then
+    return warn('the code block on line ' .. plan.unclosed .. ' has no end')
+  end
+  if not found then return warn('no step here. One starts like "## 1.1 Retry refunds"') end
+  local name = 'step ' .. found.number
+  if count[found.number] > 1 then return warn('more than one step is numbered ' .. found.number) end
+  if found.title == '' then return warn(name .. ' has no name yet') end
+  if not filled(lines, found, 'result') then return warn(name .. ' has no "Result:" yet') end
+  if not filled(lines, found, 'done when') then return warn(name .. ' has no "Done when:" yet') end
+  local part = vim.list_slice(lines, 1, plan.intro)
+  while part[#part] and not part[#part]:find('%S') do table.remove(part) end
+  if #part > 0 then table.insert(part, '') end
+  stage(found.number .. ' ' .. found.title, vim.list_extend(part, vim.list_slice(lines, found.first, found.last)), found.number)
+end
+
+local function stage_plan()
+  local buf = buffer()
+  local lines = buf and api.nvim_buf_get_lines(buf, 0, -1, false) or file and uv.fs_stat(file) and fn.readfile(file)
+  if not lines or vim.deep_equal(lines, start) or not table.concat(lines):find('%S') then return warn('there is nothing in it yet') end
+  stage(parse(lines).title or 'Untitled plan', lines)
+end
+
 local function discard()
   local buf = buffer()
   if not (buf and vim.bo[buf].modified) and not (file and uv.fs_stat(file)) then return warn('this task has none') end
@@ -99,5 +178,7 @@ local function discard()
 end
 
 vim.keymap.set('n', '<leader>pn', open, { desc = 'Plan: open or hide' })
+vim.keymap.set('n', '<leader>pr', stage_step, { desc = 'Plan: stage this step' })
+vim.keymap.set('n', '<leader>pR', stage_plan, { desc = 'Plan: stage all of it' })
 vim.keymap.set('n', '<leader>pD', discard, { desc = 'Plan: discard' })
 return M

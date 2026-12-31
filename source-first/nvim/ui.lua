@@ -431,7 +431,8 @@ local function keys(mode)
     elseif mode == 'n' then
       if vim.b.sf_conflict == 1 then key('Space gu compare draft', 'SfAsk')
       elseif vim.bo.modified and not plan then key('Space ww save', 'SfAsk') end
-      if plan then key('Space pn hide plan', 'SfHintPi') end
+      if plan and vim.env.SOURCE_FIRST_PAIR then key('Space pr step to Pi', 'SfHintPi') end
+      if plan then key('Space pn hide plan') end
       if (vim.b.sf_landed or '') ~= '' then key(']e next change', 'SfNew'); key('Esc seen')
       elseif vim.g.sf_review then key('Space gd changes') end
       if paired then key('Space pa line to Pi', 'SfHintPi') end

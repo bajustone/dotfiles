@@ -2,9 +2,10 @@
 export type ContextRequest = {
   token: string; source: string; target: string; pid: number;
   project: string; task: string; window: string; cwd: string;
-  kind: "code" | "patch" | "location" | "path" | "inspect" | "hold" | "release" | "places" | "engine" | "model" | "effort";
+  kind: "code" | "patch" | "plan" | "location" | "path" | "inspect" | "hold" | "release" | "places" | "engine" | "model" | "effort";
   path?: string; modified?: boolean;
   first?: number; last?: number; text?: string; side?: string; clipped?: boolean;
+  name?: string; step?: string; // a plan: what to call it, and the number of the one step it holds
   provider?: string; id?: string; level?: string;
   version?: number; ticket?: string;
   op?: string; // the same action in both logs

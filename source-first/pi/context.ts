@@ -7,11 +7,18 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { log, validOp } from "./log.ts";
 import { binding, sides as justify, tail, type View } from "./modal.ts";
 
-type Item = { name: string; label: string; body: string; sample?: string };
+type Item = { name: string; label: string; body: string; sample?: string; plan?: string };
+
+// Sent with a plan, and shown in the preview like the rest.
+const rules = {
+  step: "Do only this step, then stop and report what its “Done when” check showed. If it is too big or unclear, stop and say so.",
+  plan: "This is the current plan, to discuss. Do not start a step until you are asked to.",
+};
+const unprintable = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 
 // What a patch compares. The line numbers in its label belong to the right-hand side.
 const sides: Record<string, string> = {
@@ -19,9 +26,26 @@ const sides: Record<string, string> = {
   asked: "before your message → now", review: "review checkpoint → now",
 };
 
+// Delimit literal text even when it contains Markdown fences.
+function quoted(text: unknown, language = "") {
+  if (typeof text !== "string" || Buffer.byteLength(text) > 32768 || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) throw Error();
+  const fence = "`".repeat(Math.max(3, ...Array.from(text.matchAll(/`+/g), m => m[0].length + 1)));
+  const sample = text.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+  return { block: [fence + language, text, fence].join("\n"), sample: sample || "(blank)" };
+}
+
+function planFor(r: Request): Item {
+  const { name, step } = r;
+  if (typeof name !== "string" || !name.trim() || name.length > 512 || unprintable.test(name) ||
+      step !== undefined && (typeof step !== "string" || !/^\d[\d.]{0,31}$/.test(step))) throw Error();
+  const { block, sample } = quoted(r.text);
+  return { name, label: name, sample, plan: step === undefined ? "plan" : "step " + step,
+    body: [(step === undefined ? "Plan: " : "Plan step: ") + name, step === undefined ? rules.plan : rules.step, block].join("\n") };
+}
+
 function itemFor(r: Request): Item {
-  if (typeof r.path !== "string" || r.path.length > 1024 ||
-      /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(r.path) ||
+  if (r.kind === "plan") return planFor(r);
+  if (typeof r.path !== "string" || r.path.length > 1024 || unprintable.test(r.path) ||
       r.path.split("/").some(p => ["", ".", "..", ".git"].includes(p))) throw Error();
   let label = r.path;
   if (r.kind !== "path") {
@@ -36,13 +60,9 @@ function itemFor(r: Request): Item {
     label += " (" + sides[r.side] + (r.clipped ? ", patch cut short" : "") + ")";
   } else if (r.modified) label += r.kind === "code" ? " (unsaved)" : " (disk only; buffer modified)";
   if (r.kind === "path" || r.kind === "location") return { name, label, body: "Reference: " + label };
-  if ((r.kind !== "code" && r.kind !== "patch") || typeof r.text !== "string" || Buffer.byteLength(r.text) > 32768 ||
-      /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(r.text)) throw Error();
-  // Delimit literal snippets even when they contain Markdown fences.
-  const fence = "`".repeat(Math.max(3, ...Array.from(r.text.matchAll(/`+/g), m => m[0].length + 1)));
-  const sample = r.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
-  return { name, label, body: [(r.kind === "patch" ? "Patch: " : "Snapshot: ") + label,
-    fence + (r.kind === "patch" ? "diff" : ""), r.text, fence].join("\n"), sample: sample || "(blank)" };
+  if (r.kind !== "code" && r.kind !== "patch") throw Error();
+  const { block, sample } = quoted(r.text, r.kind === "patch" ? "diff" : "");
+  return { name, label, body: (r.kind === "patch" ? "Patch: " : "Snapshot: ") + label + "\n" + block, sample };
 }
 
 export class Tray {
@@ -53,7 +73,8 @@ export class Tray {
   get count() { return this.items.length; }
   clear() { this.generation++; this.items = []; this.open = false; this.selected = 0; }
 
-  save() { return this.items; }
+  /** For after a restart. The plan has its own file, and discarding it must leave no copy here. */
+  save() { return this.items.filter(i => i.plan === undefined); }
   load(items: unknown) {
     if (!Array.isArray(items) || this.count) return;
     for (const i of items) if ([i?.name, i?.label, i?.body, i?.sample ?? ""].every(v => typeof v === "string")) this.append(i);
@@ -61,14 +82,17 @@ export class Tray {
 
   append(item: Item) {
     if (this.items.some(i => i.body === item.body)) return "Already staged";
-    if (this.count >= 8 || Buffer.byteLength(this.payload("") + "\n\n" + item.body) > 65536) return undefined;
-    this.items.push(item);
-    return "Staged " + this.count;
+    // A step that you changed and staged again takes the place of its older text.
+    const old = item.plan === undefined ? -1 : this.items.findIndex(i => i.plan === item.plan);
+    const items = old < 0 ? [...this.items, item] : this.items.with(old, item);
+    if (items.length > 8 || Buffer.byteLength(this.payload("", items)) > 65536) return undefined;
+    this.items = items;
+    return old < 0 ? "Staged " + this.count : "Replaced the staged " + item.plan;
   }
 
-  payload(text: string) {
-    if (!this.count) return text;
-    return [text, "[Source context]", ...this.items.map(i => i.body)].filter(Boolean).join("\n\n");
+  payload(text: string, items = this.items) {
+    if (!items.length) return text;
+    return [text, "[Source context]", ...items.map(i => i.body)].filter(Boolean).join("\n\n");
   }
 
   /** Inside the draft, newest last. Keep the name and any safety marks at its end. */
@@ -79,11 +103,11 @@ export class Tray {
     const rows = hidden && limit > 1 ? [fg("muted", "… " + hidden + " more")] : [];
     for (const item of this.items.slice(hidden)) {
       // Never trade a filename or a disk/draft warning for the item count.
-      const short = item.label.slice(item.name.lastIndexOf("/") + 1);
+      const short = item.plan ? item.label : item.label.slice(item.name.lastIndexOf("/") + 1);
       if (!rows.length && visibleWidth(short) + count.length + 7 > width) rows.push("");
       const room = Math.max(1, width - 6 - (rows.length ? 0 : count.length + 1));
-      const kind = item.sample ? fg("accent", "CODE") : fg("toolTitle", "PATH");
-      const name = visibleWidth(item.label) <= room ? item.label : short;
+      const kind = item.plan ? fg("accent", item.plan === "plan" ? "PLAN" : "STEP") : item.sample ? fg("accent", "CODE") : fg("toolTitle", "PATH");
+      const name = visibleWidth(item.label) <= room ? item.label : item.plan ? truncateToWidth(short, room, "…") : short;
       if (visibleWidth(name) <= room) rows.push(kind + "  " + fg("text", name));
       else {
         rows.push(kind + "  " + fg("text", tail(item.name, room)));
@@ -99,8 +123,8 @@ export class Tray {
     return {
       title: "Staged source", about: this.count + (this.count === 1 ? " item" : " items"),
       rows: this.items.map(item => ({
-        path: true, title: item.label, detail: item.sample ?? "Reference only · no file contents",
-        status: item.sample ? "code" : "path", color: item.sample ? "accent" : "toolTitle",
+        path: !item.plan, title: item.label, detail: item.sample ?? "Reference only · no file contents",
+        status: item.plan ? item.plan.split(" ")[0] : item.sample ? "code" : "path", color: item.sample ? "accent" : "toolTitle",
       })),
       selected: this.selected, pick: index => { this.selected = index; },
       hint: fg("muted", "Goes with your next message"), keys: [binding(ctx.ui.theme, "↑ ↓ move"), binding(ctx.ui.theme, "d remove")],

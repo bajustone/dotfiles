@@ -290,6 +290,7 @@ Use a **new task or project window** after installing the current adapter. Both 
 | `Space pb` in a patch or the changes list | Stage that file's path. |
 | `Space pm` / `Space pe` | Choose the model / effort for the paired conversation, without leaving the source. |
 | `Space pn` / `Space pD` | Open or hide / discard [this task's plan](#plan-a-big-task). |
+| `Space pr` / `Space pR` | Stage one step / all of the plan. |
 | `Space pi` | Explicitly focus the paired Pi. Use `Ctrl-H/J/K/L` to return toward the source pane. |
 
 Try `V j j` → `Space pa`. The cursor, selection, registers and disk file stay put. Pi shows a staged count beside the untouched draft. **No message is sent.** Check the task and session suffix in Neovim's acknowledgement against Pi's review screen. In Pi:
@@ -316,7 +317,19 @@ The bridge uses an owner-only Unix socket directory and checks the tmux roles, l
 - **It saves itself** about two seconds after a change, and when you hide it, quit, close the project or press `Ctrl-S R`. `:qa!` keeps it too. It comes back with the project, also after a crash.
 - **It is never in your repository.** It is a private file, `plan.md`, in the task's folder under `$XDG_STATE_HOME/source-first/restore/`. Each task has its own.
 - **Discard asks first and cannot be undone.** It deletes the file and leaves no recovery or undo file. Text that you yanked stays in the clipboard and the registers, and what you sent to Pi stays in its conversation.
-- Pi does not see the plan by itself.
+- Pi does not see the plan by itself. You hand it over:
+
+| In the plan | Action |
+| --- | --- |
+| `Space pr` | Stage **the step under the cursor**, with the plan's title and objective: everything above the first step. No other step is included. |
+| `Space pR` | Stage the whole plan, to discuss it. Works from any buffer. |
+
+A step is a heading with a number, such as `## 1.1 Retry failed refunds`, up to the next heading of its size. Use a heading without a number, such as `## Later`, for what you have not split up yet.
+
+- **Nothing is sent.** In Pi, `Shift-Enter` previews exactly what it will get, `Alt-Enter` does so for a follow-up while Pi works, and `F6` removes a staged step. One added line tells Pi to do only this step, report its check and stop.
+- **A step needs a name, a `Result:` and a `Done when:`** before it can be staged. `Not included:` is optional.
+- The copy is frozen, so go on writing. If you stage a step again before sending it, the new text takes the place of the old.
+- Staged plan text is not kept when Pi exits or reloads. Stage it again. Discarding the plan does not take a staged step out of an open Pi; use `F6`.
 
 ## Open what Pi mentions
 
