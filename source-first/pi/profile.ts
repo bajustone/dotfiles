@@ -2,6 +2,7 @@
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type AutocompleteItem, decodePrintableKey, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { ModalEditor } from "../package/index.ts";
+import { pasteNewest } from "./clipboard.ts";
 import { listen, Tray } from "./context.ts";
 import { Agents, observe } from "./agents.ts";
 import { mentioned, named, Places, show, visit } from "./places.ts";
@@ -585,7 +586,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       editor.setNotifyFn((message) => ctx.ui.notify(message, "warning"));
       editor.setQuitFn(() => ctx.shutdown());
       editor.setClipboardMirrorPolicy("never");
-      editor.setClipboardReadFn(() => editor.getRegister());
+      pasteNewest(editor);
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
       const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tabs, tui, kb);

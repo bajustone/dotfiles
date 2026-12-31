@@ -175,7 +175,7 @@ Yanks put plain text in the clipboard and in the Pi prompt register (`p` in prom
 | Keys in the lead Pi prompt | Action |
 | --- | --- |
 | `Esc` / `i`, `a`, `A` | Dismiss suggestions first, then Normal / Insert. Repeated Esc does not interrupt a run. |
-| `h j k l`, `w b`, `ciw`, `dd`, `u`, `v`, `y`, `p` | Vim motions, changes, undo, selection and the prompt-local register. No OS clipboard mirroring. Paste terminal text in Insert. |
+| `h j k l`, `w b`, `ciw`, `dd`, `u`, `v`, `y`, `p` | Vim motions, changes, undo, selection and paste. `p` pastes whichever is newer: the system clipboard, such as a yank in Neovim, or your last yank or delete here. These do not go to the system clipboard. |
 | Insert `Enter` / native `Ctrl-J` | New line. With suggestions, Enter accepts a completion without sending. If a pane is below, `Ctrl-J` moves there; use `Ctrl-S Ctrl-J` to send the native key. |
 | `/`, `@` | Commands and paths. Keep typing to filter; Enter completes the choice without submitting. |
 | Insert `Ctrl-Y` | Send the draft and any staged source now, without preview or accepting a suggestion. During a run, this steers. |

@@ -36,12 +36,13 @@ look.TURNS['› Letters'] = ([], 'π is a letter, and here π is text.\n\n› ty
 # The real clipboard belongs to whoever runs this.
 look.EXTENSION = look.EXTENSION.replace('export default function (pi) {', """
 import { getNativeClipboard } from "@earendil-works/pi-tui";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 const native = getNativeClipboard(), home = process.env.HOME;
 if (process.platform === "linux") process.env.WAYLAND_DISPLAY = "source-first-test";
 if (native) native.setText = async text => {
   if (existsSync(home + "/no-clipboard")) throw new Error("no clipboard");
   writeFileSync(home + "/clipboard", text);
+  appendFileSync(home + "/changes", "+");
 };
 export default function (pi) {""")
 
@@ -55,8 +56,14 @@ class Reading(look.Stage):
         for name in ('pbcopy', 'wl-copy', 'xclip', 'xsel', 'termux-clipboard-set'):
             command = tools / name
             command.write_text('#!/bin/sh\n[ ! -f "$HOME/no-clipboard" ] || exit 1\n'
-                               'exec cat > "$HOME/clipboard"\n')
+                               'printf + >> "$HOME/changes"\nexec cat > "$HOME/clipboard"\n')
             command.chmod(0o755)
+        # Reading is stubbed too: p must not paste what the person who runs this has copied.
+        for name in ('pbpaste', 'wl-paste'):
+            (tools / name).write_text('#!/bin/sh\nprintf r >> "$HOME/reads"\ncat "$HOME/clipboard" 2>/dev/null\n')
+        (tools / 'osascript').write_text('#!/bin/sh\nprintf s >> "$HOME/stamps"\ncat "$HOME/changes" 2>/dev/null; echo\n')
+        for name in ('pbpaste', 'wl-paste', 'osascript'):
+            (tools / name).chmod(0o755)
         path, os.environ['PATH'] = os.environ['PATH'], f'{tools}:{os.environ["PATH"]}'
         try:
             super().__init__(tmp, port)
@@ -66,6 +73,12 @@ class Reading(look.Stage):
     @property
     def clip(self):
         return self.tmp / 'home/clipboard'
+
+    def copy(self, text):
+        """Something else copies, such as a yank in Neovim."""
+        self.clip.write_text(text)
+        with open(self.tmp / 'home/changes', 'a') as changes:
+            changes.write('+')
 
     def yank(self, *keys):
         self.clip.unlink(missing_ok=True)
@@ -189,6 +202,37 @@ def exercise(s):
     (s.tmp / 'home/no-clipboard').unlink()
     print('PASS: Visual, lines, counts of what is selected, p in the message, no clipboard')
 
+    # In the message p pastes what is newest: what was copied elsewhere, or the last change here.
+    def pastes(expected, *keys):
+        s.keys(*keys)
+        s.wait(expected)
+    s.keys('Escape')
+    s.copy('from Neovim 漢字')
+    pastes('my draftfrom Neovim 漢字', '$', 'p')
+    s.keys('u')
+    s.gone('from Neovim')
+    pastes('my dratf', '$', 'h', 'x', 'p')  # at once, before the clipboard was looked at
+    time.sleep(.6)
+    pastes('my dratff', '$', 'p')  # and later: this delete is newer than the copy
+    assert s.clip.read_text() == 'from Neovim 漢字', 'a delete left Pi'
+    if sys.platform == 'darwin':
+        s.copy('from Neovim 漢字')  # the same text again is still newer
+        pastes('my dratfffrom Neovim 漢字', '$', 'p')
+        s.keys('u')
+    s.copy('')  # an image, for example: there is no text to paste
+    pastes('my dratfff', '$', 'p') if sys.platform == 'darwin' else None
+    looked = (s.tmp / 'home/stamps')
+    before = len(looked.read_text()) if looked.exists() else 0
+    s.keys(*'xxxx')
+    time.sleep(.6)
+    assert not looked.exists() or len(looked.read_text()) <= before + 4
+    s.keys('c', 'c')
+    s.mx('send-keys', '-t', s.pane, '-l', 'my draft')
+    s.wait('my draft')
+    s.keys('Escape')
+    print('PASS: p pastes the newest of the clipboard and your own change; deletes stay in Pi')
+    s.keys('Space', 'c')
+
     s.keys('g', 'g', '/')
     s.mx('send-keys', '-t', s.pane, '-l', 'receipt')
     s.wait('/receipt', '1 of 4')
@@ -296,7 +340,7 @@ def exercise(s):
     s.wait('CHAT')
     s.keys('i')
     s.wait('INSERT')
-    s.keys('BSpace', 't')
+    s.keys('End', 'BSpace', 't')
     s.wait('my draft')
     print('PASS: calls open in place, pop-ups above it, focus, i goes on writing')
 

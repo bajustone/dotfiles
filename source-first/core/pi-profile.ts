@@ -38,6 +38,7 @@ export const SESSIONS = [
 // keep working after a dotfiles update or rollback.
 const adapter = [
   "profile",
+  "clipboard",
   "context",
   "agents",
   "activity",
