@@ -28,8 +28,9 @@ function _G.SourceFirstPreviewTitle()
   path = SourceFirstClip(path, room, true)
   local slash = path:match('^.*()/') or 0
   local name = row.symbol and fn.strdisplaywidth(path .. ' › ' .. row.symbol) <= room and ' › ' .. literal(row.symbol) or ''
-  -- Never drawn as the pane with the keys: they stay in the list.
-  return '%#SfNote#  ' .. owner .. literal(path:sub(1, slash)) .. '%#SfPreviewAt#' .. literal(path:sub(slash + 1)) .. '%#SfNote#' .. name
+  -- Not drawn as the pane with the keys while they are in the list.
+  local on = SourceFirstFocused(p.win) and '%#SfEdge#▍%#SfNote# ' or '%#SfNote#  '
+  return on .. owner .. literal(path:sub(1, slash)) .. '%#SfPreviewAt#' .. literal(path:sub(slash + 1)) .. '%#SfNote#' .. name
     .. '%=  ' .. only .. '%#SfPreviewAt#' .. at .. '%#SfNote#' .. file .. '  '
 end
 
@@ -50,10 +51,11 @@ end
 
 local function place(p)
   local bar = vim.wo[p.host].winbar ~= '' and 1 or 0
-  local config = { relative = 'win', win = p.host, row = -bar, col = 0, width = api.nvim_win_get_width(p.host), height = fn.winheight(p.host) + bar }
+  local config = { relative = 'win', win = p.host, row = -bar, col = 0, width = api.nvim_win_get_width(p.host), height = fn.winheight(p.host) + bar,
+    focusable = p.all.owner ~= nil } -- your own file is in the window below; another worktree's is only here
   if p.win and api.nvim_win_is_valid(p.win) then return api.nvim_win_set_config(p.win, config) end
   p.win = api.nvim_open_win(p.buf, false, vim.tbl_extend('error', config, {
-    style = 'minimal', border = 'none', focusable = false, zindex = 20, noautocmd = true,
+    style = 'minimal', border = 'none', zindex = 20, noautocmd = true,
   }))
   for option, value in pairs({
     winbar = '%{%v:lua.SourceFirstPreviewTitle()%}', statuscolumn = '%{%v:lua.SourceFirstPreviewColumn()%}', number = true, wrap = false,
@@ -152,6 +154,7 @@ local function show(host, root, all, at)
   p.all, p.at, p.row = all, at, row
   if not same then load(p, row.file) end
   place(p)
+  vim.wo[p.win].cursorline = false
   api.nvim_buf_clear_namespace(p.buf, ns, 0, -1)
   local h = row.hunk
   p.mine = nil
@@ -184,6 +187,24 @@ end
 function M.show(host, root, all, at)
   -- Suppress BufNew and Syntax too, not just the events of opening a window.
   vim._with({ noautocmd = true, keepalt = true, keepjumps = true }, function() show(host, root, all, at) end)
+end
+
+-- The code of another worktree can be entered, with a key or the mouse, to search, select and yank.
+-- down goes back to the list, up to your own file.
+function M.open(down, up)
+  local p = shown
+  if not p or not p.all.owner or p.open then return end
+  p.open = true
+  vim.b[p.buf].sf_hints = 'v select · y yank · / search · Esc back to list · Ctrl-K your file'
+  for keys, go in pairs({ [{ '<Esc>', 'q', '<M-C-j>', '<C-j>' }] = down, [{ '<M-C-k>', '<C-k>' }] = up }) do
+    for _, key in ipairs(keys) do vim.keymap.set('n', key, go, { buffer = p.buf, nowait = true, silent = true, desc = go == down and 'Back to the list' or 'Your file' }) end
+  end
+  api.nvim_create_autocmd('WinEnter', { buffer = p.buf, callback = function() vim.wo[p.win].cursorline = true end })
+end
+function M.enter()
+  if not shown or not shown.open or not api.nvim_win_is_valid(shown.win) then return false end
+  api.nvim_set_current_win(shown.win)
+  return true
 end
 
 function M.scroll(key)

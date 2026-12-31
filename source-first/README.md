@@ -440,11 +440,14 @@ A window shows one checkout, but an agent can work in several. If it made worktr
 | --- | --- |
 | `Enter` | Show what that worktree changed, over your source. Your file, cursor and scroll stay as they are. |
 | `S` | In a worktree: only its own stage, everything since the default branch, or only what is not committed. |
-| `Enter` / `v` on a change | Its patch, read only. |
+| `Enter` on a change | Its patch, read only. Removed lines can be selected here. |
+| `v` / `V`, then `y` | Select any text and yank it to the clipboard. A mouse drag works too. `w`, `b`, `yy` and `yiW` are Vim's own here. |
+| `}` / `{` | To the details below the list, such as the folder / back to the row. |
+| `Ctrl-K` | In a worktree's changes: into the code above, to search, select and yank. `Esc` returns to the list; `Ctrl-K` again shows your own file. |
 | `Esc` / `r` | One step back / read again. |
 
 - **Stacked branches** are shown under the branch they contain, and count only their own commits. After a rebase of the lower branch the upper one no longer contains it, so it is compared with the default branch.
-- **Changed since your message** covers commits and files by anyone, not only this Pi. `Pi edited` and `Pi ran` come from this window's Pi: an edit has an exact path, a command only says where it started.
+- **Changed since your message** covers commits and files by anyone, not only this Pi. `Pi edited` and `Pi ran` come from this window's Pi, with the latest time: an edit has an exact path, a command only says where it started. The details give both.
 - **not on origin** is what this repository knows since its last fetch or push. The time is below the list. Nothing is fetched for you.
 - `?` is unknown, never zero. A missing folder is listed as missing; its branch may still have the commits.
 - The comparison starts at the remote's default branch, otherwise `main` or `master`. `:SourceBase develop` chooses another one for this project, `:SourceBase` alone goes back.

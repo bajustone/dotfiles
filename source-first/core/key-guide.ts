@@ -25,6 +25,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
       ["j/k · ]h/[h", "Next / previous change across files"],
       ["Space gw / W", "Other worktrees / from the changes list"],
       ["S", "Switch comparison scope"],
+      ["v · Ctrl-K", "In other worktrees: select / into the code"],
       ["P / A", "Pin pre-message files / checkpoint disk"],
       ["Enter / Esc", "Open here / restore your place"],
     ],

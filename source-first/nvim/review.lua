@@ -63,7 +63,7 @@ local function notes(d)
   if d.other then
     local said = { { d.scope.commit == 'all' and 'Only what is not committed there.' or 'Its commits and its uncommitted files together.' },
       { ' These files belong to another worktree, so you can read them here but not edit them.' } }
-    return drawer.note(d, #line > 0 and { said, line } or { said })
+    return #line > 0 and { said, line } or { said }
   end
   local more = worktrees.pointer()
   if more then return drawer.note(d, #line > 0 and { line, { { '' } }, more } or { more }) end
@@ -72,12 +72,20 @@ end
 
 -- Show the change of the current row above the list.
 local function follow(d)
-  if not alive(d) or d.view ~= 'list' or not d.all then return end
+  -- A selection may cross other changes. Showing each of them would take the eyes off it.
+  if not alive(d) or d.view ~= 'list' or not d.all or drawer.selecting() then return end
   local at = drawer.row(d)
   local row = d.all.rows[at]
   if row and not d.other then left = { path = row.path, line = row.line } end
   notes(d)
-  if api.nvim_get_current_win() == d.win then preview.show(drawer.above(d), d.other and d.other.path or changes.root, d.all, at) end
+  if api.nvim_get_current_win() == d.win then
+    local host = drawer.above(d)
+    preview.show(host, d.other and d.other.path or changes.root, d.all, at)
+    if d.other then
+      preview.open(function() if alive(d) then api.nvim_set_current_win(d.win) end end,
+        function() if host and api.nvim_win_is_valid(host) then api.nvim_set_current_win(host) end end)
+    end
+  end
 end
 
 -- The row of a file at or after a line, or its last one.
@@ -164,9 +172,11 @@ local function draw(d, at)
     table.insert(head, { { 'Nothing to look at.' } })
     if next then table.insert(head, { { 'S', 'SfText' }, { ' next scope: ' .. scopes[next] } }) end
   end
-  local hints = d.other and (empty and 'r refresh · ' or 'j k move · Enter patch · ') .. (#d.scopes > 1 and 'S next scope · ' or '') .. 'Esc worktrees · Tab next tab'
+  local hints = d.other and (empty and 'r refresh · ' or 'j k move · Enter patch · ') .. (#d.scopes > 1 and 'S next scope · ' or '') .. (empty and '' or 'Ctrl-K into the code · ') .. 'v select · Esc worktrees · Tab next tab'
   d.repaint = function() if d.view == 'list' and d.all then draw(d, drawer.row(d)) end end
+  local said = d.other and not empty and notes(d)
   paint(d, lines, nil, {
+    foot = said and function() return said end or nil,
     head = head, list = not empty, quiet = empty, line = at, spans = spans, states = states, strong = strong, room = 1, about = about,
     hints = hints or (empty and 'r refresh · ' or 'j k move · Enter open · ') .. (all.scope == 'asked' and 'P pin · ' or '')
       .. (next and 'S next scope · ' or '') .. (all.review and 'A advance · ' or 'A checkpoint · ')
@@ -312,7 +322,7 @@ local function patch(d, row, mode)
     table.insert(head, {})
     -- The first line stands for the whole patch, as it does for sharing.
     return { tall = true, mode = 'patch', head = head, about = about, line = more.line or 2 - #head, note = more.note,
-      spans = more.spans, hints = ']h next hunk · ' .. (other and '' or 'Space pa hunk to Pi · Enter open file · ') .. 'Esc ' .. (d.from_list and 'back to list' or 'close') .. (other and '' or ' · r refresh') }
+      spans = more.spans, hints = ']h next hunk · ' .. (other and 'v select · ' or 'Space pa hunk to Pi · Enter open file · ') .. 'Esc ' .. (d.from_list and 'back to list' or 'close') .. (other and '' or ' · r refresh') }
   end
   d.repaint = nil
   paint(d, { 'Reading patch…' }, nil, look({}))
@@ -543,7 +553,8 @@ local function show_changes(path, mode, at, trees)
     else close(d) end
   end
   drawer.bind(d, 'W', function()
-    if d.view ~= 'list' or d.other then return end
+    if d.view == 'worktrees' or d.other then return api.nvim_feedkeys((vim.v.count > 0 and vim.v.count or '') .. 'W', 'n', false) end
+    if d.view ~= 'list' then return end
     d.up = true
     preview.hide()
     d.view = 'worktrees'
@@ -580,19 +591,40 @@ local function show_changes(path, mode, at, trees)
   drawer.bind(d, '<leader>pa', function() share_patch(d) end, 'Pi: stage this change')
   drawer.bind(d, '<leader>pa', function() share_patch(d, true) end, 'Pi: stage these patch lines', 'x')
   drawer.bind(d, '<leader>pb', function() share_path(d) end, 'Pi: stage file path')
+  -- Text of another worktree is there to read and yank, so these stay Vim's own keys in it.
+  local function reading() return d.view == 'worktrees' or d.other ~= nil end
+  local function native(key) api.nvim_feedkeys((vim.v.count > 0 and vim.v.count or '') .. key, 'n', false) end
   for key, choice in pairs({ v = 'all', w = 'work', s = 'staged', b = 'draft' }) do
     drawer.bind(d, key, function()
+      if reading() then return key ~= 's' and native(key) end
       local row = d.view == 'list' and selected(d) or d.row
-      if row and d.view ~= 'worktrees' then patch(d, row, choice) end
+      if row then patch(d, row, choice) end
     end, 'Compare ' .. labels[choice])
   end
   for key, step in pairs({ [']h'] = 1, ['[h'] = -1, j = 1, k = -1 }) do
     drawer.bind(d, key, function()
       if d.view == 'patch' and #key == 2 then return fn.search('^@@', step > 0 and 'w' or 'bw') end
+      if d.view == 'patch' and reading() then return native(key) end
+      if d.free then
+        drawer.step(d, step * vim.v.count1)
+        return follow(d)
+      end
       local line = api.nvim_win_get_cursor(d.win)[1] + step * vim.v.count1
       api.nvim_win_set_cursor(d.win, { math.max(d.view ~= 'patch' and d.head + 1 or 1, math.min(line, api.nvim_buf_line_count(d.buf))), 0 })
       follow(d)
     end, step > 0 and 'Next change' or 'Previous change')
+  end
+  for key, go in pairs({
+    ['}'] = function() drawer.below(d) end, ['{'] = function() drawer.entry(d) end,
+    G = function() drawer.entry(d, vim.v.count > 0 and math.min(vim.v.count, #d.free.lines) or #d.free.lines) end,
+  }) do
+    drawer.bind(d, key, function() if d.free then go() else native(key) end end, ({ ['}'] = 'Details below the list', ['{'] = 'Back to the row', G = 'Last row' })[key])
+  end
+  -- Your own file is in the window above. Another worktree's is only in the preview over it.
+  for _, key in ipairs({ '<M-C-k>', '<C-k>' }) do
+    drawer.bind(d, key, function()
+      if not (d.other and preview.enter()) then vim.cmd.wincmd('k') end
+    end, 'Into the code above')
   end
   -- The keys stay in the list; these move the text above it.
   for _, key in ipairs({ '<C-d>', '<C-u>', '<C-f>', '<C-b>', '<C-e>', '<C-y>' }) do
@@ -607,6 +639,11 @@ local function show_changes(path, mode, at, trees)
     end, 'Scroll')
   end
   api.nvim_create_autocmd('CursorMoved', { buffer = d.buf, callback = function() follow(d) end })
+  -- The selection is over: catch up with the row the cursor ended on.
+  api.nvim_create_autocmd('ModeChanged', { pattern = '[vV\22]*:n*', callback = function()
+    if not alive(d) then return true end
+    if api.nvim_get_current_buf() == d.buf then vim.schedule(function() if alive(d) and api.nvim_get_current_buf() == d.buf then api.nvim_exec_autocmds('CursorMoved', { buffer = d.buf }) end end) end
+  end })
   -- However the list goes away, so does what it covers.
   api.nvim_create_autocmd('BufWinLeave', { buffer = d.buf, callback = function()
     preview.hide()

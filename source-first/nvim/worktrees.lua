@@ -4,7 +4,6 @@ local api, fn, uv = vim.api, vim.fn, vim.uv
 local helper = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/../run'
 local pair = vim.env.SOURCE_FIRST_PAIR or ''
 local state = (vim.env.XDG_STATE_HOME or vim.env.HOME .. '/.local/state') .. '/source-first/'
-local ns = api.nvim_create_namespace('SourceFirstWorktrees')
 
 local function plural(n, word) return n .. ' ' .. word .. (n == 1 and '' or 's') end
 local function clock(at)
@@ -55,7 +54,7 @@ return function(changes, drawer)
       else table.insert(roots, w) end
     end
     local function newest(w)
-      local at = math.max(w.pi and w.pi.at or 0, 0)
+      local at = math.max(w.pi and w.pi.last or 0, 0)
       for _, kid in ipairs(kids[w] or {}) do at = math.max(at, newest(kid)) end
       return at
     end
@@ -103,8 +102,12 @@ return function(changes, drawer)
           local times = seen[w.path]
           if type(times) == 'table' then
             local edited, ran = tonumber(times.edited), tonumber(times.ran)
-            local at = edited or ran
-            if at then w.pi = { verb = edited and 'edited' or 'ran', at = math.floor(at / 1000), last = math.max(edited or 0, ran or 0) } end
+            -- When it was last there, and in detail whether it edited: that is the surer of the two.
+            if edited or ran then
+              local last = math.max(edited or 0, ran or 0)
+              edited, ran = edited and math.floor(edited / 1000), ran and math.floor(ran / 1000)
+              w.pi = { edited = edited, ran = ran, at = math.max(edited or 0, ran or 0), last = last }
+            end
           end
           if w.here then all.here = w
           else
@@ -153,26 +156,29 @@ return function(changes, drawer)
     return plural(w.files, 'file') .. ' uncommitted', 'SfText'
   end
   local function place(w)
-    if w.pi then return 'Pi ' .. w.pi.verb .. ' ' .. clock(w.pi.at) end
+    if w.pi then return (w.pi.edited and clock(w.pi.edited) == clock(w.pi.at) and 'Pi edited ' or 'Pi ran ') .. clock(w.pi.at) end
     return w.window or w.locked and 'locked' or ''
   end
   local function mark(w)
     if w.missing then return { '⚠', 'SfAsk' } end
-    if w.pi then return { w.pi.verb == 'edited' and '\u{ea73}' or '\u{ea85}', 'SfPath' } end
+    if w.pi then return { w.pi.edited and '\u{ea73}' or '\u{ea85}', 'SfPath' } end
     if w.task then return { '\u{eb67}', 'SfNote' } end
     return w.locked and { '\u{ea75}', 'SfNote' } or { ' ', 'SfNote' }
   end
 
   -- What there is no column for, about the current row.
-  local function details(all, w, narrow)
+  local function details(all, w, narrow, clipped)
     local lines = {}
     local function put(label, value, bright)
       if not value or value == '' then return end
-      table.insert(lines, { chunk('   ' .. label .. (' '):rep(13 - #label)), chunk(value, bright and 'SfText' or 'SfNote'), indent = 16 })
+      table.insert(lines, { chunk('   ' .. label .. (' '):rep(13 - #label)), chunk(value, bright and 'SfText' or 'SfNote') })
     end
     put('Folder', fn.fnamemodify(w.path, ':~') .. (w.missing and ', which is gone' or ''))
-    if w.task then put('Branch', short(w.branch)) end
-    if w.pi then put('Pi', w.pi.verb .. ' here at ' .. clock(w.pi.at), true) end
+    if w.task or clipped then put('Branch', short(w.branch)) end
+    if w.pi then
+      local edited, ran = w.pi.edited and 'edited here at ' .. clock(w.pi.edited), w.pi.ran and 'ran a command here at ' .. clock(w.pi.ran)
+      put('Pi', edited and ran and edited .. ', ' .. ran or edited or ran, true)
+    end
     if w.window then put('Open', w.window == 'own window' and 'in a window of its own' or 'in ' .. w.window) end
     if w.locked then put('Locked', w.locked) end
     if w.parent then
@@ -199,11 +205,12 @@ return function(changes, drawer)
   function M.draw(d, at)
     local all, room = M.all, drawer.room(d)
     d.repaint = function() M.draw(d, d.others and d.others[drawer.row(d)] and d.others[drawer.row(d)].path) end
+    local leave = d.up and 'back' or 'close'
     if not all then
       d.others = nil
       return drawer.paint(d, {}, nil, {
         head = { {}, { chunk('?  ', 'SfAsk'), chunk('Git could not list the worktrees.', 'SfDirty'), chunk(' There may be some. '), chunk('r', 'SfText'), chunk(' tries again.') } },
-        quiet = true, about = { { chunk('Worktrees unknown', 'SfPreviewAt') } }, mode = 'worktrees', hints = 'r refresh · Esc back',
+        quiet = true, about = { { chunk('Worktrees unknown', 'SfPreviewAt') } }, mode = 'worktrees', hints = 'r refresh · Esc ' .. leave,
       })
     end
     local empty = changes.ready and #changes.rows == 0
@@ -212,7 +219,7 @@ return function(changes, drawer)
       d.others = nil
       return drawer.paint(d, {}, nil, {
         head = { {}, { chunk('No other worktrees.', 'SfText'), chunk(' Git lists only this checkout.') } }, quiet = true,
-        about = { { chunk('No other worktrees', 'SfPreviewAt') } }, mode = 'worktrees', hints = 'r refresh · Esc back',
+        about = { { chunk('No other worktrees', 'SfPreviewAt') } }, mode = 'worktrees', hints = 'r refresh · Esc ' .. leave,
       })
     end
     local narrow = room < 90
@@ -294,24 +301,17 @@ return function(changes, drawer)
       table.insert(head, { chunk(group) })
     end
     for i, w in ipairs(all.order) do
-      if w.group ~= group then groups[i], group = w.group, w.group end
-    end
-    local notes, most = {}, 0
-    for i, w in ipairs(all.order) do
-      notes[i] = details(all, w, narrow)
-      most = math.max(most, #notes[i])
+      if w.group ~= group then groups[i], group = narrow and { w.group } or { '', w.group }, w.group end
     end
     d.others = all.order
     drawer.paint(d, lines, nil, {
-      head = head, list = true, line = wanted or 1, spans = spans, states = states, strong = strong, notes = notes, about = about, mode = 'worktrees',
-      room = most + 1 + vim.tbl_count(groups) * (narrow and 1 or 2),
-      hints = 'j k move · Enter look · ' .. (d.auto and 'S next scope · ' or '') .. 'r refresh · Esc ' .. (d.auto and 'close' or 'back') .. ' · Tab next tab',
+      head = head, list = true, line = wanted or 1, spans = spans, states = states, strong = strong, about = about, mode = 'worktrees', groups = groups, half = true, shift = 13, column = 16,
+      foot = function(i)
+        local w = all.order[i]
+        return details(all, w, narrow, w.branch and not lines[i]:find(fn.strtrans(name(w)), 1, true))
+      end,
+      hints = 'j k move · Enter look · Esc ' .. leave .. ' · v select · } details · ' .. (d.auto and 'S next scope · ' or '') .. 'r refresh · Tab next tab',
     })
-    api.nvim_buf_clear_namespace(d.buf, ns, 0, -1)
-    for i, words in pairs(groups) do
-      api.nvim_buf_set_extmark(d.buf, ns, #head + i - 1, 0, { virt_lines_above = true,
-        virt_lines = narrow and { { { words, 'SfNote' } } } or { { { '' } }, { { words, 'SfNote' } } } })
-    end
   end
 
   -- What S goes through for another worktree: this stage, all of it, then what is not committed.

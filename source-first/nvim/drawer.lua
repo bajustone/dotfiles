@@ -61,8 +61,8 @@ end
 local function height(d)
   local most = math.max(4, vim.o.lines - 10)
   if d.tall then return math.min(most, math.max(8, math.floor(vim.o.lines * 0.6))) end
-  local rows = api.nvim_buf_line_count(d.buf) + (d.most > 0 and d.most + 1 or 0)
-  return math.min(most, math.max(5, math.min(rows, math.max(11, math.floor(vim.o.lines * (next(d.notes) and 0.5 or 0.35)))))) + 1 -- the tab strip
+  local rows = d.free and d.free.size or api.nvim_buf_line_count(d.buf) + (d.most > 0 and d.most + 1 or 0)
+  return math.min(most, math.max(5, math.min(rows, math.max(11, math.floor(vim.o.lines * ((next(d.notes) or d.free and d.free.half) and 0.5 or 0.35)))))) + 1 -- the tab strip
 end
 
 local function fit(d)
@@ -190,7 +190,7 @@ end
 
 -- What the current row needs you to know, under the list. Each line is { text, group } or a
 -- list of those, with an indent for what does not fit on its first row.
-local annotate
+local annotate, foot
 function M.note(d, note)
   d.notes, d.note = {}, note
   local most = math.max(d.keep, #noted(d, note))
@@ -198,6 +198,7 @@ function M.note(d, note)
   annotate(d)
 end
 function annotate(d)
+  if d.free then return foot(d) end
   local line = api.nvim_win_get_cursor(d.win)[1]
   if d.list and line <= d.head then
     line = d.head + 1
@@ -219,8 +220,62 @@ function annotate(d)
   api.nvim_buf_set_extmark(d.buf, under, api.nvim_buf_line_count(d.buf) - 1, 0, { virt_lines = lines })
 end
 
--- The entry under the cursor, whatever stands above the list.
-function M.row(d) return math.max(1, api.nvim_win_get_cursor(d.win)[1] - d.head) end
+-- The entry under the cursor, whatever stands above the list. In a list that is all text the
+-- cursor can also be on words around it; those belong to the entry it came from.
+function M.row(d)
+  local line = api.nvim_win_get_cursor(d.win)[1]
+  if not d.free then return math.max(1, line - d.head) end
+  d.free.entry = d.free.entries[line] or d.free.entry
+  return d.free.entry
+end
+
+function M.selecting() return fn.mode():find('^[vV\22]') ~= nil end
+
+-- Below a list that is all text: what is known about its current entry. Never while a selection is
+-- being made, because that would change the text under it.
+function foot(d)
+  local free, line = d.free, api.nvim_win_get_cursor(d.win)[1]
+  if M.selecting() then return end
+  local entry = M.row(d)
+  if line == free.lines[1] then api.nvim_win_call(d.win, function() fn.winrestview({ topline = 1 }) end) end
+  if free.shown ~= entry then
+    free.shown = entry
+    local lines, spans = { '' }, {}
+    for i, chunks in ipairs(free.foot(entry)) do
+      lines[i + 1] = ''
+      for _, chunk in ipairs(chunks) do
+        table.insert(spans, { free.last + i, #lines[i + 1], #lines[i + 1] + #chunk[1], chunk[2] or 'SfNote' })
+        lines[i + 1] = lines[i + 1] .. chunk[1]
+      end
+    end
+    if #lines == 1 then lines = {} end
+    api.nvim_buf_clear_namespace(d.buf, ns, free.last, -1)
+    vim.bo[d.buf].modifiable = true
+    api.nvim_buf_set_lines(d.buf, free.last, -1, false, lines)
+    vim.bo[d.buf].modifiable = false
+    for _, s in ipairs(spans) do api.nvim_buf_set_extmark(d.buf, ns, s[1], s[2], { end_col = s[3], hl_group = s[4], priority = 90 }) end
+  end
+  api.nvim_buf_clear_namespace(d.buf, under, 0, -1)
+  local at, strong = free.lines[entry], d.strong[entry]
+  if strong then api.nvim_buf_set_extmark(d.buf, under, at - 1, strong[1], { end_col = strong[2], hl_group = 'SfPreviewAt', priority = 95 }) end
+  -- The entry stays marked while the cursor is on the words about it.
+  if line ~= at then api.nvim_buf_set_extmark(d.buf, under, at - 1, 0, { line_hl_group = 'SfDrawerLine', priority = 80 }) end
+end
+
+-- Among the entries, j and k keep to them. Around them they are Vim's own, and lead back to the entry.
+function M.step(d, by)
+  local free, line = d.free, api.nvim_win_get_cursor(d.win)[1]
+  local column = api.nvim_win_get_cursor(d.win)[2]
+  local to = line + by
+  if free.entries[line] then to = free.lines[math.max(1, math.min(free.entries[line] + by, #free.lines))]
+  elseif line > free.last and to <= free.last + 1 or line < free.lines[1] and to >= free.lines[1] then to = free.lines[free.entry] end
+  api.nvim_win_set_cursor(d.win, { math.max(1, math.min(to, api.nvim_buf_line_count(d.buf))), column })
+end
+-- To the words below the list, and back.
+function M.below(d)
+  if api.nvim_buf_line_count(d.buf) > d.free.last + 1 then api.nvim_win_set_cursor(d.win, { d.free.last + 2, d.free.column }) end
+end
+function M.entry(d, n) api.nvim_win_set_cursor(d.win, { d.free.lines[n or d.free.entry], 0 }) end
 
 local function right(state)
   if not state or not state[1] then return {} end
@@ -276,11 +331,15 @@ end
 -- the name of this view in the status; line; spans of { row, from, to, group }; states by row,
 -- { text, group } or a list of those, at the right edge; strong, { from, to } by row; about,
 -- what the tab strip says, longest first. Rows are counted from the first entry.
+-- foot, a function from an entry to the lines below the list: then everything is text in the buffer, to
+-- select and yank. With it, groups has { heading lines } by the entry they stand above, shift is how
+-- far a line that does not fit goes in, and column where the first word to yank in them starts.
 function M.paint(d, lines, highlights, opts)
   if not M.alive(d) then return end
   local head = opts.head or {}
   d.tall, d.note, d.about, d.head = opts.tall, opts.note, opts.about, #head
   d.list, d.pick, d.strong = opts.list, not opts.quiet, opts.strong or {}
+  d.free = opts.foot and { foot = opts.foot, half = opts.half, column = opts.column or 0, entry = 1, lines = {}, entries = {} } or nil
   d.notes, d.noted, d.keep, d.most = opts.notes or {}, nil, opts.room or 0, math.max(opts.room or 0, #noted(d, opts.note))
   for _, note in pairs(d.notes) do d.most = math.max(d.most, #noted(d, note)) end
   local all, spans = {}, {}
@@ -291,8 +350,38 @@ function M.paint(d, lines, highlights, opts)
       all[i] = all[i] .. chunk[1]
     end
   end
-  vim.list_extend(all, lines)
-  vim.list_extend(spans, opts.spans or {})
+  if d.free then
+    local free, room, put = d.free, M.room(d), {}
+    for i, line in ipairs(lines) do
+      for _, words in ipairs((opts.groups or {})[i] or {}) do
+        table.insert(all, words)
+        table.insert(spans, { #all - #head, 0, #words, 'SfNote' })
+      end
+      local state = right((opts.states or {})[i])
+      table.insert(all, line)
+      free.lines[i], free.entries[#all], put[i] = #all, i, #all - #head
+      if wide(state) > 0 then
+        all[#all] = line .. (' '):rep(math.max(2, room - fn.strdisplaywidth(line) - wide(state)))
+        for _, chunk in ipairs(state) do
+          table.insert(spans, { #all - #head, #all[#all], #all[#all] + #chunk[1], chunk[2] or 'SfNote' })
+          all[#all] = all[#all] .. chunk[1]
+        end
+      end
+    end
+    for _, s in ipairs(opts.spans or {}) do table.insert(spans, { put[s[1]], s[2], s[3], s[4] }) end
+    free.last = #all
+    -- Long lines wrap on screen only, so that a path is yanked in one piece.
+    local most = 0
+    for i = 1, #lines do
+      local rows = 0
+      for _, chunks in ipairs(opts.foot(i)) do rows = rows + #M.wrap(chunks, room, opts.shift) end
+      most = math.max(most, rows)
+    end
+    free.size = #all + (most > 0 and most + 1 or 0)
+  else
+    vim.list_extend(all, lines)
+    vim.list_extend(spans, opts.spans or {})
+  end
   vim.bo[d.buf].modifiable = true
   api.nvim_buf_set_lines(d.buf, 0, -1, false, all)
   vim.bo[d.buf].modifiable = false
@@ -305,7 +394,7 @@ function M.paint(d, lines, highlights, opts)
   for _, s in ipairs(spans) do
     api.nvim_buf_set_extmark(d.buf, ns, #head + s[1] - 1, s[2], { end_col = s[3], hl_group = s[4], priority = 90 })
   end
-  for n, state in pairs(opts.states or {}) do
+  for n, state in pairs(not d.free and opts.states or {}) do
     local chunks = vim.list_extend({ { '  ' } }, right(state))
     if #chunks > 1 then
       table.insert(chunks, { '  ' })
@@ -314,10 +403,13 @@ function M.paint(d, lines, highlights, opts)
       })
     end
   end
-  vim.wo[d.win].wrap = opts.wrap or false
+  vim.wo[d.win].wrap = d.free ~= nil or opts.wrap or false
+  vim.wo[d.win].linebreak, vim.wo[d.win].breakindent = d.free ~= nil, d.free ~= nil
+  vim.wo[d.win].breakindentopt = 'shift:' .. (d.free and opts.shift or 0)
   vim.wo[d.win].cursorline = not opts.quiet
   fit(d)
-  api.nvim_win_set_cursor(d.win, { math.max(1, math.min(#head + (opts.line or 1), #all)), 0 })
+  local start = d.free and d.free.lines[math.max(1, math.min(opts.line or 1, #lines))] or #head + (opts.line or 1)
+  api.nvim_win_set_cursor(d.win, { math.max(1, math.min(start, #all)), 0 })
   annotate(d)
   vim.cmd.redrawstatus()
 end

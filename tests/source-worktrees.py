@@ -80,6 +80,14 @@ def exercise(tmp, port):
             mx('send-keys', '-t', pane, key)
             time.sleep(.12)
 
+    def yanked():
+        return mx('show-options', '-gqv', '@test-yank')
+
+    def yanks(expected, *seq):
+        mx('set-option', '-g', '@test-yank', '')
+        keys(source, *seq)
+        until(f'yank {expected!r}', lambda: yanked() == expected)
+
     def ask(text):
         keys(pi, 'Escape', 'i')
         mx('send-keys', '-t', pi, '-l', text)
@@ -135,10 +143,21 @@ def exercise(tmp, port):
         keys(source, ':edit', 'Space', 'src/send.ts', 'Enter', '2', 'G')
         keys(source, 'Space', 'g', 'd')
         shows(source, 'Nothing uncommitted here 2 worktrees changed since your message', 'Changed since your message', '└ feat/retry 1 commit on feat/keys', 'Not changed since')
-        assert re.search(r'feat/keys +1 commit on main +clean +Pi edited \d\d:\d\d +not on origin', screen(source)), screen(source)
+        assert re.search(r'feat/keys +1 commit on main +clean +Pi (edited|ran) \d\d:\d\d +not on origin', screen(source)), screen(source)
         shows(source, 'Built on main → feat/keys → this branch')  # it starts where Pi worked last
+        # Every word of the list can be selected. The clipboard is replaced: a test must not touch the real one.
+        keys(source, ':lua', 'Space')
+        mx('send-keys', '-t', source, '-l', "vim.api.nvim_create_autocmd('TextYankPost', { callback = function() vim.fn.system({ 'tmux', 'set-option', '-g', '@test-yank', table.concat(vim.v.event.regcontents, '|') }) end }); vim.o.clipboard = ''")
         keys(source, 'Enter')
+        yanks('feat/retry', 'w', 'w', 'y', 'i', 'W')
+        yanks(str(retry), '}', 'y', '$')
+        yanks('Folder', '0', 'w', 'v', 'e', 'y')
+        shows(source, 'WORKTREES', 'Built on main → feat/keys → this branch')  # still about the same row
+        keys(source, '{', 'Enter')
         shows(source, 'In feat/retry 1 change in 1 file since feat/keys', 'read only', 'retry.ts:1')
+        yanks('retry', 'C-M-k', 'y', 'y')  # the code above the list
+        keys(source, 'Escape')
+        yanks('retry.ts:1', '0', 'w', 'v', 'E', 'y')
         keys(source, 'S')
         shows(source, 'In feat/retry 2 changes in 2 files since main', 'Also holds feat/keys')
         keys(source, 'S')
@@ -147,6 +166,7 @@ def exercise(tmp, port):
         shows(source, 'In feat/retry 1 change in 1 file')
         keys(source, 'Enter')
         shows(source, '+retry', 'read only', 'PATCH')
+        yanks('+retry', 'G', 'V', 'y')
         keys(source, 'Space', 'p', 'a')
         shows(source, 'Pi accepts source from this window’s checkout only.')
         assert 'staged' not in screen(pi)
@@ -159,6 +179,7 @@ def exercise(tmp, port):
         assert 'Not changed since' not in screen(source)
         assert {tree: os.stat(index).st_mtime_ns for tree, (_, index) in before.items()} == stamps, 'an index was written'
         assert git('status', '--porcelain') == '' and git('worktree', 'list').count('\n') == 3
+        print('PASS: the list, its details, the code and the patch can be selected and yanked')
         print('PASS: an empty Changes leads to the worktrees; stage, all, uncommitted, patch and back; nothing is written')
 
         # "What is the status?" starts a new message. The work must not disappear with it.
@@ -167,7 +188,7 @@ def exercise(tmp, port):
         shows(source, 'clean here · 3 other worktrees')
         mx('select-pane', '-t', pi)
         keys(pi, 'Escape', 'Space', 'g', 'w')
-        shows(source, '3 other worktrees none changed since your message', 'Built on main → feat/keys → this branch')
+        shows(source, '3 other worktrees none changed since your message', 'Built on main → feat/keys → this branch', 'Esc close')
         assert 'Not changed since' not in screen(source)
         keys(source, 'Escape')
         print('PASS: a follow-up question keeps the row and the way to the work; Space gw works from Pi')
@@ -189,7 +210,7 @@ def exercise(tmp, port):
         keys(source, 'Escape', 'Space', 'g', 'd')
         shows(source, 'notes.md', 'W 3 other worktrees')
         keys(source, 'W')
-        shows(source, 'feat/retry')
+        shows(source, 'feat/retry', 'Esc back')
         keys(source, 'Escape')
         shows(source, 'notes.md', '1 change')
         keys(source, 'Escape')

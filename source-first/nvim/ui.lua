@@ -250,7 +250,7 @@ local panels = {
 }
 local function mode_badge(mode)
   local panel = vim.b.sf_status_mode or panels[vim.bo.filetype]
-  if panel then return ' ' .. panel:upper() .. ' ', SourceFirstFocused() and 'SfNormal' or 'SfInactive' end
+  if panel and not ('vV\22'):find(mode, 1, true) then return ' ' .. panel:upper() .. ' ', SourceFirstFocused() and 'SfNormal' or 'SfInactive' end
   local badge = modes[mode] or { 'Other', mode:upper() }
   return ' ' .. badge[2] .. ' ', SourceFirstFocused() and 'Sf' .. badge[1] or 'SfInactive'
 end
@@ -368,7 +368,7 @@ local function keys(mode)
   if vim.b.sf_hints then
     if mode == 'n' then
       for _, item in ipairs(vim.split(vim.b.sf_hints, ' · ', { plain = true, trimempty = true })) do key(item) end
-    end
+    elseif ('vV\22'):find(mode, 1, true) then key('y yank'); key('Esc cancel') end
   elseif ft == 'NvimTree' and mode == 'n' then
     key('Enter open'); key('v in a split'); key('a new file'); key('f filter'); key('Space e hide files')
   elseif source_buffer() and api.nvim_buf_get_name(0) ~= '' then
