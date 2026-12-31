@@ -15,7 +15,7 @@ Neovim keeps the source and review on the left; Pi keeps the conversation on the
 
 ## Get started
 
-[Try it, verify it and go back safely](MIGRATION.md). Source First can run beside your normal setup or [be the default](#make-it-the-default). Install the [pinned tools](mise.toml) once with `mise install bun@1.5.0 node@24.14.0`. On an existing installation, see [upgrading from the Python launcher](MIGRATION.md#upgrading-from-the-python-launcher) first.
+[Try it, verify it and go back safely](MIGRATION.md). Source First can run beside your normal setup or [be the default](#make-it-the-default). Install the [pinned tools](mise.toml) once with `mise install bun@1.5.0 node@26.15.1`. On an existing installation, see [upgrading from the Python launcher](MIGRATION.md#upgrading-from-the-python-launcher) first.
 
 Run from a trusted checkout:
 

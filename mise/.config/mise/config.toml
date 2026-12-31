@@ -1,13 +1,13 @@
 [tools]
 # Languages
-node = "lts"
+node = "26" # LTS; test source-first before moving to a new major
 python = "3.12"
 ruby = "3.3"
-bun = "latest"
+bun = "1.5.0" # source-first needs exactly this version; see source-first/mise.toml
 java = "temurin-21"
 
 # CLI tools (cross-platform via GitHub releases)
-"github:neovim/neovim" = "latest"
+"github:neovim/neovim" = "0.11.6" # 0.13 removes events that source-first uses
 "github:junegunn/fzf" = "latest"
 "github:BurntSushi/ripgrep" = "latest"
 "github:sharkdp/fd" = "latest"
