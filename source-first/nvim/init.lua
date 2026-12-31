@@ -23,6 +23,7 @@ dofile(config .. '/keys.lua')
 SourceFirstPlaces = dofile(config .. '/places.lua')
 SourceFirstWindow = SourceFirstPlaces.source_window
 SourceFirstFollow = dofile(config .. '/follow.lua')
+SourceFirstPlan = dofile(config .. '/plan.lua')
 dofile(config .. '/source.lua')
 SourceFirstPi = dofile(config .. '/context.lua')
 dofile(config .. '/review.lua')

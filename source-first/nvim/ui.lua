@@ -296,6 +296,7 @@ end
 
 function _G.SourceFirstPath()
   if panels[vim.bo.filetype] then return panels[vim.bo.filetype] end
+  if vim.b.sf_plan then return 'Plan' end
   return api.nvim_buf_get_name(0) == '' and '[New buffer]' or fn.expand('%:~:.')
 end
 
@@ -348,7 +349,7 @@ function _G.SourceFirstWinbar()
     room = room - size
     table.insert(marks, segment(bg, '  ') .. segment(group, text))
   end
-  local dirty = vim.bo.modified and source_buffer()
+  local dirty = vim.bo.modified and source_buffer() and (not vim.b.sf_plan or vim.b.sf_plan_failed)
   if dirty then mark(warn, 'unsaved') end
   if vim.b.sf_conflict == 1 then mark(warn, 'changed on disk', 'disk changed') end
   if vim.bo.readonly and source_buffer() then mark(warn, '[RO]') end
@@ -379,6 +380,26 @@ function _G.SourceFirstWinbar()
 end
 vim.o.winbar = '%{%v:lua.SourceFirstWinbar()%}'
 
+-- Neovim's own tab labels, except that the plan has a name instead of a private path.
+function _G.SourceFirstTabs()
+  local out, current = {}, fn.tabpagenr()
+  for tab = 1, fn.tabpagenr('$') do
+    local bufs, count, changed = fn.tabpagebuflist(tab), fn.tabpagewinnr(tab, '$'), false
+    for _, buf in ipairs(bufs) do
+      local saves_itself = vim.b[buf].sf_plan and not vim.b[buf].sf_plan_failed
+      changed = changed or vim.bo[buf].modified and vim.bo[buf].buftype == '' and not saves_itself
+    end
+    local buf = bufs[fn.tabpagewinnr(tab)]
+    local name = fn.bufname(buf)
+    name = vim.b[buf].sf_plan and 'Plan' or name == '' and '[No Name]' or fn.pathshorten(fn.fnamemodify(name, ':~:.'))
+    local marks = (count > 1 and count or '') .. (changed and '+' or '')
+    table.insert(out, '%' .. tab .. 'T' .. segment(tab == current and 'TabLineSel' or 'TabLine',
+      ' ' .. (marks ~= '' and marks .. ' ' or '') .. name .. ' '))
+  end
+  return table.concat(out) .. '%#TabLineFill#%T%=%#TabLine#%999XX'
+end
+vim.o.tabline = '%!v:lua.SourceFirstTabs()'
+
 function _G.SourceFirstStatusColumn()
   local mark = vim.v.virtnum == 0 and SourceFirstFollow and SourceFirstFollow.mark_at(api.nvim_get_current_buf(), vim.v.lnum)
   local edge = mark and segment(mark == 'gone' and 'SfLandedGoneSign' or 'SfLandedSign', '▏') .. '%*' or SourceFirstEdge()
@@ -398,7 +419,8 @@ local function keys(mode)
   elseif ft == 'NvimTree' and mode == 'n' then
     key('Enter open'); key('v in a split'); key('a new file'); key('f filter'); key('Space e hide files')
   elseif source_buffer() and api.nvim_buf_get_name(0) ~= '' then
-    local paired = vim.env.SOURCE_FIRST_PAIR ~= nil
+    local plan = vim.b.sf_plan ~= nil -- it saves itself, and is not source to share
+    local paired = vim.env.SOURCE_FIRST_PAIR ~= nil and not plan
     if ('vV\22'):find(mode, 1, true) then
       if paired then key('Space pa stage selection', 'SfHintPi') end
       key('Esc cancel')
@@ -408,7 +430,8 @@ local function keys(mode)
       key('Esc normal')
     elseif mode == 'n' then
       if vim.b.sf_conflict == 1 then key('Space gu compare draft', 'SfAsk')
-      elseif vim.bo.modified then key('Space ww save', 'SfAsk') end
+      elseif vim.bo.modified and not plan then key('Space ww save', 'SfAsk') end
+      if plan then key('Space pn hide plan', 'SfHintPi') end
       if (vim.b.sf_landed or '') ~= '' then key(']e next change', 'SfNew'); key('Esc seen')
       elseif vim.g.sf_review then key('Space gd changes') end
       if paired then key('Space pa line to Pi', 'SfHintPi') end

@@ -4,6 +4,7 @@ local here = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
 local changes = dofile(here .. '/changes.lua')
 local api, fn = vim.api, vim.fn
 local drawer = dofile(here .. '/drawer.lua')
+SourceFirstConfirm = drawer.confirm
 local preview = dofile(here .. '/preview.lua')
 local worktrees = dofile(here .. '/worktrees.lua')(changes, drawer)
 local checks

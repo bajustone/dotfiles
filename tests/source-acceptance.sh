@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 suites='jt-tmux.sh source-runtime.sh source-evidence.py source-turns.py source-history.py source-first.sh source-default.py source-editor.sh source-search.sh source-review.sh
-  source-pi.py source-look.py source-reader.py source-context.py source-loop.py source-tabs.py source-e2e.py source-open.py source-picker.py source-fleet.py source-agents.py source-logs.py source-worktrees.py source-restore.py source-reload.py'
+  source-pi.py source-look.py source-reader.py source-context.py source-loop.py source-tabs.py source-e2e.py source-open.py source-picker.py source-fleet.py source-agents.py source-logs.py source-worktrees.py source-restore.py source-reload.py source-plan.py'
 helpers='source_runtime.py source-first.lua source-editor.lua source-search.lua source-review.lua source-changes.lua source-follow.lua source-results.lua source-history.lua'
 
 check_only=

@@ -5,6 +5,7 @@ local dir = vim.env.SOURCE_FIRST_KEEP
 vim.env.SOURCE_FIRST_KEEP = nil -- a Neovim started from this one is not the task's editor
 local M = { restore = function() return false end }
 if not dir or dir == '' then return M end
+M.dir = dir
 local file, script = dir .. '/editor.json', dir .. '/editor.vim'
 local group = api.nvim_create_augroup('SourceFirstKeep', { clear = true })
 local limit = 4 * 1024 * 1024 -- of unsaved text in one file; Neovim's own swap file still has the rest
@@ -63,6 +64,7 @@ end
 
 function M.save(drafts)
   if not ready then return false end
+  if SourceFirstPlan then SourceFirstPlan.save() end -- its file is the only copy, so it is not a draft here
   local state, named = { version = 1, tree = tree(), drafts = {} }, false
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if normal(buf) then

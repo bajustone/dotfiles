@@ -131,7 +131,7 @@ function _G.SourceFirstSetupKeyDeck(opts)
   local sections = {
     leader = { { 'This file', '/', 'f', 'd', 'q' }, { 'Files and help', leader, 'e', 'E', '?' } },
     w = { { 'Save', 'w' }, { 'Split', 'v', 's' }, { 'Close', 'x', 'o' }, { 'Arrange', 'h', 'j', 'k', 'l', '=' } },
-    p = { { 'Stage for Pi', 'a', 'b', 'l', 's' }, { 'Go to Pi', 'i', 'p', 'o' },
+    p = { { 'Stage for Pi', 'a', 'b', 'l', 's' }, { 'Go to Pi', 'i', 'p', 'o' }, { 'Plan', 'n', 'D' },
       { 'This conversation', 'm', 'e' }, { 'Watch', 't', 'h' } },
     visual = { { 'On the selection', 'c', 'd', 'y', 'r', '>', '<', '~', '!', '@', 'Q' },
       { 'Move its end', 'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E' } },

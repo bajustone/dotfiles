@@ -36,6 +36,7 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
     [
       ["Space pt", "Follow agents of this task in Neovim"],
       ["Space ph", "Read activity timeline"],
+      ["Space pn / pD", "Open or hide this task's plan / discard it"],
       ["T / H", "In Agents: hold / release new lead tools"],
       ["F7 / F8", "Pi: inspect / stop lead, not background"],
       ["Space gu / ww", "Compare draft / save if disk unchanged"],
