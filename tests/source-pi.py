@@ -437,8 +437,8 @@ export default function(pi) {
         keys('M-Enter')
         wait('Follow-up → pi:main')
         keys('C-y')
-        wait('saved follow-up')
-        assert 'Esc edit' not in screen() and 'Follow-up' in screen(), screen()
+        gone('Esc edit')  # the preview shows the same words
+        wait('Follow-up: saved follow-up')
         keys('Escape')
         keys('Escape')
         time.sleep(.4)
