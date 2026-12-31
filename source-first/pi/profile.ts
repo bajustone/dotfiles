@@ -12,6 +12,7 @@ import { look } from "./look.ts";
 import { Tabs } from "./tabs.ts";
 import { Turns } from "./turns.ts";
 import { Reader } from "./reader.ts";
+import { bring, keep } from "./keep.ts";
 import { watch } from "./watch.ts";
 import { follow } from "./worked.ts";
 import { execFile } from "node:child_process";
@@ -523,6 +524,7 @@ function bottom(ctx: ExtensionContext, footer: Footer, tall: boolean, statuses: 
 export default function sourceFirst(pi: ExtensionAPI) {
   const tray = new Tray();
   let stop: ReturnType<typeof listen>;
+  let stow: (() => void) | undefined;
   let panel: Agents | undefined;
   let tools: Tools | undefined;
   let turns: Turns | undefined;
@@ -543,6 +545,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
     }
   });
   pi.on("session_shutdown", async event => {
+    if (event.reason === "quit" || event.reason === "reload") stow?.();
+    stow = undefined;
     conversations?.dispose(event.reason === "quit");
     conversations = recipient.tab = undefined;
     panel?.close();
@@ -562,6 +566,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
     const conflict = ctx.ui.getEditorComponent() !== undefined;
     let available: (() => boolean) | undefined;
     let redraw = () => {};
+    let editing: ModalEditor | undefined;
     const agents = new Agents(pi, ctx, () => redraw());
     panel = agents;
     const tabs = conversations = new Tabs(ctx, () => { head()?.refresh(); redraw(); }, () => head()?.where() ?? "checkout unknown");
@@ -592,6 +597,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tabs, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
+      editing = editor;
       redraw = () => tui.requestRender();
 
       // Change only this process. Pi rereads bindings *after* session_start on
@@ -607,6 +613,15 @@ export default function sourceFirst(pi: ExtensionAPI) {
       if (_event.reason === "reload") setImmediate(() => { bindInterrupt(); tui.requestRender(); });
       return editor;
     });
+
+    if (available && editing && tabs.paired) {
+      const id = ctx.sessionManager.getSessionId(), prompt = editing;
+      if (_event.reason === "startup" || _event.reason === "reload") {
+        const draft = bring(id, tray);
+        if (draft && !prompt.getText()) prompt.setText(draft);
+      }
+      stow = () => keep(id, prompt.getExpandedText(), tray);
+    }
 
     // The row above the prompt says what runs, so Pi's own spinner would repeat it.
     if (available) ctx.ui.setWorkingVisible(false);

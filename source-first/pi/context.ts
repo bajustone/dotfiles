@@ -53,6 +53,12 @@ export class Tray {
   get count() { return this.items.length; }
   clear() { this.generation++; this.items = []; this.open = false; this.selected = 0; }
 
+  save() { return this.items; }
+  load(items: unknown) {
+    if (!Array.isArray(items) || this.count) return;
+    for (const i of items) if ([i?.name, i?.label, i?.body, i?.sample ?? ""].every(v => typeof v === "string")) this.append(i);
+  }
+
   append(item: Item) {
     if (this.items.some(i => i.body === item.body)) return "Already staged";
     if (this.count >= 8 || Buffer.byteLength(this.payload("") + "\n\n" + item.body) > 65536) return undefined;

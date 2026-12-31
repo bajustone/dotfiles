@@ -16,6 +16,7 @@ vim.opt.shortmess:append('I')
 -- Resolve the link that makes this the default Neovim: siblings are found from here.
 local config = vim.uv.fs_realpath(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h'))
 SourceFirstLog = dofile(config .. '/log.lua')
+SourceFirstKeeper = dofile(config .. '/keep.lua')
 dofile(config .. '/ui.lua')
 SourceFirstSymbols = dofile(config .. '/symbol.lua')
 dofile(config .. '/keys.lua')

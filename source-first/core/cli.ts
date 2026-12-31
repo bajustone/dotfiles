@@ -10,6 +10,7 @@ import type { Code } from "./log-codes.ts";
 import * as picker from "./picker.ts";
 import * as pi from "./pi-profile.ts";
 import * as projects from "./projects.ts";
+import { remember } from "./restore.ts";
 import {
   canonical,
   fail,
@@ -23,6 +24,7 @@ import {
   worktrees,
   type Env,
 } from "./system.ts";
+import { withLock } from "./lock.ts";
 import { Log, prune } from "../pi/log.ts";
 import {
   app,
@@ -30,6 +32,7 @@ import {
   clients,
   currentOrigin,
   currentSocket,
+  launchLock,
   prepare,
   reopen,
   server,
@@ -139,7 +142,7 @@ function checkTools(doctor: boolean) {
     "ghostty.conf",
     "source-first-mocha.json",
     "nvim/editor-lock.json",
-    ..."init ui source lsp context review changes checks keys plugins explorer follow places symbol drawer references results agents preview"
+    ..."init ui source lsp context review changes checks keys plugins explorer follow keep places symbol drawer references results agents preview"
       .split(" ")
       .map((name) => "nvim/" + name + ".lua"),
     "core/context.ts",
@@ -256,6 +259,13 @@ async function dispatch(args: string[]) {
   if (args.length === 1 && args[0] === "--check-pi") {
     if (!pi.installed()) fail("Pi prompt missing or outdated");
     return console.log("pi-vim@" + pi.VERSION);
+  }
+  // tmux runs this shortly after windows, panes or Pi tabs change, and after a restart of the computer it is all there is.
+  if (args.length === 1 && args[0] === "--remember") {
+    const git = Bun.which("git"), binary = Bun.which("tmux");
+    if (!git || !binary || !socketPresent()) return;
+    const env = workspaceEnvironment(git), tmux = [binary, "-u", "-S", socket];
+    return withLock(launchLock, () => remember(tmux, env, server(tmux, env).keys()));
   }
   if (args[0] === "--history" || args[0] === "--timeline")
     return (await import("./history-cli.ts")).main(args);

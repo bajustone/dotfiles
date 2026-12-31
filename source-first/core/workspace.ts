@@ -4,12 +4,14 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as pi from "./pi-profile.ts";
 import * as projects from "./projects.ts";
+import * as restore from "./restore.ts";
 import { withLock } from "./lock.ts";
 import {
   boundCommands,
   canonical,
   execute,
   fail,
+  isDir,
   isFile,
   lines,
   output,
@@ -54,6 +56,10 @@ export function workspaceEnvironment(git: string) {
     "SOURCE_FIRST_NATIVE_PI",
     "SOURCE_FIRST_PAIR",
     "SOURCE_FIRST_LEAD",
+    "SOURCE_FIRST_KEEP",
+    "SOURCE_FIRST_TAB_HOME",
+    "SOURCE_FIRST_TAB_ID",
+    "SOURCE_FIRST_TAB_NAME",
   ])
     delete env[key];
   return env;
@@ -100,10 +106,11 @@ function findWindow(tmux: string[], sid: string, project: string, task: string |
 
 // The pair is a routing identity, not a secret. Keep it on the pane command
 // (not tmux -e) so respawn preserves it but unrelated shells never inherit it.
-function editor(tools: Tools, pair: string) {
+function editor(tools: Tools, name: string, task: string, pair: string) {
   return [
     "/usr/bin/env",
     "SOURCE_FIRST_PAIR=" + pair,
+    "SOURCE_FIRST_KEEP=" + restore.place(name, task),
     "NVIM_APPNAME=" + app,
     tools.nvim,
     "-u",
@@ -116,12 +123,13 @@ function saved(name: string, task: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   return path;
 }
-function conversation(tools: Tools, name: string, task: string, pair: string) {
+function conversation(tools: Tools, name: string, task: string, pair: string, extra: string[] = []) {
   return [
     "/usr/bin/env",
     "SOURCE_FIRST_PAIR=" + pair,
     // /new clears Pi’s session name, not the task that owns this pane.
     "SOURCE_FIRST_LEAD=" + name + "/" + task,
+    ...extra,
     tools.pi,
     "--session-dir",
     saved(name, task),
@@ -154,6 +162,132 @@ function splitSize(columns: number, pi: boolean) {
   return columns < 120 ? "50%" : pi ? "36%" : "64%";
 }
 
+/** Start the other Pi tabs of a task where Pi itself keeps them, each with its own conversation. */
+function park(tmux: string[], tools: Tools, name: string, task: string, pair: string, home: string, cwd: string, tabs: restore.Tab[], env: Env) {
+  const [width, height] = output(
+    [...tmux, "display-message", "-p", "-t", home + ".right", "#{pane_width} #{pane_height}"], env,
+  ).split(" ");
+  const session = "=__sf_tabs_" + pair + ":";
+  for (const [i, tab] of tabs.entries()) {
+    const id = newPair();
+    const extra = ["SOURCE_FIRST_TAB_HOME=" + home, "SOURCE_FIRST_TAB_ID=" + id, "SOURCE_FIRST_TAB_NAME=" + tab.name];
+    output(
+      [
+        ...tmux,
+        ...(i ? ["new-window", "-d", "-t", session] : ["new-session", "-d", "-s", "__sf_tabs_" + pair, "-x", width, "-y", height]),
+        "-n",
+        "tab-" + id,
+        "-c",
+        cwd.replaceAll("#", "##"),
+        "-e",
+        "PATH=" + env.PATH,
+        ...conversation(tools, name, task, pair, extra),
+        "--session-id",
+        tab.id,
+        ...(i ? [] : [";", "set-option", "-t", session, "@sf-tabs-home", home]),
+      ],
+      env,
+    );
+  }
+}
+
+/** Create a task window with its Neovim and Pi, showing what they showed when it was last open. */
+function create(
+  tmux: string[], tools: Tools, root: string, name: string, tag: string, env: Env, [cols, rows]: Size, sid?: string,
+) {
+  const pair = newPair(),
+    saved = restore.task(name, tag),
+    shown = saved?.tabs.find((tab) => tab.shown);
+  const piCommand = [
+    ...conversation(tools, name, tag, pair, shown?.name ? ["SOURCE_FIRST_TAB_NAME=" + shown.name] : []),
+    // Recreates an unsent conversation under the same ID, so that its draft finds it.
+    ...(shown ? ["--session-id", shown.id] : saved ? ["--continue"] : []),
+  ];
+  const path = projects.checkout(root, tag, worktrees, env, true);
+  // The exact names address creation. Stable IDs address everything afterwards.
+  const place = sid ? ["new-window", "-d", "-t", sid + ":"] : ["new-session", "-d", "-s", name, "-x", cols, "-y", rows];
+  const window = (sid ?? "=" + name) + ":=" + tag;
+  const cwd = path.replaceAll("#", "##");
+  const target = output(
+    [
+      ...tmux,
+      ...place,
+      "-P",
+      "-F",
+      "#{session_id}:#{window_id}",
+      "-n",
+      tag,
+      "-c",
+      cwd,
+      "-e",
+      "PATH=" + env.PATH,
+      ...editor(tools, name, tag, pair),
+      ";",
+      "set-option",
+      "-t",
+      window,
+      "@sf-root",
+      root,
+      ";",
+      "set-option",
+      "-w",
+      "-t",
+      window,
+      "@sf-task",
+      tag,
+      ";",
+      "set-option",
+      "-w",
+      "-t",
+      window,
+      "@sf-project",
+      name,
+      ";",
+      "set-option",
+      "-w",
+      "-t",
+      window,
+      "@sf-pair",
+      pair,
+      ";",
+      "set-option",
+      "-p",
+      "-t",
+      window,
+      "@sf-role",
+      "SOURCE",
+      ";",
+      "split-window",
+      "-dh",
+      "-l",
+      splitSize(Number(cols), true),
+      "-t",
+      window,
+      "-c",
+      cwd,
+      ...piCommand,
+      ";",
+      "set-option",
+      "-p",
+      "-t",
+      window + ".right",
+      "@sf-role",
+      "PI",
+    ],
+    env,
+  );
+  if (saved)
+    // The task is open and usable by now. Whatever cannot come back must not take it away.
+    try {
+      const others = saved.tabs.filter((tab) => tab !== shown);
+      if (others.length && shown) park(tmux, tools, name, tag, pair, target, path, others, env);
+      restore.arrange(tmux, env, target, saved, path);
+    } catch (error) {
+      console.error(`source-first: ${tag} is open, but not all of it came back: ${error instanceof Error ? error.message : error}`);
+    }
+  return target;
+}
+
 export function prepare(
   tmux: string[],
   tools: Tools,
@@ -182,85 +316,29 @@ export function prepare(
         return target;
       }
     }
-    const tag = task ?? "main",
-      pair = newPair();
-    const piCommand = conversation(tools, name, tag, pair);
-    const path = projects.checkout(root, tag, worktrees, env, true);
-    const [cols, rows] = fixedSize ? ["160", "46"] : screen(tmux, origin);
-    // The exact names address creation. Stable IDs address everything afterwards.
-    const create = existing
-      ? ["new-window", "-d", "-t", existing.sid + ":"]
-      : ["new-session", "-d", "-s", name, "-x", cols, "-y", rows];
-    const window = (existing?.sid ?? "=" + name) + ":=" + tag;
-    const cwd = path.replaceAll("#", "##");
-    return output(
-      [
-        ...tmux,
-        ...create,
-        "-P",
-        "-F",
-        "#{session_id}:#{window_id}",
-        "-n",
-        tag,
-        "-c",
-        cwd,
-        "-e",
-        "PATH=" + env.PATH,
-        ...editor(tools, pair),
-        ";",
-        "set-option",
-        "-t",
-        window,
-        "@sf-root",
-        root,
-        ";",
-        "set-option",
-        "-w",
-        "-t",
-        window,
-        "@sf-task",
-        tag,
-        ";",
-        "set-option",
-        "-w",
-        "-t",
-        window,
-        "@sf-project",
-        name,
-        ";",
-        "set-option",
-        "-w",
-        "-t",
-        window,
-        "@sf-pair",
-        pair,
-        ";",
-        "set-option",
-        "-p",
-        "-t",
-        window,
-        "@sf-role",
-        "SOURCE",
-        ";",
-        "split-window",
-        "-dh",
-        "-l",
-        splitSize(Number(cols), true),
-        "-t",
-        window,
-        "-c",
-        cwd,
-        ...piCommand,
-        ";",
-        "set-option",
-        "-p",
-        "-t",
-        window + ".right",
-        "@sf-role",
-        "PI",
-      ],
-      env,
-    );
+    const size: Size = fixedSize ? ["160", "46"] : screen(tmux, origin);
+    if (existing || task) return create(tmux, tools, root, name, task ?? "main", env, size, existing?.sid);
+
+    // The whole project was closed, so all of its windows come back.
+    const windows = restore.project(name, root);
+    const missing = ({ task }: restore.Window) => task && task !== "main" && !isDir(join(worktrees, name, task));
+    const first = windows.find((window) => window.task && !missing(window)) ?? { task: "main", active: true };
+    const target = create(tmux, tools, root, name, first.task, env, size);
+    const [sid] = target.split(":");
+    let active = target;
+    for (const window of windows) {
+      if (window === first || missing(window)) continue;
+      try {
+        const opened = window.task
+          ? create(tmux, tools, root, name, window.task, env, size, sid)
+          : restore.plain(tmux, env, sid, window, root);
+        if (window.active) active = opened;
+      } catch (error) {
+        console.error(`source-first: could not reopen ${window.name}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    output([...tmux, "select-window", "-t", active], env);
+    return active;
   });
 }
 
@@ -329,7 +407,7 @@ export function reopen(tmux: string[], tools: Tools, program: string, side: stri
       const last = first["@sf-session"];
       const resume = isAbsolute(last) && isFile(last) ? ["--session", last] : ["--continue"];
       const command =
-        program === "pi" ? [...conversation(tools, name, task, pair), ...resume] : editor(tools, pair);
+        program === "pi" ? [...conversation(tools, name, task, pair), ...resume] : editor(tools, name, task, pair);
       const width = Number(panes.find((p) => p.pane_id === pane)?.pane_width);
       const size = side === "below" ? "50%" : splitSize(width, program === "pi");
       checkOrigin(tmux, origin);

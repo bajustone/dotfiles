@@ -71,6 +71,12 @@ local function conflict(buf)
   return changed
 end
 
+-- Edits kept while Neovim was closed belong to an older version of this file.
+function _G.SourceFirstOutdated(buf)
+  baseline[buf] = 'older'
+  conflict(buf)
+end
+
 api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile', 'BufWritePost' }, {
   group = group,
   callback = function(e)

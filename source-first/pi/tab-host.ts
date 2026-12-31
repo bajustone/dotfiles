@@ -145,17 +145,19 @@ export class TabHost {
       if (!parked && local["@sf-role"] !== "PI") return;
       this.localId = existing ?? (parked ? launchId : randomBytes(16).toString("hex"));
       const savedName = (existing && nameOf(decode(local[key.name]))) ||
-        (parked && nameOf(process.env.SOURCE_FIRST_TAB_NAME ?? "")) || this.task;
+        nameOf(process.env.SOURCE_FIRST_TAB_NAME ?? "") || this.task;
       const updates = [
         option(this.pane, key.owner, this.pair + ":" + process.pid + ":" + this.localId),
         option(this.pane, key.name, encode(savedName)), option(this.pane, key.conversation, this.sessionId),
         option(this.pane, key.file, encode(this.sessionFile)), option(this.pane, key.draft, "0"), option(this.pane, key.staged, "0"),
+        option(this.pane, "@sf-keeps", "1"),
         parked ? option(this.pane, "@sf-role", "PI-PARKED") : this.windowSession(this.sessionFile),
       ];
       this.runGuard(local, parked ? this.hiddenChecks() : this.taskChecks(), updates.join(" ; "));
       this.label = savedName;
       log.tab = ref(this.localId);
       this.update();
+      this.remember();
       this.timer = setInterval(() => this.poll(), 1200);
       this.timer.unref();
     } catch { /* Outside a live paired task, leave the ordinary prompt alone. */ }
@@ -163,6 +165,7 @@ export class TabHost {
 
   // A roster read can straddle a swap. Never substitute the task name for this tab.
   get localName() { return this.label; }
+  get paired() { return !!this.localId; }
   snapshot(): TabSnapshot { return this.view; }
   list(): readonly Tab[] { return this.view.tabs; }
   current(): Tab | undefined { return this.view.tabs.find(tab => tab.id === this.view.currentId); }
@@ -489,7 +492,13 @@ export class TabHost {
     } finally {
       this.busy = false;
       this.refresh();
+      this.remember();
     }
+  }
+
+  /** Have the launcher note which conversations are open, for the next time this project opens. */
+  private remember() {
+    try { this.tmux("sf-remember"); } catch { /* A server from before this command. Closing the session still notes them. */ }
   }
 
   private launchArgs(saved?: { file: string; id: string }) {

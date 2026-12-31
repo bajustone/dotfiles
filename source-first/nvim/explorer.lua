@@ -186,9 +186,11 @@ function M.start()
   local folder = api.nvim_get_current_buf()
   vim.cmd.enew()
   api.nvim_buf_delete(folder, { force = true })
+  local function files() if vim.o.columns >= 72 then require('nvim-tree.api').tree.open({ path = dir }) end end
+  if SourceFirstKeeper.restore(files) then return end
   local win = api.nvim_get_current_win()
   local title = vim.wo[win].winbar
-  if vim.o.columns >= 72 then require('nvim-tree.api').tree.open({ path = dir }) end
+  files()
   -- After the split, so the page is centred in the width it really has.
   local dashboard = require('snacks').dashboard.open({ win = win, buf = api.nvim_win_get_buf(win) })
   vim.wo[win][0].winbar = title

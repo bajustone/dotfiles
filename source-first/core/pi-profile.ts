@@ -55,6 +55,7 @@ const adapter = [
   "log",
   "watch",
   "worked",
+  "keep",
 ];
 const files = [
   ...adapter.map((name) => "pi/" + name + ".ts"),

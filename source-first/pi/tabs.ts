@@ -36,6 +36,7 @@ export class Tabs {
   get blocked() { return this.open || this.busy; }
   refresh() { this.host.refresh(); }
   get name() { return this.host.localName; }
+  get paired() { return this.host.paired; }
   update(draft: boolean, staged: number) {
     this.host.setDraft(draft);
     this.host.setStaged(staged);
@@ -159,7 +160,7 @@ export class Tabs {
       const lost = losses(tab);
       const children = tab.children === undefined ? " Child activity unknown." : tab.children ? ` ${tab.children} active; child jobs may continue.` : "";
       const warning = `Close pi:${tab.name}?` + (tab.state === "exited" ? "" : ` Stops Pi (${states[tab.activity ?? "unknown"][1]}).`) +
-        (lost ? ` Lost: ${lost}.` : "") + children;
+        (!lost ? "" : tab.state === "exited" ? ` Lost: ${lost}.` : ` Kept with the chat: ${lost}.`) + children;
       return { ...common, title: "Close tab", keys: [bind("y close")],
         foot: "Saved messages remain available. Esc cancels.",
         visibleText: all => { d.shown = all; },
