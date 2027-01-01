@@ -346,7 +346,10 @@ One question at a time stands above Pi's prompt. Each option says what you get a
 - Pi waits without a time limit, and its tab says `needs you`. If you send a message instead, Pi replies first and then asks again.
 - **Pi investigates first, and each question comes from facts in your source.** The panel shows them with their file and line. A fact is rejected if Pi did not read that line in this conversation, or if the line changed since. This proves that Pi saw the line, not that it understood it.
 - Pi writes questions and plans in simple technical English: short sentences, one idea in each. A question that is too long, praises an option or asks two things is sent back to Pi.
-- A reload or `F8` ends the open questions; the answers that you gave stay in the conversation.
+- **Open questions and an open summary survive** `F8`, a reload, a crash and closing the project, with your answers, marks, notes and half-typed text. They are in the panel when you open that conversation again. After a crash, `Ctrl-S R` opens it in the exited pane; `Ctrl-S r` can start a new conversation there. Nothing was sent meanwhile; your last answer goes to Pi as a message and starts it again. `/steps` without words also opens them.
+- If a cited line changed while a question waited, the panel says so, and Pi is told to read it again.
+- **To leave them**, send any other message. Pi does what it says, and asks again only if you go on planning. `/steps` with words starts a new interview. Another branch in `/tree` also clears them.
+- They are a private file beside the plan, one for each conversation. It goes when the steps are proposed or you discard the plan.
 
 #### Change an answer, and read the summary
 

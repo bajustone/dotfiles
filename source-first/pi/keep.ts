@@ -22,6 +22,12 @@ function folder() {
 export const planFolder = (ctx: ExtensionContext) =>
   ctx.mode === "tui" && /^[0-9a-f]{32}$/.test(process.env.SOURCE_FIRST_PAIR ?? "") ? folder() : undefined;
 
+/** The planning questions of this conversation, while they are open. Discarding the plan removes it. */
+export function interviewFile(ctx: ExtensionContext) {
+  const dir = planFolder(ctx), id = ctx.sessionManager.getSessionId();
+  return dir && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? join(dir, "plan-interview-" + id + ".json") : undefined;
+}
+
 function place(conversation: string) {
   const dir = folder();
   if (!dir || !/^[a-zA-Z0-9_-]{1,128}$/.test(conversation)) return;

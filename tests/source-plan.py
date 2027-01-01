@@ -597,6 +597,7 @@ def planning(p):
     leader('p', 'n')
     p.until('not offered', lambda: p.ask(source, 'expand("%:t")') != 'plan.md')
     leader('p', 'n')
+    (folder / 'plan-interview-other.json').write_text('{}')  # questions of a conversation that is closed
     leader('p', 'D')
     p.see(source, 'Delete this task')
     p.keys(source, 'd')

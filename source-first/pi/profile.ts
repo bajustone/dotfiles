@@ -400,7 +400,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     }
     out.push(...panel);
     // While Pi waits for you, nothing runs.
-    const doing = rows >= 14 && !asked.waiting ? now?.activity(width, agents.total) : undefined;
+    const doing = rows >= 14 && !asked.holds ? now?.activity(width, agents.total) : undefined;
     if (doing) out.push(doing, ...(roomy ? [""] : []));
     out.push(...now?.info(width) ?? []);
     if (alone) {
@@ -584,7 +584,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
   });
   watch(pi);
   progress(pi, () => panel?.total);
-  proposal(pi, () => questions?.open, () => questions?.reset());
+  proposal(pi, () => questions?.open, () => questions?.reset(), () => !!questions?.enter());
   interview(pi, () => questions);
   // Only Source First's own Pi learns how to read these logs.
   pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));
@@ -626,7 +626,11 @@ export default function sourceFirst(pi: ExtensionAPI) {
     const inspector = tools = new Tools(pi, ctx, () => redraw());
     const engine = new Engine(pi, ctx);
     const effort = new Effort(engine, ctx, () => redraw());
-    const asked = questions = new Interview(ctx, () => redraw(), waiting => { agents.waiting = waiting; agents.update(); });
+    const asked = questions = new Interview(ctx, () => redraw(), (waiting, kept) => {
+      agents.waiting = waiting;
+      agents.asks = !!kept;
+      agents.update();
+    }, text => pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "followUp" }));
     const footer: Footer = { rows: 1, branch: () => null, status: () => "" };
     ctx.ui.setEditorComponent((tui, theme, kb) => {
       function block(reason: string) {
@@ -672,6 +676,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
         const draft = bring(id, tray);
         if (draft && !prompt.getText()) prompt.setText(draft);
       }
+      asked.restore();
       stow = () => keep(id, prompt.getExpandedText(), tray);
     }
 

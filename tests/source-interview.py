@@ -173,6 +173,16 @@ def exercise(p):
     p.keys(pi, 'Enter', 'F8')
     p.until('stopped', lambda: state() == 'stopped')
     gone('When must it stop?')
+    p.see(pi, 'Pi stopped', 'Enter continue')
+    # It goes on where it was. The last answer starts Pi.
+    count = len(Provider.requests)
+    Planner.script[:] = ['Going on.']
+    p.keys(pi, 'Enter')
+    p.see(pi, 'When must it stop?', 'Pi stopped. After your last answer, Pi continues.')
+    p.keys(pi, '2', 'Enter')
+    p.see(pi, 'Going on.')
+    said = json.dumps(Provider.requests[-1]['messages'][-1], ensure_ascii=False)
+    assert len(Provider.requests) == count + 1 and 'answered after an interruption' in said and 's4 (When must it stop?): After 1 day' in said, said
     Planner.script[:] = []
     print('PASS: Esc puts it aside, a message goes first, e ends the questions, F8 stops; the answers stay')
 
@@ -211,6 +221,11 @@ def exercise(p):
     Planner.script[:] = ['Explained.']
     Planner.go.set()
     p.see(pi, 'Explained.')
+    # Pi did not ask again. The question and the note are still there.
+    p.see(pi, 'Pi stopped', 'Enter continue')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'What must work first?', 'Pi stopped. After your last answer')
+    p.keys(pi, 'Escape')
     print('PASS: ? explains the chosen option or the question, answers nothing, and the question comes back with the choice and the note')
 
     # A fact is current, or it is not a fact.
@@ -332,6 +347,118 @@ def exercise(p):
     assert len(found) == 1 and 'The user accepted the summary' in json.dumps(Provider.requests[-1]['messages'])
     found[0].unlink()
     print('PASS: the summary opens, changes and corrects answers; accepting it lets Pi propose the steps')
+
+    # Killed, closed and opened again: the questions wait with everything you did, and nothing is sent by itself.
+    store = lambda: list((p.tmp / 'state').rglob('plan-interview-*'))
+    assert not store(), store()
+    def back():  # Ctrl-S R opens the same conversation in an exited pane
+        p.run(p.launcher, '--reload', p.mx('display-message', '-pt', pi, '#{window_id}'))
+        p.until('runs again', lambda: p.mx('display-message', '-pt', pi, '#{pane_dead}') == '0')
+    def again():
+        nonlocal source, pi
+        source, pi = p.ready()
+        p.until('needs you', lambda: state() == 'waiting')
+    send('/steps survive', ('plan_ask', dict(questions=[ids(FIRST, 'a', 'Result')])),
+         ('plan_ask', dict(questions=[ids(WHICH, 'b', 'Causes', depends_on=['a']), ids(STOP, 'c', 'Limit')], next=['Alert'])), 'never')
+    p.see(pi, 'What must work first?')
+    p.keys(pi, 'Enter', '2', 'Enter')
+    p.see(pi, '◆ Causes')
+    p.keys(pi, '1', '2', 'l', 'o')
+    p.type(pi, 'half a thou')
+    time.sleep(.8)
+    assert len(store()) == 1 and store()[0].stat().st_mode & 0o777 == 0o600 and 'half a thou' in store()[0].read_text()
+    count = len(Provider.requests)
+    subprocess.run(['kill', '-9', p.mx('display-message', '-pt', pi, '#{pane_pid}')])
+    p.until('exited', lambda: p.mx('display-message', '-pt', pi, '#{pane_dead}') == '1')
+    path.write_text(path.read_text().replace('send 12 twice\n', 'send 12 thrice\n'))
+    back()
+    again()
+    p.see(pi, 'Planning  ✓━━○━━◆┄┄◌', '✓ Result', 'These questions are from', 'half a thou', 'This line changed.', 'Maybe: Alert')
+    p.keys(pi, 'Enter', 'Enter')
+    p.see(pi, 'Enter answers with your text')
+    p.keys(pi, 'h')
+    p.see(pi, '[x] The service is down', '[x] The answer is late', 'Enter answers with options 1 and 2')
+    p.keys(pi, 'Enter')
+    p.see(pi, '✓ Causes')
+    p.attach()
+    p.close('The rest comes back')
+    p.open()
+    again()
+    p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', '50')
+    p.see(pi, 'Planning  ✓━━✓━━◆┄┄◌', 'half a thou')
+    assert len(Provider.requests) == count
+    Planner.script[:] = [summary(), 'never']
+    p.keys(pi, 'Enter', 'o')
+    p.type(pi, 'ght')
+    p.keys(pi, 'Enter')
+    time.sleep(1)
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Your answers', 'half a thought')
+    said = json.dumps(Provider.requests[count]['messages'][-1], ensure_ascii=False)
+    for word in ('b (Which failures must run again?): The service is down; The answer is late', 'half a thought', 'src/send.txt:12. Read them again'):
+        assert word in said, (word, said)
+    print('PASS: after a crash and after closing the project, answers, marks and half-typed text are there; the last answer starts Pi')
+
+    # The summary survives too. /reload, then another message: Pi does that, and knows what it has.
+    p.keys(pi, 'F8')
+    p.see(pi, 'Pi stopped')
+    p.keys(pi, 'Escape', 'i', 'C-u')
+    p.type(pi, '/reload')
+    p.keys(pi, 'C-y')
+    again()
+    p.see(pi, 'Your answers', 'After you accept the')
+    Planner.script[:] = ['Something else done.']
+    p.keys(pi, 'Escape', 'i', 'C-u')
+    p.type(pi, 'do something else')
+    p.keys(pi, 'C-y')
+    p.see(pi, 'Something else done.')
+    gone('Your answers')
+    assert 'Only if it continues the planning, call plan_summary again' in json.dumps(Provider.requests[-1]['messages'])
+    p.until('not waiting', lambda: state() == 'done')
+    print('PASS: a summary survives F8 and /reload; another message puts the questions away')
+
+    # A damaged file is not shown, and /steps starts clean. An accepted interview leaves no file.
+    send('/steps damaged', look('src/send.txt'), ('plan_ask', dict(questions=[ids(FIRST, 'a', 'Result')])), 'never')
+    p.see(pi, 'What must work first?')
+    p.keys(pi, 'F8')
+    p.see(pi, 'Pi stopped')
+    p.keys(pi, 'C-d')
+    p.until('exited', lambda: p.mx('display-message', '-pt', pi, '#{pane_dead}') == '1')
+    broken = json.loads(store()[0].read_text())
+    broken['asked'][0]['options'] = 7
+    store()[0].write_text(json.dumps(broken))
+    back()
+    source, pi = p.ready()
+    p.see(pi, 'To pi:main')
+    time.sleep(1)
+    assert 'Planning' not in p.screen(pi).splitlines()[-20:] and not store() and state() != 'waiting', p.screen(pi)
+    send('/steps clean', ('plan_ask', dict(questions=[ids(FIRST, 'a', 'Result')])), summary(), propose, 'Proposed.')
+    p.see(pi, 'What must work first?')
+    p.keys(pi, 'Enter', '1', 'Enter')
+    p.see(pi, 'Your answers')
+    p.keys(pi, 'Enter', 'p', 'Enter')
+    p.see(pi, 'Proposed.')
+    assert not store(), store()
+    for found in (p.tmp / 'state').rglob('plan-proposal.json'):
+        found.unlink()
+    print('PASS: a damaged file is put away; a finished interview leaves none')
+
+    # A summary without any question is kept as well, and still needs your word.
+    send('/steps clear request', summary(('Scope', 'The prompt only')), 'never')
+    p.see(pi, 'The prompt only')
+    time.sleep(.6)
+    subprocess.run(['kill', '-9', p.mx('display-message', '-pt', pi, '#{pane_pid}')])
+    p.until('exited', lambda: p.mx('display-message', '-pt', pi, '#{pane_dead}') == '1')
+    back()
+    again()
+    p.see(pi, 'The prompt only', 'After you accept the')
+    Planner.script[:] = [propose, 'Steps are ready.']
+    p.keys(pi, 'Enter', 'p', 'Enter')
+    p.see(pi, 'Steps are ready.')
+    assert not store() and list((p.tmp / 'state').rglob('plan-proposal.json'))
+    for found in (p.tmp / 'state').rglob('plan-proposal.json'):
+        found.unlink()
+    print('PASS: a summary without questions survives a crash')
 
     # A long summary in small panes: nothing is cut off without a word, and what Enter does stays.
     for width, height in ((57, 32), (57, 20), (41, 24)):

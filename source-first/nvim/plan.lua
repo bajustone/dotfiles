@@ -267,6 +267,7 @@ local function discard()
     api.nvim_buf_delete(buf, { force = true })
   end
   for _, path in ipairs({ file, file .. '~', proposed }) do uv.fs_unlink(path) end
+  for name in vim.fs.dir(dir) do if name:match('^plan%-interview%-') then uv.fs_unlink(dir .. '/' .. name) end end
   SourceFirstKeeper.save() -- the kept session no longer names it
   if not progress.clear(reports) or uv.fs_stat(file) then return warn('could not delete all of it in ' .. dir) end
   vim.notify('Plan discarded.')

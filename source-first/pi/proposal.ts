@@ -51,8 +51,8 @@ function checked(p: Proposal): Proposal {
   return { title, objective, steps, later: list(p.later), undecided: list(p.undecided), replaces: p.replaces?.replace(/\.+$/, "") };
 }
 
-/** open: why an interview does not allow steps yet. fresh: forget it. */
-export function proposal(pi: ExtensionAPI, open: () => string | undefined, fresh: () => void) {
+/** open: why an interview does not allow steps yet. fresh: forget it. resume: open what was interrupted. */
+export function proposal(pi: ExtensionAPI, open: () => string | undefined, fresh: () => void, resume: () => boolean) {
   pi.on("session_start", (_event, ctx) => {
     const dir = planFolder(ctx);
     if (!dir) return;
@@ -101,6 +101,7 @@ export function proposal(pi: ExtensionAPI, open: () => string | undefined, fresh
     handler: async (args, ctx) => {
       if (!planFolder(ctx)) return ctx.ui.notify("The plan needs a Source First task window.", "warning");
       if (!ctx.isIdle()) return ctx.ui.notify("Pi is working. Wait, or stop it with F8.", "warning");
+      if (!args.trim() && resume()) return;
       fresh();
       const what = args.trim() || "Plan what we discussed in this conversation.";
       pi.sendUserMessage("/skill:source-first-plan " + what, { expandPromptTemplates: true });

@@ -79,6 +79,7 @@ function project(data: Data) {
 export class Agents {
   state: State = "idle";
   waiting = false;
+  asks = false; // a question was kept while Pi was closed, and no run waits for it
   failed = false;
   open = false;
   private selected = 0;
@@ -167,7 +168,7 @@ export class Agents {
     if (this.activity && ctx.sessionManager.getSessionId() === this.id) this.activity.tool(message);
   }
 
-  get status(): State { return this.waiting && this.state === "working" ? "waiting" : this.state; }
+  get status(): State { return (this.state === "working" ? this.waiting : this.asks) ? "waiting" : this.state; }
 
   shellStarted(command: string) { this.shell = command; this.update(); }
   /** Also called for commands that are drawn again from the history. */
