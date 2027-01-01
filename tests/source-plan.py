@@ -34,13 +34,18 @@ class Planner(Provider):
             self.go.clear()
             self.paused.clear()
             act = self.script.pop(0)
+        if isinstance(act, dict):
+            act = ('plan_propose', act)
         if isinstance(act, str):
             deltas = [(dict(role='assistant', content=act), None), ({}, 'stop')]
         else:
-            status, note, *other = act
-            args = dict(handoff=other[0] if other else steps[-1], status=status, note=note)
+            call = len(act) == 2 and isinstance(act[1], dict)  # any other tool, with its arguments
+            name, (status, note, *other) = 'plan_update', ('', '') if call else act
+            args = dict(handoff=other[0] if other else steps[-1] if steps else '', status=status, note=note)
+            if call:
+                name, args = act
             deltas = [(dict(role='assistant', tool_calls=[dict(index=0, id=f'c{len(self.requests)}', type='function',
-                       function=dict(name='plan_update', arguments=json.dumps(args)))]), None), ({}, 'tool_calls')]
+                       function=dict(name=name, arguments=json.dumps(args)))]), None), ({}, 'tool_calls')]
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -480,6 +485,126 @@ def progress(p):
     print('PASS: reports survive a restart; discard removes them, and a late report does not bring them back')
 
 
+def planning(p):
+    source, pi = p.ready()
+    pi = p.panes()['PI']
+    folder = p.tmp / f'state/source-first/restore/{p.name}.main'
+    waiting, plan = folder / 'plan-proposal.json', folder / 'plan.md'
+
+    def step(title, **more):
+        return dict(dict(title=title, result=title + ' is there', done_when='test ' + title.lower() + ' passes'), **more)
+
+    def ask(words, *script):
+        Planner.script[:] = script
+        p.keys(pi, 'Escape', 'i', 'C-u')
+        p.type(pi, words)
+        p.keys(pi, 'C-y')
+        p.until('answered', lambda: not Planner.script)
+        p.see(pi, script[-1])
+
+    def said():
+        return json.dumps(Provider.requests[-1]['messages'], ensure_ascii=False)
+
+    def text():
+        return json.loads(p.ask(source, 'json_encode(getline(1,"$"))'))
+
+    def leader(*keys):
+        p.keys(source, 'Escape', 'Space', *keys)
+
+    # Vague steps go back to Pi with what is wrong. A sound proposal waits, and changes nothing.
+    assert not plan.exists() and not waiting.exists()
+    p.until('source', lambda: p.ask(source, 'expand("%:t")') != 'plan.md')
+    was = p.windows(source)
+    first = dict(title='Vim motions in zsh', objective='Move and select in the terminal as in Vim.',
+                 steps=[step('1. Normal mode', not_included='Visual mode'), step('Select text', notes='In zsh/.zshrc')], later=['Search'], undecided=['Which paste key?'])
+    ask('/steps add vim motions', dict(first, steps=[dict(title='Do it', result='it works correctly', done_when='')] * 11), 'Which mode first?')
+    assert 'one result, one check, one diff to review' in said() and 'add vim motions' in said(), said()[-3000:]
+    for reason in ('there are 11 steps', 'done_when is empty', 'says “works correctly”', 'same title as another'):
+        assert reason in said(), reason
+    assert not waiting.exists()
+    ask('the first', first, 'Read it with Space pn.')
+    assert waiting.stat().st_mode & 0o777 == 0o600 and not plan.exists() and p.windows(source) == was
+    p.until('announced', lambda: 'Pi proposes 2 steps for the plan' in p.ask(source, 'execute("messages")'))
+    assert 'Do not start on a step' in said()
+    print('PASS: /steps loads the guide; vague steps are sent back; a proposal waits and opens nothing')
+
+    # Read, leave, read again, accept, take back.
+    leader('p', 'n')
+    p.see(source, 'Pi proposes a plan · 2 steps', 'Objective: Move and select', '1.2 Select text', 'Not included: Visual mode', 'Undecided: Which paste key?', 'x decline')
+    p.keys(source, 'Escape')
+    assert text()[0] == '# ' and waiting.exists()
+    leader('p', 'n')
+    p.until('hidden', lambda: p.ask(source, 'expand("%:t")') != 'plan.md')
+    leader('p', 'n')
+    p.see(source, 'x decline')
+    p.keys(source, 'a')
+    whole = ['# Vim motions in zsh', '', 'Objective: Move and select in the terminal as in Vim.', '',
+             '## 1.1 Normal mode', 'Result: 1. Normal mode is there', 'Done when: test 1. normal mode passes', 'Not included: Visual mode', '',
+             '## 1.2 Select text', 'Result: Select text is there', 'Done when: test select text passes', 'Notes: In zsh/.zshrc', '',
+             '## Later', '- Search', '- Undecided: Which paste key?']
+    p.until('added', lambda: text() == whole)
+    assert plan.read_text().splitlines() == whole and not waiting.exists() and p.ask(source, 'line(".")') == '5'
+    p.keys(source, 'u')
+    assert text()[0] == '# ' and len(text()) == 6
+    p.keys(source, 'C-r')
+    assert text() == whole
+    sent = len(Provider.requests)
+    p.do(source, '5')
+    leader('p', 'r')
+    p.see(pi, 'STEP  1.1 Normal mode', '1 staged')
+    assert len(Provider.requests) == sent
+    p.keys(pi, 'F6', 'd')
+    print('PASS: a adds it as one change with the steps numbered, ready to hand over; Esc and u leave the plan as it was')
+
+    # A plan that is there keeps your words: a step is split in its place, a phase goes after the last step.
+    p.do(source, 'call setline(3, "Objective: my own words")')
+    ask('split 1.1', dict(first, steps=[step('Move'), step('Count')], later=[], undecided=[], replaces='1.1'), 'Split it.')
+    p.see(source, 'Pi proposes 2 steps')
+    leader('p', 'n')
+    p.see(source, 'in place of 1.1 Normal mode', '1.1.2 Count')
+    assert 'Select text is there' not in p.screen(source).split('in place of')[1].split('x decline')[0]
+    p.do(source, 'call setbufline("plan.md", 11, "Result: changed while you read")')
+    p.keys(source, 'a')
+    split = ['# Vim motions in zsh', '', 'Objective: my own words', '',
+             '## 1.1.1 Move', 'Result: Move is there', 'Done when: test move passes', '',
+             '## 1.1.2 Count', 'Result: Count is there', 'Done when: test count passes', '',
+             '## 1.2 Select text', 'Result: changed while you read', 'Done when: test select text passes', 'Notes: In zsh/.zshrc', '',
+             '## Later', '- Search', '- Undecided: Which paste key?']
+    p.until('split', lambda: text() == split)
+    ask('next phase', dict(first, steps=[step('Search')], later=['Marks'], undecided=[]), 'Next one.')
+    leader('p', 'n')
+    p.see(source, 'Pi proposes 1 step after 1.2')
+    p.keys(source, 'a')
+    grown = split[:17] + ['## 2.1 Search', 'Result: Search is there', 'Done when: test search passes', ''] + split[17:] + ['- Marks']
+    p.until('grown', lambda: text() == grown)
+    print('PASS: a step that is too big is split in its place, the next phase goes after the last step; your text stays')
+
+    # Newer while you read, declined, and thrown away with the plan.
+    ask('again', dict(first, steps=[step('Old idea')]), 'One idea.')
+    leader('p', 'n')
+    p.see(source, 'Old idea')
+    ask('better', dict(first, steps=[step('New idea')]), 'A better idea.')
+    p.keys(source, 'a')
+    p.until('refused', lambda: 'Pi has changed its proposal' in p.ask(source, 'execute("messages")'))
+    assert text() == grown
+    leader('p', 'n')
+    p.see(source, 'New idea')
+    p.keys(source, 'x')
+    p.until('declined', lambda: not waiting.exists())
+    assert text() == grown
+    ask('last', dict(first, steps=[step('Unread')]), 'Never read.')
+    waiting.write_text(waiting.read_text().replace('Unread is there', 'x\\n## 9.9 smuggled'))
+    leader('p', 'n')
+    p.until('not offered', lambda: p.ask(source, 'expand("%:t")') != 'plan.md')
+    leader('p', 'n')
+    leader('p', 'D')
+    p.see(source, 'Delete this task')
+    p.keys(source, 'd')
+    p.until('gone', lambda: not plan.exists())
+    assert not list(folder.glob('plan*')) and not p.run('git', '-C', p.root, 'status', '--porcelain')
+    print('PASS: only the proposal that you read is added; x and discard leave none; a damaged one is not shown')
+
+
 if __name__ == '__main__':
     Provider.release.set()
     with tempfile.TemporaryDirectory(prefix='sf-plan.', dir='/tmp', ignore_cleanup_errors=True) as temp:
@@ -490,6 +615,7 @@ if __name__ == '__main__':
                 exercise(project)
                 handover(project)
                 progress(project)
+                planning(project)
             finally:
                 subprocess.run(['tmux', '-S', str(project.sock), 'kill-server'], env=project.env, capture_output=True)
                 server.shutdown()

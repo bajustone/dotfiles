@@ -1,0 +1,271 @@
+"""Pi asks before it plans: real tmux and Pi. A question never takes a key, a key only chooses, and Enter answers."""
+from http.server import ThreadingHTTPServer
+import importlib.util
+import json
+import re
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('plan', ROOT / 'tests/source-plan.py')
+plan = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plan)
+restore, Planner, Provider = plan.restore, plan.Planner, plan.Provider
+
+
+def question(id, topic, text, *options, **more):
+    return dict(dict(id=id, topic=topic, question=text, why='It decides the first step.',
+                     facts=[dict(at='src/send.txt:12', says='send.txt sends one request.')],
+                     options=[dict(label=label, means=means) for label, means in options]), **more)
+
+
+FIRST = question('first', 'First', 'What must work first?',
+                 ('Failed refunds are in a list', 'You see which refunds failed. Someone must still repeat them.'),
+                 ('A failed refund runs again', 'Most refunds pass without help. The code must prevent a second payment.'),
+                 suggest=dict(options=[1], because='It is the smallest result.'))
+WHICH = question('which', 'Failures', 'Which failures must run again?',
+                 ('The service is down', 'It answers 502 or 503.'), ('The answer is late', 'The refund can be complete already.'),
+                 ('The bank refused the card', 'A second try rarely helps.'), several=True,
+                 suggest=dict(options=[1, 2], because='They pass after some minutes.'))
+STOP = question('stop', 'The end', 'When must it stop?', ('After 3 tries', 'It stops within a minute.'), ('After 1 day', 'It needs a place to store refunds.'))
+
+
+def exercise(p):
+    p.open()
+    source, pi = p.ready()
+    size = lambda: p.mx('display-message', '-pt', pi, '#{pane_width}x#{pane_height}')
+
+    def send(words, *script):
+        Planner.script[:] = script
+        p.keys(pi, 'Escape', 'i', 'C-u')
+        p.type(pi, words)
+        p.keys(pi, 'C-y')
+
+    def told():
+        return [m for m in Provider.requests[-1]['messages'] if m['role'] == 'tool'][-1]['content']
+
+    def answers(*words):
+        p.until(f'Pi was told {words}', lambda: Provider.requests[-1]['messages'][-1]['role'] == 'tool' and all(w in str(told()) for w in words))
+
+    def gone(*words):
+        p.until(f'gone {words}', lambda: not any(w in p.screen(pi) for w in words))
+
+    state = lambda: p.mx('display-message', '-pt', pi, '#{@sf-state}')
+    p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', '50')
+
+    # What a person cannot use goes back to Pi. Nothing is shown.
+    bad = question('Bad Id', 'x' * 15, 'How do we do this; and what about that? Is it robust?', ('Other', 'something'), ('Fast', 'word ' * 17 + 'end'))
+    # Nothing was read yet, so nothing can be asked. Afterwards a fact must be a line that Pi saw, as it is now.
+    look = lambda path: ('read', dict(path=path))
+    fact = lambda *facts: ('plan_ask', dict(questions=[dict(FIRST, facts=[dict(at=at, says='It sends one request.') for at in facts])]))
+    send('/steps make refunds reliable', fact(), fact('src/send.txt:12'), ('bash', dict(command='ls src')), fact('src/send.txt:12'), look('src/send.txt'),
+         fact('src/send.txt:12', 'src/retry.txt:3', 'src/gone.txt:1', 'src/send.txt:999', '../web-app', '/etc/hosts:1'), ('plan_ask', dict(questions=[bad])),
+         ('plan_ask', dict(questions=[FIRST], next=['The end'])), 'Thank you.')
+    p.see(pi, 'What must work first?', 'Planning  ◆┄┄◌', 'Maybe: The end', '1  Failed refunds are in a list',
+          'Someone must still repeat', 'Pi suggests option 1.', 'o  Write your own answer', 'd  Let Pi decide', 'e  End the questions', 'Choose an option.')
+    results = [str(m['content']) for m in Provider.requests[-1]['messages'] if m['role'] == 'tool']
+    assert 'has no facts' in results[0], results[0]
+    assert all('src/send.txt:12 is not in what you read' in results[i] for i in (1, 3)), results
+    many = results[5]
+    for fault in ('fact 2 src/retry.txt:3 is not in what you read', 'src/gone.txt:1 does not exist', 'has no line 999', '../web-app must be a file and a line',
+                  '/etc/hosts:1 is not in this checkout', 'more than 3 facts'):
+        assert fault in many, (fault, many)
+    assert 'fact 1' not in many, many
+    p.see(pi, 'src/send.txt:12  send.txt sends one request.')
+    print('PASS: a question needs facts; a list of files, a guess and another folder are not facts')
+    first = results[6]
+    for fault in ('id must have', 'topic is longer than 12', 'has a semicolon', 'one question mark', 'is not needed'):
+        assert fault in first, (fault, first)
+    assert 'ste-explain' in json.dumps(Provider.requests[0]['messages'])
+    p.until('needs you', lambda: state() == 'waiting')
+    assert 'Running plan_ask' not in p.screen(pi)
+    sent = len(Provider.requests)
+    print('PASS: a question with faults goes back to Pi; a good one shows each consequence, the suggestion and the progress')
+
+    # It takes no key. A held Enter goes in and stops there; any other word clears the choice.
+    p.type(pi, 'a draft 1')
+    p.see(pi, 'a draft 1', 'Esc Space pq open')
+    p.keys(pi, 'Enter', 'Enter')
+    assert len(Provider.requests) == sent and 'Choose an option.' in p.screen(pi)
+    p.keys(pi, 'C-u', 'BSpace', 'C-u', 'BSpace', 'C-u')
+    gone('a draft')
+    p.keys(pi, 'Enter', 'Enter', 'Enter')
+    p.see(pi, 'CHOOSE', 'Choose an option.')
+    p.keys(pi, '2')
+    p.see(pi, 'Enter answers with option 2')
+    p.keys(pi, 'z')
+    p.see(pi, 'Choose an option.')
+    p.keys(pi, 'i')
+    p.see(pi, 'Choose an option before')
+    p.keys(pi, 'j', 'j')
+    p.see(pi, 'Enter answers with option 2')
+    assert len(Provider.requests) == sent
+    p.keys(pi, 'i')
+    p.see(pi, 'INSERT', 'Enter keeps your text')
+    p.type(pi, 'only under 500 euro, 1 2 3 d e')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Note: only under 500 euro, 1 2 3 d e', 'Enter answers with option 2 and your note')
+    p.keys(pi, 'Enter')
+    answers('first (What must work first?): A failed refund runs again', 'Note: only under 500 euro, 1 2 3 d e')
+    p.see(pi, 'Thank you.')
+    gone('Planning')
+    p.until('no longer waiting', lambda: state() == 'done')
+    print('PASS: a draft keeps its keys, Enter alone never answers, a number chooses, and a note goes with the answer')
+
+    # Three at once: which are done, and how many are left.
+    send('go on', ('plan_ask', dict(questions=[WHICH, STOP, dict(FIRST, id='again', topic='Again')])), 'Good.')
+    p.see(pi, 'Planning  ✓━━◆━━○━━○', '◆ Failures', '○ The end', '○ Again', '✓ First', 'Mark each option', '[ ] The service is down')
+    p.keys(pi, 'Enter', '1', '3', '3', '2')
+    p.see(pi, '[x] The service is down', '[x] The answer is late', '[ ] The bank refused', 'Enter answers with options 1 and 2')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━◆━━○', '✓ Failures', '◆ The end', 'When must it stop?', 'Choose an option.')
+    p.keys(pi, 'l')
+    p.see(pi, 'Planning  ✓━━✓━━○━━◆', '◆ Again')
+    p.keys(pi, 'h', 'h')
+    p.see(pi, '[x] The answer is late', 'your answer', 'Planning  ✓━━◆━━○━━○', '◆ Failures', '○ The end')
+    p.keys(pi, '2', 'Enter')
+    p.see(pi, '◆ The end')
+    p.keys(pi, 'o')
+    p.type(pi, 'when support stops it, or is that too late?')
+    p.keys(pi, 'Escape')
+    p.see(pi, 'when support stops it')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━✓━━◆', '✓ The end', 'Pi suggests option 1')
+    p.keys(pi, 'd')
+    p.see(pi, 'Pi uses option 1', 'Enter lets Pi decide')
+    p.keys(pi, 'Enter')
+    answers('which (Which failures must run again?): The service is down\n', "stop (When must it stop?): The user wrote: “when support stops it, or is that too late?”",
+            'again (What must work first?): The user lets you decide. You suggested: Failed refunds are in a list')
+    p.see(pi, 'Good.')
+    print('PASS: three questions show what is done and what is left; h and l go to each; an answer can change before the last')
+
+    # Put aside, and a message instead. Neither loses an answer.
+    send('more', ('plan_ask', dict(questions=[dict(STOP, id='s2'), dict(FIRST, id='f2')])), 'About the cost.', )
+    p.see(pi, '◆ The end')
+    p.keys(pi, 'Enter', '1', 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━✓━━✓━━✓━━◆', 'What must work first?')
+    p.keys(pi, '2', 'Escape')
+    gone('Pi suggests')
+    p.see(pi, '? Planning  ✓━━✓━━✓━━✓━━✓━━◆  First', 'Enter open')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Enter answers with option 2')
+    p.keys(pi, 'Escape', 'Escape', 'i')
+    p.type(pi, 'what does it cost?')
+    p.keys(pi, 'C-y')
+    p.until('message sent', lambda: 'what does it cost?' in json.dumps(Provider.requests[-1]['messages']))
+    text = json.dumps(Provider.requests[-1]['messages'])
+    assert 'The user sent a message' in text and 'After 3 tries' in text and 'Not answered: f2' in text, text[-1500:]
+    p.see(pi, 'About the cost.')
+    send('stop here', ('plan_ask', dict(questions=[dict(STOP, id='s3')])), 'I decide the rest.')
+    p.see(pi, 'When must it stop?')
+    p.keys(pi, 'Enter', 'e')
+    p.see(pi, 'Enter ends the questions')
+    p.keys(pi, 'Enter')
+    answers('The user ended the questions', 'Not answered: s3')
+    p.see(pi, 'I decide the rest.')
+    send('last', ('plan_ask', dict(questions=[dict(STOP, id='s4')])), 'never')
+    p.see(pi, 'When must it stop?')
+    p.keys(pi, 'Enter', 'F8')
+    p.until('stopped', lambda: state() == 'stopped')
+    gone('When must it stop?')
+    Planner.script[:] = []
+    print('PASS: Esc puts it aside, a message goes first, e ends the questions, F8 stops; the answers stay')
+
+    # More about an option, then about the question. Nothing is answered, and your choices are still there.
+    two = ('plan_ask', dict(questions=[dict(WHICH, id='e1'), dict(FIRST, id='e2', topic='Result')], next=['more']))
+    send('explain', two, 'pause', 'never')
+    p.see(pi, '◆ Failures', '? explains the question')
+    # The facts open in Neovim like other code that Pi names, and the question stays.
+    p.keys(pi, 'F9')
+    p.see(pi, 'Code mentioned', 'src/send.txt:12')
+    p.keys(pi, 'Escape')
+    p.keys(pi, 'Enter', '1', 'Enter')
+    p.see(pi, 'What must work first?')
+    p.keys(pi, '2', 'i')
+    p.type(pi, 'really?')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'option 2 and your note')
+    p.keys(pi, '?')
+    p.see(pi, 'Pi explains option 2 in the chat')
+    told_last = lambda: next(str(m['content']) for m in reversed(Provider.requests[-1]['messages']) if m['role'] == 'tool')
+    p.until('asked to explain', lambda: 'more about option 2 (A failed refund runs again)' in told_last())
+    assert 'This is not an answer' in told_last() and 'e1 (Which failures' in told_last() and 'Not answered: e2' in told_last(), told_last()
+    Planner.script[:] = [('plan_ask', dict(questions=[dict(FIRST, id='e2', topic='Result')], next=['more'])), 'pause', 'never']
+    assert 'for: e2.' in told_last(), told_last()
+    count = len(Provider.requests)
+    Planner.go.set()
+    p.until('asks again', lambda: 'Note: really?' in p.screen(pi))
+    p.mx('send-keys', '-t', pi, 'Enter', 'Enter', 'Enter')  # meant for something else
+    p.see(pi, 'What must work first?', 'Note: really?', 'Enter answers with option 2 and your note')
+    assert len(Provider.requests) == count, ('an early Enter answered', len(Provider.requests) - count)
+    p.keys(pi, 'z')
+    p.see(pi, '? explains the question')
+    p.keys(pi, '?')
+    p.see(pi, 'Pi explains the question in the chat')
+    p.until('asked about the question', lambda: 'more about the question “What must work first?”' in told_last())
+    Planner.script[:] = ['Explained.']
+    Planner.go.set()
+    p.see(pi, 'Explained.')
+    print('PASS: ? explains the chosen option or the question, answers nothing, and the question comes back with the choice and the note')
+
+    # A fact is current, or it is not a fact.
+    path = p.root / 'src/send.txt'
+    path.write_text(path.read_text().replace('send 12\n', 'send 12 twice\n'))
+    send('again', fact('src/send.txt:12'), look('src/send.txt'), fact('src/send.txt:12'), 'Current.')
+    p.see(pi, 'What must work first?')
+    assert any('changed since' in str(m['content']) for m in Provider.requests[-1]['messages'][-6:]), Provider.requests[-1]['messages'][-6:]
+    p.keys(pi, 'Enter', 'd', 'Enter')
+    p.see(pi, 'Current.')
+    print('PASS: a line that changed after Pi read it must be read again')
+
+    # A new interview counts from zero.
+    send('/steps something else', ('plan_ask', dict(questions=[dict(FIRST, id='new')])), 'New.')
+    p.see(pi, 'Planning  ◆ ')
+    p.keys(pi, 'Enter', '1', 'Enter')
+    p.see(pi, 'New.')
+
+    # A long interview folds what is done, but never what is left.
+    module = next((p.tmp / 'data/source-first').glob('pi-vim-*/profile-*/interview.ts')).read_text()
+    code = module[module.index('export function stepper'):]
+    code = code[:code.index('\n}\n') + 3].replace('export ', '').replace('marks: string[], maybe: number, room: number', 'marks, maybe, room')
+    cases = [('✓✓◆○', 1, 27), ('✓' * 9 + '◆○○', 0, 60), ('✓' * 9 + '◆○○', 0, 27), ('✓' * 9 + '◆○○', 3, 27), ('✓' * 9 + '◆○○', 1, 20), ('✓✓✓✓✓◆○', 1, 10), ('◆', 0, 5)]
+    drawn = p.run('node', '-e', code + 'for (const [m, n, r] of ' + json.dumps(cases) + ') console.log(stepper([...m], n, r))').splitlines()
+    assert drawn == ['✓━━✓━━◆━━○┄┄◌', '━━'.join('✓' * 9 + '◆○○'), '━'.join('✓' * 9 + '◆○○'), '✓9◆○○┄◌◌◌', '✓9◆○○┄◌', '✓✓✓✓✓◆○┄◌', '◆'], drawn
+    print('PASS: the stepper grows, shortens its lines and folds what is done')
+
+    # Small panes keep the question, every option, the consequence of the choice and what Enter does.
+    for width, height in ((57, 32), (57, 20), (41, 24)):
+        p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', str(height))
+        p.mx('resize-pane', '-t', pi, '-x', str(width))
+        time.sleep(.6)
+        send('small', ('plan_ask', dict(questions=[dict(WHICH, id=f'w{width}{height}'), dict(FIRST, id=f'x{width}{height}')], next=['more'])), 'Fine.')
+        # A short pane shows one row until you open it.
+        p.until('asks', lambda: '? Planning' in p.screen(pi) if height <= 24 else 'Which failures must run again?' in p.screen(pi))
+        p.keys(pi, 'Enter', '2')
+        p.see(pi, '1  [ ] The service', '2  [x] The answer is late', '3  [ ] The bank refused', 'Enter answers with option 2')
+        assert re.search(r'Planning  (✓━*)+◆━*○┄*◌', p.screen(pi)) and 'The refund can be' in p.screen(pi), p.screen(pi)
+        drawn = p.screen(pi).splitlines()
+        assert len(drawn) <= height, (size(), p.screen(pi))
+        if '-v' in sys.argv:
+            print(p.screen(pi))
+        p.keys(pi, 'Enter', 'd', 'Enter')
+        p.see(pi, 'Fine.')
+    print('PASS: panes of 57 by 32, 57 by 20 and 41 by 24 keep the question, the options, the choice and the last line')
+
+
+if __name__ == '__main__':
+    Provider.release.set()
+    with tempfile.TemporaryDirectory(prefix='sf-ask.', dir='/tmp', ignore_cleanup_errors=True) as temp:
+        with ThreadingHTTPServer(('127.0.0.1', 0), Planner) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            project = restore.Project(Path(temp).resolve(), server.server_port, plan.e2e.installed_runtime(ROOT))
+            try:
+                exercise(project)
+            finally:
+                subprocess.run(['tmux', '-S', str(project.sock), 'kill-server'], env=project.env, capture_output=True)
+                server.shutdown()

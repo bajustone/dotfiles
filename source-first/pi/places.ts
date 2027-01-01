@@ -106,6 +106,12 @@ export function mentioned(ctx: ExtensionContext): Place[] {
       for (const part of message.content) {
         const path = part.type === "toolCall" && /^(edit|write)$/.test(part.name) ? part.arguments?.path : undefined;
         if (typeof path === "string") add(path, undefined, part.type === "toolCall" ? part.name + " by Pi" : "");
+        // The facts of a planning question are not in its reply.
+        const asked = part.type === "toolCall" && part.name === "plan_ask" ? part.arguments?.questions : undefined;
+        if (Array.isArray(asked)) for (const fact of asked.flatMap(q => Array.isArray(q?.facts) ? q.facts : [])) {
+          const [, file, line] = /^([^:]+):(\d+)/.exec(typeof fact?.at === "string" ? fact.at : "") ?? [];
+          if (file) add(file, line, typeof fact.says === "string" ? clean(fact.says).slice(0, 160) : "");
+        }
       }
     } else if (message.role === "toolResult" && message.toolName.startsWith("subagent")) scan(words(message.content));
   }

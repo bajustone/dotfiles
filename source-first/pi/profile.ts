@@ -15,6 +15,8 @@ import { Reader } from "./reader.ts";
 import { bring, keep } from "./keep.ts";
 import { watch } from "./watch.ts";
 import { progress } from "./progress.ts";
+import { proposal } from "./proposal.ts";
+import { Interview, interview } from "./interview.ts";
 import { follow } from "./worked.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -55,7 +57,7 @@ function hints(theme: ExtensionContext["ui"]["theme"], keys: string[], room: num
 // draws. Pi's own custom dialogs restore saved text on close, which would overwrite
 // concurrent edits and reset undo.
 function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, agents: Agents, places: Places, tools: Tools,
-                      effort: Effort, footer: Footer, head: () => Head, tabs: Tabs,
+                      effort: Effort, asked: Interview, footer: Footer, head: () => Head, tabs: Tabs,
                       tui: ConstructorParameters<typeof ModalEditor>[0],
                       kb: ConstructorParameters<typeof ModalEditor>[2]) {
   // Pi 1.11–1.12 have no public pre-submit hook. Gate the TUI method that
@@ -124,6 +126,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       ctx.ui.notify("Pi is not ready to submit.", "warning");
       return;
     }
+    // A message that steers reaches Pi only after the question has returned.
+    if (!follow) queueMicrotask(() => asked.interrupted());
     if (!tray.count) return follow ? next!() : submit();
 
     // Pi reads follow-ups synchronously via getExpandedText; submitValue
@@ -271,6 +275,10 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     c: { says: "chat", go: () => reader.open ? reader.leave() : reader.enter() },
     gd: { says: "changes", go: () => visit(pair => `v:lua.SourceFirstShow('${pair}')`, lost) },
     gw: { says: "worktrees", deep: true, go: () => visit(pair => `v:lua.SourceFirstShow('${pair}','worktrees')`, lost) },
+    pq: { says: "question", deep: true, go: () => {
+      if (reader.open) reader.leave();
+      if (!asked.enter()) ctx.ui.notify("Pi asks nothing now.", "info");
+    } },
     ph: { says: "history", go: () => {
       if (!process.env.TMUX) return ctx.ui.notify("The activity timeline is available in a Source First workspace.", "info");
       execFile("tmux", ["sf-history"], { timeout: 1000 }, error => {
@@ -291,7 +299,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     } },
   };
   let typed: string | undefined;
-  const waiting = () => reader.open ? reader.waiting
+  const waiting = () => reader.open ? reader.waiting : asked.active ? asked.writes
     : editor.getMode() !== "normal" || host.getModeLabel().startsWith(" EX") || !!host.isRepeatRecordingInProgress?.();
   function chord(data: string) {
     if (typed === undefined) {
@@ -311,6 +319,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const working = !ctx.isIdle();
     const stop = working ? ["F8 stop"] : [];
     const code = codeNamed() ? ["F9 open code"] : [];
+    if (asked.waiting && !hasDraft() && !editor.isShowingAutocomplete()) return ["Enter open", ...stop, label.startsWith("INSERT") ? "Esc normal" : "i insert"];
     if (label.startsWith("INSERT")) {
       if (editor.isShowingAutocomplete()) return ["Enter choose", working ? "Ctrl-Y steer now" : "Ctrl-Y send now", "Esc close list"];
       return [...stop, ...(working ? ["Ctrl-Y steer", "Alt-Enter follow up"] : ["Ctrl-Y send", "Shift-Enter preview"]),
@@ -330,7 +339,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     }
     const { theme } = ctx.ui;
     const reading = reader.open ? reader.status() : undefined;
-    const label = host.getModeLabel().trim();
+    const mine = asked.active && !reading;
+    const label = mine ? asked.label : host.getModeLabel().trim();
     const lit = head()?.focused !== false && !inspected();
     const mode = reading ? "CHAT" : label.startsWith("EX") ? label.replace(/^EX/, "COMMAND") : label;
     // White: the keys are text. Violet: they are commands.
@@ -341,7 +351,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     if (!lit) return sides(tag, brief(width - visibleWidth(tag) - 3) + " ", width);
     if (typed !== undefined) {
       const left = tag + "  " + theme.fg("accent", "Space" + (typed && " " + typed) + "…") + " ";
-      const next = Object.entries(chords).filter(([keys, { deep }]) => keys.startsWith(typed!) && (typed || !deep)).map(([keys, { says }]) => keys + " " + says);
+      const next = Object.entries(chords).filter(([keys, { deep }]) => keys.startsWith(typed!) && (typed || !deep) && (keys !== "pq" || asked.waiting)).map(([keys, { says }]) => keys + " " + says);
       const where = brief(width - visibleWidth(left) - 12);
       const room = width - visibleWidth(left) - (where ? visibleWidth(where) + 1 : 0);
       return sides(left + hints(theme, next, room, visibleWidth(next.join("  ")) <= room ? "  " : " "), where, width);
@@ -349,7 +359,7 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const news = reader.news ? theme.fg("syntaxType", "↓ New below") + theme.fg("muted", " G") : "";
     const left = tag + (reading?.says ? "  " + reading.says : "");
     const right = brief(width - visibleWidth(tag) - (width < 56 ? 4 : 25)) || [news, reading?.right].filter(Boolean).join("   ");
-    const keys = reading ? [...(ctx.isIdle() ? [] : ["F8 stop"]), ...(reader.news && !reading.right ? ["G newest"] : []), ...reading.keys] : keysNow(label);
+    const keys = mine ? asked.keys() : reading ? [...(ctx.isIdle() ? [] : ["F8 stop"]), ...(reader.news && !reading.right ? ["G newest"] : []), ...reading.keys] : keysNow(label);
     return sides(left + "  " + hints(theme, keys, width - visibleWidth(left) - 2 - (right ? visibleWidth(right) + 4 : 0)), right && right + " ", width);
   };
   /** In regular mode or a short pane, keep the checkout in the footer. */
@@ -374,14 +384,36 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
     const below = text.pop() ?? "";
     const roomy = rows >= 18;
     const out: string[] = [];
-    const doing = rows >= 14 ? head()?.activity(width, agents.total) : undefined;
+    const now = head();
+    const draft = hasDraft();
+    // In a short pane the question takes the place of the prompt while it has your keys, and also where it would not fit above it.
+    let alone = asked.active && rows < 24;
+    const ask = () => {
+      const lower = (alone ? 0 : roomy ? (rows >= 24 ? 7 : 5) : 3) + 2 + footer.rows;
+      const room = Math.max(1, rows - lower - (rows >= 24 && !alone ? 4 : 1));
+      return { room, panel: asked.render(width, rows, room, now?.focused !== false && !inspected(), draft) };
+    };
+    let { panel, room } = ask();
+    if (!alone && asked.active && panel.length > room) {
+      alone = true;
+      panel = ask().panel;
+    }
+    out.push(...panel);
+    // While Pi waits for you, nothing runs.
+    const doing = rows >= 14 && !asked.waiting ? now?.activity(width, agents.total) : undefined;
     if (doing) out.push(doing, ...(roomy ? [""] : []));
-    out.push(...head()?.info(width) ?? []);
+    out.push(...now?.info(width) ?? []);
+    if (alone) {
+      if (draft) out.push(fill("base", fg("muted", " Draft · not sent   ") + fg("text", cleanRow(editor.getText())), width));
+      height = out.length;
+      popup.sync();
+      return air ? out.map(line => " " + line + " ") : out;
+    }
 
     // It has a frame only while typing lands in it.
     const lit = head()?.focused !== false;
     const open = !!inspected();
-    const blind = open || !editor.focused || reader.open;
+    const blind = open || !editor.focused || reader.open || asked.active;
     const framed = lit && !blind;
     const paper = lit ? "panel" : "base";
     const pad = " ".repeat(air);
@@ -483,6 +515,10 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       tui.requestRender();
       return;
     }
+    if (asked.active && !reader.open) {
+      if (chord(data)) return;
+      if (asked.input(data)) return;
+    }
     if (reader.open) {
       if (chord(data)) return;
       // What unfolds the conversation works here too, and so do other extensions' shortcuts.
@@ -496,6 +532,8 @@ function protectDraft(editor: ModalEditor, ctx: ExtensionContext, tray: Tray, ag
       tui.requestRender();
       return;
     }
+    // With nothing to send, Enter goes to the question. It cannot answer: nothing is chosen there.
+    if (asked.waiting && !hasDraft() && matchesKey(data, "enter") && !editor.isShowingAutocomplete()) { asked.enter(); return; }
     if (kb.matches(data, "app.message.followUp")) return review(true);
     if (matchesKey(data, "shift+enter")) return review(false);
     if (editor.isShowingAutocomplete()) {
@@ -530,6 +568,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
   let tools: Tools | undefined;
   let turns: Turns | undefined;
   let conversations: Tabs | undefined;
+  let questions: Interview | undefined;
   // Not agent_start: background agents that report back start runs too, and those belong to what you asked before.
   pi.on("before_agent_start", async event => { if (event.messageType === "user") await turns?.mark(); });
   pi.on("agent_settled", () => { void turns?.compare(); });
@@ -545,6 +584,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
   });
   watch(pi);
   progress(pi, () => panel?.total);
+  proposal(pi, () => questions?.reset());
+  interview(pi, () => questions);
   // Only Source First's own Pi learns how to read these logs.
   pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));
   pi.on("session_before_switch", (event, ctx) => {
@@ -560,7 +601,8 @@ export default function sourceFirst(pi: ExtensionAPI) {
     conversations = recipient.tab = undefined;
     panel?.close();
     turns?.close();
-    panel = tools = turns = undefined;
+    questions?.close();
+    panel = tools = turns = questions = undefined;
     await stop?.();
     stop = undefined;
     tray.clear();
@@ -584,6 +626,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
     const inspector = tools = new Tools(pi, ctx, () => redraw());
     const engine = new Engine(pi, ctx);
     const effort = new Effort(engine, ctx, () => redraw());
+    const asked = questions = new Interview(ctx, () => redraw(), waiting => { agents.waiting = waiting; agents.update(); });
     const footer: Footer = { rows: 1, branch: () => null, status: () => "" };
     ctx.ui.setEditorComponent((tui, theme, kb) => {
       function block(reason: string) {
@@ -603,7 +646,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
       pasteNewest(editor);
       editor.setExCommandSettings({ piDispatch: false, copyInputToClipboard: false });
       if (!editor.preflightHost()) return block("Incompatible Vim host");
-      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, footer, head, tabs, tui, kb);
+      const ready = protectDraft(editor, ctx, tray, agents, places, inspector, effort, asked, footer, head, tabs, tui, kb);
       if (!ready) return block("Incompatible Pi submit API");
       available = ready;
       editing = editor;

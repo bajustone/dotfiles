@@ -5,7 +5,9 @@ local dir = SourceFirstKeeper.dir
 local M = {}
 if dir then dir = uv.fs_realpath(dir) or dir end
 local file, reports = dir and dir .. '/plan.md', dir and dir .. '/plan-steps'
-local progress = dofile(fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h') .. '/progress.lua')
+local proposed = dir and dir .. '/plan-proposal.json'
+local here = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h')
+local progress, proposal = dofile(here .. '/progress.lua'), dofile(here .. '/proposal.lua')
 local group = api.nvim_create_augroup('SourceFirstPlan', { clear = true })
 local start = { '# ', '', '## 1.1 ', 'Result: ', 'Done when: ', 'Not included: ' }
 
@@ -68,20 +70,6 @@ local function leave(win)
   vim.cmd('tabclose ' .. api.nvim_tabpage_get_number(tab))
 end
 
-local function open()
-  if not file then return warn('open this project with source-first to keep one') end
-  if api.nvim_buf_get_name(0) == file then
-    M.save()
-    return leave(api.nvim_get_current_win())
-  end
-  local buf = buffer()
-  local win = buf and fn.win_findbuf(buf)[1]
-  if win then return api.nvim_set_current_win(win) end
-  local fresh = not buf and not uv.fs_stat(file)
-  vim.cmd('tabedit ' .. fn.fnameescape(file))
-  if fresh then api.nvim_win_set_cursor(0, { 1, #start[1] - 1 }) end
-end
-
 -- A step is a heading such as "## 1.1 Retry failed refunds", up to the next heading of its size or larger.
 -- What comes before the first of those is the title and the objective. Code blocks can hold anything.
 local function parse(lines)
@@ -99,16 +87,66 @@ local function parse(lines)
       if level and (level == '##' or not intro) then
         if intro then intro, plan.intro = false, i - 1 end
         if step then step.last = i - 1 end
+        if plan.later then plan.later.last = plan.later.last or i - 1
+        elseif level == '##' and text:lower() == 'later' then plan.later = { first = i } end
         local number, title = text:match('^(%d[%d.]*)%s*(.*)$')
         step = level == '##' and number and { first = i, last = #lines, number = (number:gsub('%.+$', '')), title = title } or nil
         if step then table.insert(plan.steps, step) end
       elseif level and not plan.title and text ~= '' then plan.title = text end
     end
   end
+  if plan.later then plan.later.last = plan.later.last or #lines end
   return plan
 end
 
-local fields = { result = true, ['done when'] = true, ['not included'] = true }
+-- Read what Pi proposes over the plan, as it would be there. Your answer settles it; Esc does not.
+local shown
+local function consider(p)
+  shown = p.id
+  local buf = buffer()
+  local function merged()
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    return proposal.merge(lines, parse, p, vim.deep_equal(lines, start) or not table.concat(lines):find('%S'))
+  end
+  local offer = merged()
+  if offer.unclosed then return warn('the code block on line ' .. offer.unclosed .. ' has no end. Close it first') end
+  proposal.show(offer, function(answer)
+    local now = proposal.pending(proposed)
+    if not now or now.id ~= p.id then return warn('Pi has changed its proposal. Space pn reads it again') end
+    if answer == 'accept' then
+      if not api.nvim_buf_is_loaded(buf) then return end
+      local new = merged() -- the plan can have changed while you read
+      proposal.apply(buf, new.lines)
+      for _, win in ipairs(fn.win_findbuf(buf)) do api.nvim_win_set_cursor(win, { new.row, 0 }) end
+      if not M.save() then return end -- it is still offered
+    end
+    uv.fs_unlink(proposed)
+    vim.b[buf].sf_plan_proposal = nil
+    vim.notify(answer == 'accept' and 'Plan: added. u takes it back, Space pr hands over a step' or 'Plan: declined. Tell Pi what to change')
+  end)
+end
+
+local function open()
+  if not file then return warn('open this project with source-first to keep one') end
+  local waiting = proposal.pending(proposed)
+  if api.nvim_buf_get_name(0) == file then
+    if waiting and waiting.id ~= shown then return consider(waiting) end
+    M.save()
+    return leave(api.nvim_get_current_win())
+  end
+  local buf = buffer()
+  local win = buf and fn.win_findbuf(buf)[1]
+  if win then
+    api.nvim_set_current_win(win)
+    return waiting and consider(waiting)
+  end
+  local fresh = not buf and not uv.fs_stat(file)
+  vim.cmd('tabedit ' .. fn.fnameescape(file))
+  if fresh then api.nvim_win_set_cursor(0, { 1, #start[1] - 1 }) end
+  if waiting then consider(waiting) end
+end
+
+local fields = { result = true, ['done when'] = true, ['not included'] = true, notes = true }
 -- Whether something is written after "Result:", on that line or below it.
 local function filled(lines, step, name)
   local inside = false
@@ -164,6 +202,20 @@ local function stage_plan()
   stage(parse(lines).title or 'Untitled plan', lines)
 end
 
+-- Pi cannot open anything here. Say once that something waits, wherever you are.
+local told
+local function announce()
+  local p = proposal.pending(proposed)
+  local buf = buffer()
+  local text = p and 'Pi proposes ' .. proposal.count(p) or nil
+  if buf and vim.b[buf].sf_plan_proposal ~= text then
+    vim.b[buf].sf_plan_proposal = text
+    vim.cmd('redrawstatus!')
+  end
+  if p and p.id ~= told and p.id ~= shown then vim.notify(text .. ' for the plan · Space pn reads them') end
+  told = p and p.id
+end
+
 -- Look for reports only while the plan is on the screen.
 local function refresh()
   local buf = buffer()
@@ -176,7 +228,7 @@ if file then
   api.nvim_create_autocmd({ 'BufWinEnter', 'TextChanged', 'InsertLeave' }, { group = group, callback = function(event)
     if vim.b[event.buf].sf_plan then refresh() end
   end })
-  uv.new_timer():start(2000, 2000, vim.schedule_wrap(refresh))
+  uv.new_timer():start(2000, 2000, vim.schedule_wrap(function() announce(); refresh() end))
 end
 
 -- All that Pi said about the step under the cursor. Press K again to go into it, for example to yank it.
@@ -214,7 +266,7 @@ local function discard()
     for _, win in ipairs(fn.win_findbuf(buf)) do leave(win) end
     api.nvim_buf_delete(buf, { force = true })
   end
-  for _, path in ipairs({ file, file .. '~' }) do uv.fs_unlink(path) end
+  for _, path in ipairs({ file, file .. '~', proposed }) do uv.fs_unlink(path) end
   SourceFirstKeeper.save() -- the kept session no longer names it
   if not progress.clear(reports) or uv.fs_stat(file) then return warn('could not delete all of it in ' .. dir) end
   vim.notify('Plan discarded.')

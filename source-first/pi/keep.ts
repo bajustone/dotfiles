@@ -5,17 +5,22 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Tray } from "./context.ts";
 
 type Kept = { version: 1; draft: string; staged: ReturnType<Tray["save"]> };
 
 /** What this task keeps while it is closed. Neovim has its own files there. */
-export function folder() {
+function folder() {
   const lead = /^([A-Za-z0-9_-]+-[0-9a-f]{12})\/([a-z][a-z0-9_-]{0,31})$/.exec(process.env.SOURCE_FIRST_LEAD ?? "");
   if (!lead) return;
   const base = process.env.XDG_STATE_HOME;
   return join(base && isAbsolute(base) ? base : join(homedir(), ".local/state"), "source-first/restore", lead[1] + "." + lead[2]);
 }
+
+/** Where the plan is, for the lead of a task only. Its agents have none. */
+export const planFolder = (ctx: ExtensionContext) =>
+  ctx.mode === "tui" && /^[0-9a-f]{32}$/.test(process.env.SOURCE_FIRST_PAIR ?? "") ? folder() : undefined;
 
 function place(conversation: string) {
   const dir = folder();

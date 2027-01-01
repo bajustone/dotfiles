@@ -18,7 +18,7 @@ type Item = { name: string; label: string; body: string; sample?: string; plan?:
 const rules = {
   step: (handoff: string) => "Do only this step, then stop. Report with plan_update, handoff " + handoff
     + ": done with what the “Done when” check showed, too_big with smaller steps to take instead, or blocked with what you need.",
-  plan: "This is the current plan, to discuss. Do not start a step until you are asked to.",
+  plan: "This is the current plan, to discuss. Do not start a step until you are asked to. Propose new or smaller steps with plan_propose.",
 };
 const unprintable = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 

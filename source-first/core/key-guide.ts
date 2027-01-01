@@ -39,6 +39,8 @@ export const SECTIONS: readonly (readonly [string, readonly (readonly [string, s
       ["Space pn / pD", "Open or hide this task's plan / discard it"],
       ["Space pr / pR", "Stage this step / the whole plan for Pi"],
       ["K", "In the plan: read Pi's report on this step"],
+      ["/steps in Pi", "Plan something big together; Space pn reads it"],
+      ["Space pq in Pi", "Open the question that Pi waits for"],
       ["T / H", "In Agents: hold / release new lead tools"],
       ["F7 / F8", "Pi: inspect / stop lead, not background"],
       ["Space gu / ww", "Compare draft / save if disk unchanged"],

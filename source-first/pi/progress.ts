@@ -9,7 +9,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { folder } from "./keep.ts";
+import { planFolder } from "./keep.ts";
 import { elapsed } from "./look.ts";
 
 type Status = "working" | "done" | "blocked" | "too_big" | "stopped" | "unreported";
@@ -155,15 +155,14 @@ class Clock {
 export function progress(pi: ExtensionAPI, children: () => number | undefined) {
   let clock: Clock | undefined;
   pi.on("session_start", (_event, ctx: ExtensionContext) => {
-    const dir = folder();
-    // The lead of a task only. Its agents have no plan to report to.
-    if (ctx.mode !== "tui" || !dir || !/^[0-9a-f]{32}$/.test(process.env.SOURCE_FIRST_PAIR ?? "")) return;
+    const dir = planFolder(ctx);
+    if (!dir) return;
     const current = clock = new Clock(dir, ctx.sessionManager.getSessionId(), children);
     pi.registerTool({
       name: "plan_update",
       label: "Plan update",
       description: "Report on a plan step that the user handed over with a handoff ID. Only you report, not your subagents. "
-        + "done: the “Done when” check passed. too_big: it needs smaller steps. blocked: you need something from the user. "
+        + "done: the “Done when” check passed. too_big: it needs smaller steps; then also propose them with plan_propose. blocked: you need something from the user. "
         + "working: a short note during long work, or when you take the step up again.",
       parameters: Type.Object({
         handoff: Type.String({ description: "The ID that came with the step" }),

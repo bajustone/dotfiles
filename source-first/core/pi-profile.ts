@@ -57,10 +57,13 @@ const adapter = [
   "worked",
   "keep",
   "progress",
+  "proposal",
+  "interview",
 ];
 const files = [
   ...adapter.map((name) => "pi/" + name + ".ts"),
   "pi/skills/source-first-diagnose/SKILL.md",
+  "pi/skills/source-first-plan/SKILL.md",
   "run",
   "bootstrap.ts",
   "bunfig.toml",

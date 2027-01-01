@@ -317,7 +317,46 @@ The bridge uses an owner-only Unix socket directory and checks the tmux roles, l
 - **It saves itself** about two seconds after a change, and when you hide it, quit, close the project or press `Ctrl-S R`. `:qa!` keeps it too. It comes back with the project, also after a crash.
 - **It is never in your repository.** It is a private file, `plan.md`, in the task's folder under `$XDG_STATE_HOME/source-first/restore/`. Each task has its own.
 - **Discard asks first and cannot be undone.** It deletes the file and leaves no recovery or undo file. Text that you yanked stays in the clipboard and the registers, and what you sent to Pi stays in its conversation.
-- Pi does not see the plan by itself. You hand it over:
+
+### Let Pi help you plan
+
+Type `/steps` and what you want in Pi, such as `/steps Vim motions in the terminal`. Without words it uses the conversation so far; you can also just ask Pi to turn it into a plan.
+
+1. **Pi reads the code, then asks.** [You choose from its options](#answer-the-questions).
+2. **It proposes small steps**: one result, one check and one change to review each. Only the next phase is split, into ten steps at most. Later phases and open questions get a line each under `## Later`.
+3. **`Space pn` shows the proposal** as it would be in your plan. `a` adds it, `x` declines it, `Esc` leaves it for later. Until `a`, nothing in your plan changes, and `u` takes it back. No step starts.
+
+#### Answer the questions
+
+One question at a time stands above Pi's prompt. Each option says what you get and what it costs. Pi's suggestion is below the options, with its reason. **A key only chooses. `Enter` answers.**
+
+| Key | Action |
+| --- | --- |
+| `Enter` on an empty prompt, or `Space pq` | Open the question. A new question never takes your keys. |
+| `1`–`4`, `j` / `k` | Choose an option. If you can choose more than one, a number or `x` marks it. |
+| `?` | Get more explanation: of the option that you chose, or of the question if you chose none. Pi writes it in the chat above the panel, then the question comes back with your choices. This is not an answer. |
+| `o` | Write your own answer, or ask something back. `Enter` keeps the text, the next `Enter` answers. |
+| `d` / `e` | Let Pi decide this question / end the questions |
+| `i` | Write a note on what you chose |
+| `h` / `l` | The question before / after, in this round. You can change an answer until the last one. |
+| `Esc` | Put the question aside. One row stays. Your draft and your choices stay too. |
+
+- **The first row shows how far you are:** `✓━━✓━━◆━━○┄┄◌` is two questions with an answer, this one, one that is left, and one that Pi expects to ask. Nobody knows that last number for certain, so it is dashed. With several questions, a row names each one that is left. In a long interview, `✓9` is nine answers.
+- Pi waits without a time limit, and its tab says `needs you`. If you send a message instead, Pi replies first and then asks again.
+- **Pi investigates first, and each question comes from facts in your source.** The panel shows them with their file and line. A fact is rejected if Pi did not read that line in this conversation, or if the line changed since. This proves that Pi saw the line, not that it understood it.
+- Pi writes questions and plans in simple technical English: short sentences, one idea in each. A question that is too long, praises an option or asks two things is sent back to Pi.
+- An answer from an earlier round cannot be changed in the panel yet. Tell Pi in a message. A reload or `F8` ends the open questions; the answers that you gave stay in the conversation.
+
+#### Good to know
+
+- A proposal with a step that has no result or check, or that says only “works correctly”, is sent back to Pi. Whether a step is small and clear enough is for you to judge.
+- **To split a step that is too big**, or to plan the next phase, stage the plan with `Space pR` and ask. New steps come after your last one, or take the place of the step that they split. The rest stays as you wrote it.
+- The latest proposal of the task counts, whichever Pi tab it came from. It is a private file beside the plan, and goes when you answer or discard.
+- The planning guide is a [skill](pi/skills/source-first-plan/SKILL.md) that Pi reads only when you plan. It writes no plan or rule files into your repository. A separate read-only mode of Pi, such as a `/plan` command, can also turn off the tool that proposes steps.
+
+### Hand it over, one step at a time
+
+Pi does not see the plan by itself:
 
 | In the plan | Action |
 | --- | --- |
@@ -327,7 +366,7 @@ The bridge uses an owner-only Unix socket directory and checks the tmux roles, l
 A step is a heading with a number, such as `## 1.1 Retry failed refunds`, up to the next heading of its size. Use a heading without a number, such as `## Later`, for what you have not split up yet.
 
 - **Nothing is sent.** In Pi, `Shift-Enter` previews exactly what it will get, `Alt-Enter` does so for a follow-up while Pi works, and `F6` removes a staged step. One added line tells Pi to do only this step, report on it and stop.
-- **A step needs a name, a `Result:` and a `Done when:`** before it can be staged. `Not included:` is optional.
+- **A step needs a name, a `Result:` and a `Done when:`** before it can be staged. `Not included:` and `Notes:`, for files and decisions that the work needs, are optional.
 - The copy is frozen, so go on writing. If you stage a step again before sending it, the new text takes the place of the old.
 - Staged plan text is not kept when Pi exits or reloads. Stage it again. Discarding the plan does not take a staged step out of an open Pi; use `F6`.
 
@@ -572,7 +611,7 @@ From the dotfiles root, use `bash tests/source-acceptance.sh --check` for prefli
 
 For individual checks run `bash tests/source-first.sh` for the baseline and `bash tests/source-editor.sh` for the installed runtime (requires TypeScript, Pyright and Lua language servers). Run `bash tests/source-search.sh` for the file and text search frame, preview, resize and navigation. To capture the startup layout without sending a message, use `python3 tests/source-scene.py /tmp/sf-start --startup --size 240x63 --keys 'tmux:editor=C-l' --keys 'tmux:pi=C-l'`.
 
-Run `python3 tests/source-restore.py` to close and reopen a project, also after a crash and with damaged files. Run `python3 tests/source-reload.py` for the reload key, also while Pi works. Run `python3 tests/source-plan.py` for the plan of a task. Run `python3 tests/source-worktrees.py` for an agent that works in worktrees its window does not show. Run `python3 tests/source-logs.py` to freeze a Pi, kill a tab and break an editor, and check what the diagnostic log says about it. Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
+Run `python3 tests/source-restore.py` to close and reopen a project, also after a crash and with damaged files. Run `python3 tests/source-reload.py` for the reload key, also while Pi works. Run `python3 tests/source-plan.py` for the plan of a task and `python3 tests/source-interview.py` for the questions before it. Run `python3 tests/source-worktrees.py` for an agent that works in worktrees its window does not show. Run `python3 tests/source-logs.py` to freeze a Pi, kill a tab and break an editor, and check what the diagnostic log says about it. Run `python3 tests/source-tabs.py` for live tab switching, background completion, model and draft isolation, routing, checkout changes and resume. `node --experimental-strip-types --test source-first/pi/tab-host.test.ts` checks the pane guards and lifecycle on a private tmux socket. Run `python3 tests/source-pi.py` after caching the npm package. It drives the native Pi TUI against a loopback-only simulated provider with a real read tool, streaming, dialogs, draft recovery and editor-conflict checks (tested with Pi 1.11.0 and 1.12.0). `python3 tests/source-context.py` additionally checks two real task worktrees, swapped panes, renumbering and stale endpoints. Run `bash tests/source-review.sh` for Git, drafts and the checks drawer and `python3 tests/source-evidence.py` for snapshot edge cases. `python3 tests/source-picker.py` checks the project/session modals; `python3 tests/source-open.py` checks the pane menus and recovery. Tests use disposable sockets, isolated Pi config and temporary directories, not a running session. For the GUI check, open `source-first --ghostty .`, confirm focus/zoom, inspect `/session` and `/hotkeys`, detach and reopen the same project. Verify modified Enter in a disposable prompt before relying on it.
 
 Detaching leaves agents running. Before resuming edits in the same checkout, verify that any agents writing there have finished or deliberately stop them. Then detach and launch your regular tools. To retire this profile, first save your work and exit all applications, including utility panes and windows, in **every project**. Keep the state directory: it can contain real working copies, not just caches. Inspect the dedicated server before stopping it. Never use a bare `tmux kill-server`.
 
