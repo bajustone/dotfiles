@@ -238,6 +238,128 @@ def exercise(p):
     assert drawn == ['✓━━✓━━◆━━○┄┄◌', '━━'.join('✓' * 9 + '◆○○'), '━'.join('✓' * 9 + '◆○○'), '✓9◆○○┄◌◌◌', '✓9◆○○┄◌', '✓✓✓✓✓◆○┄◌', '◆'], drawn
     print('PASS: the stepper grows, shortens its lines and folds what is done')
 
+    # An answer of an earlier round changes. What builds on it is checked by Pi, and nothing else goes away.
+    ids = lambda q, id, topic, **more: dict(q, id=id, topic=topic, **more)
+    summary = lambda *decided, **more: ('plan_summary', dict(dict(decided=[dict(topic=t, what=w, why='The code has one caller.') for t, w in decided],
+                                                                 later=['A retry after one day'], undecided=['Who reads the list?']), **more))
+    propose = ('plan_propose', dict(title='Refunds', objective='No refund is lost.', steps=[dict(title='List', result='A list is there', done_when='test list passes')]))
+    last = lambda: next(str(m['content']) for m in reversed(Provider.requests[-1]['messages']) if m['role'] == 'tool')
+    send('/steps refunds', ('plan_ask', dict(questions=[ids(FIRST, 'a', 'Result')])),
+         ('plan_ask', dict(questions=[ids(STOP, 'x', 'Wrong', depends_on=['nobody'])])),
+         ('plan_ask', dict(questions=[ids(WHICH, 'b', 'Causes', depends_on=['a'])])),
+         ('plan_ask', dict(questions=[ids(STOP, 'c', 'Limit', depends_on=['b']), ids(STOP, 'd', 'Alert')])), 'pause', 'never')
+    p.see(pi, 'Planning  ◆ ')
+    p.keys(pi, 'Enter', '2', 'Enter')
+    p.see(pi, 'Which failures must run again?', 'Planning  ✓━━◆')
+    assert any('depends_on names nobody' in str(m['content']) for m in Provider.requests[-1]['messages'] if m['role'] == 'tool')
+    p.keys(pi, '1', 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━◆━━○')
+    p.keys(pi, '1', 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━✓━━◆')
+    # Looking, trying and leaving changes nothing. The same answer again is no change.
+    count = len(Provider.requests)
+    p.keys(pi, 'h', 'h', 'h')
+    p.see(pi, 'Planning  ◆━━✓━━✓━━○', 'your answer', 'If you change this answer, Pi checks', '“Causes”', '“Limit”', 'Enter keeps your answer', 'Esc back')
+    assert 'End the questions' not in p.screen(pi)
+    p.keys(pi, '1')
+    p.see(pi, 'Enter changes your answer')
+    p.keys(pi, 'Escape')
+    p.see(pi, 'Planning  ✓━━✓━━✓━━◆', 'A failed refund runs again')
+    p.keys(pi, 'h', 'h', 'h', 'Enter')
+    p.see(pi, 'Planning  ✓━━✓━━✓━━◆')
+    assert len(Provider.requests) == count
+    p.keys(pi, 'h', 'h', 'h', '1', 'Enter')
+    p.see(pi, 'Planning  ✓━━?━━? ', '✓ Result', 'new', '? Causes', 'to check', 'Pi checks each answer')
+    p.until('told', Planner.paused.is_set)
+    for word in ('The user changed a (What must work first?) to: Failed refunds are in a list', 'because they depend on it: b, c.', 'removed the unanswered questions', 'Not answered: d.'):
+        assert word in last(), (word, last())
+    print('PASS: h opens an answer of an earlier round; only another answer changes it, and what builds on it is to check')
+
+    # Pi must settle each doubtful answer. Then the summary: what Pi decided is there, and no steps before you accept.
+    Planner.script[:] = [summary(), ('plan_ask', dict(questions=[ids(STOP, 'd', 'Alert')], checked=[dict(id='b', verdict='not_needed')])),
+                         ('plan_ask', dict(questions=[ids(STOP, 'd', 'Alert')], checked=[dict(id='b', verdict='not_needed'), dict(id='c', verdict='keep')])),
+                         propose, summary(), summary(('Alert', 'After 3 tries'), ('Names', 'Refund numbers only'), later=['Retry; and more']),
+                         summary(('Alert', 'After 3 tries'), ('Names', 'Refund numbers only')), 'pause', 'never']
+    Planner.go.set()
+    p.see(pi, 'Planning  ✓━━⊖━━✓━━◆', '⊖ Causes', 'not needed', 'When must it stop?')
+    results = [str(m['content']) for m in Provider.requests[-1]['messages'] if m['role'] == 'tool'][-2:]
+    assert 'check b, c after the change' in results[0] and 'check c after the change' in results[1], results
+    p.keys(pi, 'd', 'Enter')
+    p.see(pi, 'Summary  ✓━━⊖━━✓━━✓', 'Your answers', 'Result  Failed refunds are in a list', 'Limit   After 3 tries', 'Pi decided', 'by request', 'no question',
+          'Later', 'A retry after one day', 'Undecided', 'Who reads the list?', 'p  Let Pi propose the steps', 'PLANNING', 'Choose an option.')
+    assert 'Causes' not in p.screen(pi).split('Summary  ')[1]
+    results = [str(m['content']) for m in Provider.requests[-1]['messages'] if m['role'] == 'tool'][-3:]
+    assert 'has not accepted a summary' in results[0] and 'does not have “Alert”' in results[1] and 'later 1 has a semicolon' in results[2], results
+    assert not list((p.tmp / 'state').rglob('plan-proposal.json'))
+    print('PASS: Pi settles each doubtful answer; the summary has every decision; steps are refused before it')
+
+    # From the summary: read a reason, open an answer and return, change one, write what is wrong, accept.
+    count = len(Provider.requests)
+    p.keys(pi, 'Enter', 'j', 'j', 'j', 'j')
+    p.see(pi, 'The code has one caller.', 'Enter opens the text field')
+    p.keys(pi, 'k')
+    p.see(pi, 'Enter opens this question')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'When must it stop?', 'Enter keeps your answer')
+    p.keys(pi, 'Escape')
+    p.see(pi, 'Your answers')
+    p.keys(pi, 'Escape')
+    p.see(pi, '? Planning  ✓━━⊖━━✓━━✓  Summary')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Your answers')
+    assert len(Provider.requests) == count
+    p.keys(pi, 'o')
+    p.type(pi, 'p d 1 the names are wrong')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'p d 1 the names are wrong', 'Enter sends your text to Pi')
+    p.keys(pi, 'Enter')
+    p.until('told', Planner.paused.is_set)
+    assert 'did not accept the summary, and wrote: “p d 1 the names are wrong”' in last(), last()
+    Planner.script[:] = [summary(('Alert', 'After 3 tries')), 'pause', 'never']
+    Planner.go.set()
+    p.see(pi, 'Your answers')
+    p.keys(pi, 'j', 'j', 'Enter', '2', 'Enter')
+    p.until('told', Planner.paused.is_set)
+    assert 'The user changed c (When must it stop?) to: After 1 day' in last(), last()
+    Planner.script[:] = [summary(('Alert', 'After 3 tries')), propose, 'Read the steps.']
+    Planner.go.set()
+    p.see(pi, 'Limit   After 1 day')
+    p.keys(pi, 'p')
+    p.see(pi, 'You read the steps in Neovim', 'Enter lets Pi propose the steps')
+    p.keys(pi, 'Enter')
+    p.see(pi, 'Read the steps.', 'plan_summary', '1 by Pi', 'Accepted')
+    found = list((p.tmp / 'state').rglob('plan-proposal.json'))
+    assert len(found) == 1 and 'The user accepted the summary' in json.dumps(Provider.requests[-1]['messages'])
+    found[0].unlink()
+    print('PASS: the summary opens, changes and corrects answers; accepting it lets Pi propose the steps')
+
+    # A long summary in small panes: nothing is cut off without a word, and what Enter does stays.
+    for width, height in ((57, 32), (57, 20), (41, 24)):
+        p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', str(height))
+        p.mx('resize-pane', '-t', pi, '-x', str(width))
+        time.sleep(.6)
+        many = [ids(FIRST, f'm{i}', f'Topic {i}') for i in range(1, 7)]
+        send('/steps many', ('plan_ask', dict(questions=many[:3])), ('plan_ask', dict(questions=many[3:])),
+             summary(*((f'Choice {i}', 'A decision with quite a long text') for i in range(1, 9))), 'Long.')
+        for i in range(6):
+            p.until('asks', lambda: f'◆ Topic {i + 1}' in p.screen(pi) or i % 3 == 2 and ('What must' in p.screen(pi) or '? Planning' in p.screen(pi)) or '? Planning' in p.screen(pi))
+            p.keys(pi, *(('Enter', '1', 'Enter') if not i or 'CHOOSE' not in p.screen(pi) and 'PLANNING' not in p.screen(pi) else ('1', 'Enter')))
+            time.sleep(.5)
+        p.until('summary', lambda: 'Summary' in p.screen(pi))
+        if 'PLANNING' not in p.screen(pi):
+            p.keys(pi, 'Enter')
+        p.see(pi, 'Topic 1', 'propose', 'Choose an option.')
+        for _ in range(14):
+            p.keys(pi, 'j')
+        p.see(pi, 'Choice 8', 'The code has one caller.' if width > 45 else 'The code', 'Enter opens the text')
+        if '-v' in sys.argv:
+            print(p.screen(pi))
+        assert len(p.screen(pi).splitlines()) <= height, p.screen(pi)
+        p.keys(pi, 'p', 'Enter')
+        p.see(pi, 'Long.')
+    print('PASS: a summary of 14 entries scrolls with the choice in panes of 57 by 32, 57 by 20 and 41 by 24')
+    p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', '50')
+
     # Small panes keep the question, every option, the consequence of the choice and what Enter does.
     for width, height in ((57, 32), (57, 20), (41, 24)):
         p.mx('resize-window', '-t', f'={p.name}:=main', '-x', '180', '-y', str(height))
@@ -248,7 +370,7 @@ def exercise(p):
         p.until('asks', lambda: '? Planning' in p.screen(pi) if height <= 24 else 'Which failures must run again?' in p.screen(pi))
         p.keys(pi, 'Enter', '2')
         p.see(pi, '1  [ ] The service', '2  [x] The answer is late', '3  [ ] The bank refused', 'Enter answers with option 2')
-        assert re.search(r'Planning  (✓━*)+◆━*○┄*◌', p.screen(pi)) and 'The refund can be' in p.screen(pi), p.screen(pi)
+        assert re.search(r'Planning  (✓\d*━*)+◆━*○┄*◌', p.screen(pi)) and 'The refund can be' in p.screen(pi), p.screen(pi)
         drawn = p.screen(pi).splitlines()
         assert len(drawn) <= height, (size(), p.screen(pi))
         if '-v' in sys.argv:

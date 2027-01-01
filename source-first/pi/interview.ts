@@ -5,6 +5,7 @@
  */
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, decodePrintableKey, Input, matchesKey, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -15,13 +16,17 @@ type Fact = { at: string; says: string };
 type Option = { label: string; means: string; short?: string };
 type Question = {
   id: string; topic: string; question: string; why: string; facts: Fact[]; several?: boolean; options: Option[];
-  suggest?: { options: number[]; because: string };
+  suggest?: { options: number[]; because: string }; depends_on?: string[];
 };
-type Kind = "options" | "words" | "you" | "enough";
+type Verdict = { id: string; verdict: "keep" | "not_needed" };
+type Decision = { topic: string; what: string; why: string };
+type Summary = { decided: Decision[]; later: string[]; undecided: string[] };
+type Kind = "options" | "words" | "you";
 export type Answer = { id: string; topic: string; question: string; kind: Kind; options?: number[]; said: string; short: string; note?: string };
 /** What is chosen for a question, but not answered yet. */
 type Choice = { at?: number | "o" | "d" | "e"; marks: Set<number>; words: string; note: string };
-type Round = { questions: Question[]; next: string[]; end: (text: string, answers: Answer[]) => void };
+/** What Pi waits for: answers to questions, or your word on the summary. */
+type Round = { questions: Question[]; summary?: Summary; end: (text: string, brief: string) => void };
 
 const unprintable = /[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g;
 const row = (text: unknown) => typeof text === "string" ? text.replace(unprintable, " ").replace(/ {2,}/g, " ").trim() : "";
@@ -73,10 +78,9 @@ export function unseen(ctx: ExtensionContext) {
 /** A new project has no facts yet. */
 const bareProject = (ctx: ExtensionContext) => { try { return !readdirSync(ctx.cwd).some(name => name !== ".git"); } catch { return false; } };
 
-function checked(questions: Question[], ctx: ExtensionContext) {
-  const problem = unseen(ctx);
-  const wrong: string[] = [];
-  const say = (where: string, text: unknown, most: number, words: number) => {
+/** Checks texts that the user reads, and collects every fault, so that Pi can correct all of them at once. */
+function reader(wrong: string[]) {
+  return (where: string, text: unknown, most: number, words: number) => {
     const said = row(text);
     if (!said) wrong.push(where + " is empty");
     else if (said.length > most) wrong.push(where + " is longer than " + most + " characters");
@@ -84,6 +88,12 @@ function checked(questions: Question[], ctx: ExtensionContext) {
     if (fault) wrong.push(where + " " + fault);
     return said;
   };
+}
+
+function checked(questions: Question[], verdicts: Verdict[], asked: Interview, ctx: ExtensionContext) {
+  const problem = unseen(ctx);
+  const wrong = asked.unsettled(verdicts, questions.map(q => q.id));
+  const say = reader(wrong);
   if (!questions.length || questions.length > 3) wrong.push("ask 1 to 3 questions at a time");
   const ids = new Set<string>();
   const out = questions.map((q, i): Question => {
@@ -109,13 +119,16 @@ function checked(questions: Question[], ctx: ExtensionContext) {
     });
     if (!facts.length && !bareProject(ctx)) wrong.push(at + "has no facts; read the code, and name the lines that this question comes from");
     if (facts.length > 3) wrong.push(at + "has more than 3 facts; keep the ones that the question needs");
+    const depends = [...new Set(q.depends_on ?? [])];
+    for (const id of depends) if (!asked.answered(id) || questions.some(other => other.id === id))
+      wrong.push(at + "depends_on names " + row(id).slice(0, 24) + ", which has no answer yet; name earlier answers only");
     const because = q.suggest && say(at + "suggest.because", q.suggest.because, 90, 25);
     const picks = [...new Set(q.suggest?.options ?? [])];
     if (picks.some(n => !Number.isInteger(n) || n < 1 || n > options.length)) wrong.push(at + "suggests an option that is not there");
     if (picks.length > 1 && !q.several) wrong.push(at + "suggests several options, but only one can be chosen");
     return {
       id: q.id, topic: say(at + "topic", q.topic, 12, 3), question, why: say(at + "why", q.why, 110, 25), facts, several: !!q.several, options,
-      ...q.suggest && { suggest: { options: picks, because: because! } },
+      ...q.suggest && { suggest: { options: picks, because: because! } }, ...depends.length && { depends_on: depends },
     };
   });
   if (wrong.length) throw new Error("Not asked. Correct this and call plan_ask again:\n- " + wrong.join("\n- "));
@@ -145,7 +158,7 @@ class Field extends Input {
 }
 
 /** Shapes, not only colours. */
-const MARKS = { done: "✓", here: "◆", open: "○", maybe: "◌" };
+const MARKS = { done: "✓", here: "◆", open: "○", maybe: "◌", check: "?", no: "⊖" };
 
 /**
  * A stepper, not a bar: nobody knows the total, and a bar would go back when Pi asks more. A solid line joins known
@@ -153,9 +166,9 @@ const MARKS = { done: "✓", here: "◆", open: "○", maybe: "◌" };
  */
 export function stepper(marks: string[], maybe: number, room: number) {
   const all = marks.join(""), ahead = maybe ? "┄" + "◌".repeat(maybe) : "";
-  const fold = all.replace(/✓{3,}/g, run => "✓" + run.length);
+  const fold = all.replace(/[✓⊖]{3,}/g, run => run.includes("✓") ? "✓" + run.replaceAll("⊖", "").length : run);
   const forms = [marks.join("━━") + "┄┄◌".repeat(maybe), marks.join("━") + "┄◌".repeat(maybe)];
-  if (!/✓{6,}/.test(all)) forms.push(all + ahead); // more than five marks are not counted at a glance
+  if (!/[✓⊖]{6,}/.test(all)) forms.push(all + ahead); // more than five marks are not counted at a glance
   forms.push(fold + ahead, fold);
   return forms.find(form => [...form].length <= room) ?? fold;
 }
@@ -193,12 +206,18 @@ export class Interview {
   active = false;
   private folded = false;
   private round?: Round;
-  private at = 0; // the question of this round that is shown
+  private here?: string; // the question that is shown, of this round or an earlier one
+  private readonly asked = new Map<string, Question>();
   private readonly answers = new Map<string, Answer>();
+  /** Answers that Pi must check after a change, and those that are not needed any more. */
+  private readonly doubts = new Map<string, "check" | "no">();
+  private changed?: string;
   private order: string[] = []; // of all questions, as Pi first asked them
   private readonly choices = new Map<string, Choice>();
-  private readonly offered = new Map<string, string>();
-  private typing?: "words" | "note";
+  private picked?: string; // in the summary: an answer, a decision, p or o
+  private missing = ""; // what you wrote about the summary
+  private accepted = false;
+  private typing?: "words" | "note" | "missing";
   private field = new Field();
   private note = ""; // said once, on the last line
   private next: string[] = [];
@@ -212,37 +231,63 @@ export class Interview {
   /** Pi waits for an answer. */
   get waiting() { return !!this.round; }
   get shown() { return this.waiting || this.active; }
-  private get question() { return this.round?.questions[this.at]; }
+  private get question() { return this.round && this.here !== undefined ? this.asked.get(this.here) : undefined; }
   private get choice() {
     const { id } = this.question!;
     if (!this.choices.has(id)) this.choices.set(id, blankChoice());
     return this.choices.get(id)!;
   }
 
-  ask(questions: Question[], next: string[], signal?: AbortSignal) {
+  answered(id: string) { return this.answers.has(id) && this.doubts.get(id) !== "no"; }
+  /** Of an earlier round, so Pi knows this answer already. */
+  private earlier(q: Question) { return !this.round?.questions.some(({ id }) => id === q.id); }
+
+  /** After a change, Pi must say of each doubtful answer what becomes of it. */
+  unsettled(verdicts: Verdict[], again: string[] = []) {
+    const left = [...this.doubts].filter(([id, doubt]) => doubt === "check" && !again.includes(id) && !verdicts.some(v => v.id === id)).map(([id]) => id);
+    return left.length ? ["check " + left.join(", ") + " after the change: put each one in checked, as keep or not_needed, or ask it again"] : [];
+  }
+
+  /** Why steps cannot be proposed yet. */
+  get open() {
+    return this.order.length && !this.accepted
+      ? "Not proposed. The user has not accepted a summary of this interview. Call plan_summary first." : undefined;
+  }
+
+  /** What Pi left to itself, which the summary must show. */
+  left(gone: string[]) { return this.valid.filter(a => a.kind === "you" && !gone.includes(a.id)).map(a => a.topic); }
+  private get valid() { return this.order.flatMap(id => this.answered(id) ? this.answers.get(id)! : []); }
+
+  private wait(questions: Question[], verdicts: Verdict[], next: string[], summary: Summary | undefined, signal?: AbortSignal) {
     if (this.round) throw new Error("A question already waits for the user. Wait for the answer.");
-    return new Promise<{ text: string; answers: Answer[] }>(resolve => {
+    return new Promise<{ text: string; brief: string }>(resolve => {
       const stop = () => this.finish("The user stopped the questions.");
-      this.round = { questions, next, end: (text, answers) => { signal?.removeEventListener("abort", stop); resolve({ text, answers }); } };
+      this.round = { questions, summary, end: (text, brief) => { signal?.removeEventListener("abort", stop); resolve({ text, brief }); } };
       this.next = next;
+      this.accepted = false;
+      this.changed = undefined;
+      for (const { id, verdict } of verdicts) if (this.doubts.has(id)) verdict === "keep" ? this.doubts.delete(id) : this.doubts.set(id, "no");
       this.order = this.order.filter(id => this.answers.has(id) || questions.some(q => q.id === id));
+      const labels = (q?: Question) => q?.options.map(o => o.label).join("\n");
       for (const q of questions) {
-        const { id } = q, labels = q.options.map(o => o.label).join("\n");
+        const { id } = q;
         // What you chose stays when Pi asks the same question again, after an explanation or a message. An answer
         // that you opened to have it explained stays too.
-        const same = this.offered.get(id) === labels;
-        const stays = same && (!!this.explained || !this.answers.has(id));
-        if (!stays) {
+        if (labels(this.asked.get(id)) !== labels(q) || !this.explained && this.answers.has(id)) {
           this.answers.delete(id);
           this.choices.delete(id);
         } else if (this.choices.get(id)?.at !== undefined || this.choices.get(id)?.marks.size) this.back = Date.now();
-        this.offered.set(id, labels);
+        this.doubts.delete(id);
+        this.asked.set(id, q);
         if (!this.order.includes(id)) this.order.push(id);
       }
-      this.at = Math.max(0, questions.findIndex(q => q.id === this.explained?.id));
+      const back = this.explained && this.order.includes(this.explained.id) ? this.explained.id : undefined;
+      if (back) this.back = Date.now();
+      this.here = back ?? (questions.find(q => !this.answers.has(q.id)) ?? questions[0])?.id;
       this.explanation = this.explained ? this.lastSaid() : "";
       this.explained = undefined;
       this.typing = undefined;
+      this.picked = undefined;
       this.folded = false;
       this.note = "";
       signal?.addEventListener("abort", stop, { once: true });
@@ -251,8 +296,20 @@ export class Interview {
       this.redraw();
     });
   }
+  ask(questions: Question[], verdicts: Verdict[], next: string[], signal?: AbortSignal) { return this.wait(questions, verdicts, next, undefined, signal); }
+  summarize(summary: Summary, verdicts: Verdict[], signal?: AbortSignal) { return this.wait([], verdicts, [], summary, signal); }
 
-  private finish(why = "") {
+  /** An answer, in words for Pi. */
+  private told(a: Answer) {
+    const q = this.asked.get(a.id)!;
+    return (a.kind === "you"
+      ? "The user lets you decide. " + (q.suggest?.options.length ? "You suggested: " + q.suggest.options.map(n => q.options[n - 1].label).join(", ") + ". " : "")
+        + "Put your decision in decided when you call plan_summary."
+      : a.kind === "words" ? "The user wrote: “" + a.said + "”. If this is a question, reply in the chat first. Then ask the question again with the same id."
+      : a.said) + (a.note ? "\n  Note: " + a.note : "");
+  }
+
+  private finish(why = "", brief = "") {
     const round = this.round;
     if (!round) return;
     this.keepText();
@@ -260,22 +317,49 @@ export class Interview {
     this.round = undefined;
     const now = round.questions.flatMap(q => this.answers.get(q.id) ?? []);
     const open = round.questions.filter(q => !this.answers.has(q.id)).map(q => q.id);
-    const lines = now.map(a => {
-      const q = round.questions.find(({ id }) => id === a.id)!;
-      const said = a.kind === "you"
-        ? "The user lets you decide. " + (q.suggest?.options.length ? "You suggested: " + q.suggest.options.map(n => q.options[n - 1].label).join(", ") + ". " : "")
-          + "Tell the user your decision before you propose the steps."
-        : a.kind === "words" ? "The user wrote: “" + a.said + "”. If this is a question, reply in the chat first. Then ask the question again with the same id."
-        : a.said;
-      return "- " + a.id + " (" + a.question + "): " + said + (a.note ? "\n  Note: " + a.note : "");
-    });
+    const lines = now.map(a => "- " + a.id + " (" + a.question + "): " + this.told(a));
     round.end([why, lines.length ? "Answers:\n" + lines.join("\n") : "", open.length ? "Not answered: " + open.join(", ") + "." : ""]
-      .filter(Boolean).join("\n"), now);
-    if (why.startsWith("The user ended")) for (const q of round.questions) {
-      if (!this.answers.has(q.id)) this.answers.set(q.id, { id: q.id, topic: q.topic, question: q.question, kind: "you", said: "Let Pi decide", short: "Pi decides" });
-    }
+      .filter(Boolean).join("\n"), brief || now.map(a => a.short).join(" · "));
     this.waits(false);
     this.redraw();
+  }
+
+  /** You want no more questions, so Pi decides the ones that are open. */
+  private end() {
+    const open = this.unanswered;
+    this.finish("The user ended the questions. Decide all other questions. Do not ask more. Then call plan_summary, with each decision in decided.", "End the questions");
+    for (const { id, topic, question } of open) this.answers.set(id, { id, topic, question, kind: "you", said: "Let Pi decide", short: "Pi decides" });
+  }
+
+  /** Answers that build on this one, also through others. */
+  private dependents(id: string) {
+    const found = new Set<string>();
+    const follow = (from: string) => {
+      for (const other of this.order) if (other !== id && !found.has(other) && this.answered(other) && this.asked.get(other)?.depends_on?.includes(from)) {
+        found.add(other);
+        follow(other);
+      }
+    };
+    follow(id);
+    return [...found];
+  }
+
+  /** Another answer to a question of an earlier round. Nothing is dropped here: Pi says what still fits. */
+  private change(answer: Answer) {
+    const { id } = answer;
+    const check = this.dependents(id);
+    const later = this.order.slice(this.order.indexOf(id) + 1).filter(other => this.answered(other) && !check.includes(other));
+    const open = this.unanswered.length > 0;
+    this.answers.set(id, answer);
+    this.doubts.delete(id);
+    for (const other of check) this.doubts.set(other, "check");
+    this.changed = id;
+    this.finish(["The user changed " + id + " (" + answer.question + ") to: " + this.told(answer),
+      check.length ? "Check these answers, because they depend on it: " + check.join(", ") + ". Put each one in checked, or ask it again." : "",
+      later.length ? "These answers came later: " + later.join(", ") + ". If one does not fit now, ask it again." : "",
+      open ? "The panel removed the unanswered questions. Ask only those that you still need." : "",
+      "Read what the change affects in the source before you continue."].filter(Boolean).join("\n"), answer.topic + ": " + answer.short);
+    this.order = this.order.filter(other => this.answers.has(other));
   }
 
   /** Pi's latest words in the chat. */
@@ -292,18 +376,19 @@ export class Interview {
     this.explained = { id: q.id, what: option ? "option " + at : "the question" };
     const now = q.id + " " + this.explained.what, twice = now === this.before;
     this.before = now;
-    const again = this.round!.questions.filter(other => other === q || !this.answers.has(other.id)).map(other => other.id);
     this.finish("The user wants to know more about " + (option ? "option " + at + " (" + option.label + ") of the question “" : "the question “") + q.question
       + "”. This is not an answer. Explain it in the chat in at most 120 words, in simple technical English. "
       + (option ? "Say what changes for the user. Give an example from this code, with file and line. Say what it costs. Say when to choose it, and when not."
         : "Say why you ask, what depends on the answer, and how the options differ. Give an example from this code, with file and line.")
       + (twice ? " You explained it before, and it was not clear. Explain it in a different way." : " Do not repeat the texts of the panel.")
-      + " Read more of the source first if you need it. Then call plan_ask again with the same ids, texts and options for: " + again.join(", ") + ".");
+      + " Read more of the source first if you need it. Then call " + (this.round!.summary ? "plan_summary again with the same content."
+        : "plan_ask again with the same ids, texts and options for: " + (this.unanswered.map(other => other.id).join(", ") || q.id) + "."), "Explain " + this.explained.what);
   }
 
   /** The user sent a message instead. It is delivered only when the tool has returned. */
   interrupted() {
-    if (this.round) this.finish("The user sent a message. Reply to it first. Then ask the unanswered questions again with the same ids.");
+    if (this.round) this.finish("The user sent a message. Reply to it first. Then " + (this.round.summary ? "call plan_summary again, or ask more with plan_ask."
+      : "ask the unanswered questions again with the same ids."), "You sent a message");
   }
 
   /** A new interview counts from zero. */
@@ -312,7 +397,11 @@ export class Interview {
     this.answers.clear();
     this.order = [];
     this.choices.clear();
-    this.offered.clear();
+    this.asked.clear();
+    this.doubts.clear();
+    this.changed = this.here = this.picked = undefined;
+    this.missing = "";
+    this.accepted = false;
     this.next = [];
     this.active = false;
   }
@@ -340,52 +429,107 @@ export class Interview {
   leave() { this.active = false; }
 
   private keepText() {
-    if (!this.typing || !this.question) return;
-    this.choice[this.typing] = row(this.field.getValue());
+    if (this.typing === "missing") this.missing = row(this.field.getValue());
+    else if (this.typing && this.question) this.choice[this.typing] = row(this.field.getValue());
   }
 
-  private open(what: "words" | "note") {
+  private write(what: "words" | "note" | "missing", text = what === "missing" ? this.missing : this.choice[what]) {
     this.typing = what;
     this.field = new Field();
-    this.field.setValue(this.choice[what]);
+    this.field.setValue(text);
     this.field.focused = true;
   }
 
-  private step(by: number) {
-    const { questions } = this.round!;
-    const to = this.at + by;
-    if (to < 0 || to >= questions.length) return;
-    this.at = to;
+  /** Go to a question, or back to the summary. What you only tried on an answer does not stay. */
+  private go(id?: string) {
+    const left = this.here === undefined ? undefined : this.answers.get(this.here);
+    if (left) this.choices.set(left.id, {
+      at: left.kind === "you" ? "d" : left.kind === "words" ? "o" : left.options?.at(-1), marks: new Set(left.options),
+      words: left.kind === "words" ? left.said : "", note: left.note ?? "",
+    });
+    this.here = id;
     this.explanation = "";
+  }
+  /** From an answer to what Pi waits for. */
+  private home() { this.go(this.round?.summary ? undefined : this.unanswered[0]?.id ?? this.here); }
+
+  private step(by: number) {
+    const to = this.order[this.order.indexOf(this.here!) + by];
+    if (to !== undefined) this.go(to);
+  }
+
+  /** The answer that Enter would give now. */
+  private get draft(): Answer | undefined {
+    const q = this.question!, c = this.choice;
+    const { id, topic, question } = q;
+    if (c.at === "d") return { id, topic, question, kind: "you", said: "Let Pi decide", short: "Pi decides" };
+    if (c.at === "o") return c.words ? { id, topic, question, kind: "words", said: c.words, short: c.words } : undefined;
+    const picks = q.several ? [...c.marks].sort() : typeof c.at === "number" ? [c.at] : [];
+    if (c.at === "e" || !picks.length) return;
+    const chosen = picks.map(n => q.options[n - 1]);
+    return {
+      id, topic, question, kind: "options", options: picks, said: chosen.map(o => o.label).join("; "),
+      short: chosen.length === 1 ? chosen[0].label : chosen.map(o => o.short ?? o.label).join(", "), ...c.note && { note: c.note },
+    };
+  }
+  private same(answer: Answer) {
+    const was = this.answers.get(answer.id);
+    return !!was && !this.doubts.has(answer.id) && was.kind === answer.kind && was.said === answer.said && was.note === answer.note;
   }
 
   private answer() {
     // The same Enter that was meant for something else must not answer with the choice that came back.
     if (Date.now() - this.back < 1000) return;
-    const q = this.question!, c = this.choice;
-    const picks = q.several ? [...c.marks].sort() : typeof c.at === "number" ? [c.at] : [];
-    const letter = typeof c.at === "string" ? c.at : undefined;
-    const { id, topic, question } = q;
-    if (letter === "e") return this.finish("The user ended the questions. Decide all other questions. Tell the user your decisions. Then propose the steps.");
-    let answer: Answer;
-    if (letter === "d") answer = { id, topic, question, kind: "you", said: "Let Pi decide", short: "Pi decides" };
-    else if (letter === "o") {
-      if (!c.words) return this.open("words");
-      answer = { id, topic, question, kind: "words", said: c.words, short: c.words };
-    } else if (picks.length) {
-      const chosen = picks.map(n => q.options[n - 1]);
-      answer = {
-        id, topic, question, kind: "options", options: picks, said: chosen.map(o => o.label).join("; "),
-        short: chosen.length === 1 ? chosen[0].label : chosen.map(o => o.short ?? o.label).join(", "), ...c.note && { note: c.note },
-      };
-    } else return;
-    this.answers.set(id, answer);
-    this.explanation = "";
+    const q = this.question!, { at } = this.choice;
+    if (at === "e") return this.end();
+    const answer = this.draft;
+    if (!answer) return at === "o" ? this.write("words") : undefined;
+    if (this.earlier(q)) return this.same(answer) ? this.home() : this.change(answer);
+    this.answers.set(q.id, answer);
     const { questions } = this.round!;
-    const left = questions.findIndex((other, i) => i > this.at && !this.answers.has(other.id));
-    const to = left < 0 ? questions.findIndex(other => !this.answers.has(other.id)) : left;
-    if (to < 0) this.finish();
-    else this.at = to;
+    const now = questions.findIndex(({ id }) => id === q.id);
+    const to = questions.find((other, i) => i > now && !this.answers.has(other.id)) ?? this.unanswered[0];
+    if (to) this.go(to.id);
+    else this.finish();
+  }
+
+  /** The summary: what can be chosen, from top to bottom. */
+  private get items() {
+    return [...this.valid.filter(a => a.kind !== "you").map(a => "a:" + a.id), ...this.round!.summary!.decided.map((_, i) => "d:" + i), "p", "o"];
+  }
+  /** The question behind a decision, if Pi asked one. */
+  private behind(decision: Decision) { return this.valid.find(a => a.kind === "you" && a.topic.toLowerCase() === decision.topic.toLowerCase()); }
+
+  private read(data: string) {
+    const key = decodePrintableKey(data) ?? data;
+    const { items } = this, { summary } = this.round!;
+    const move = (by: number) => {
+      const now = items.indexOf(this.picked ?? "");
+      this.picked = items[now < 0 ? (by > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, now + by))];
+    };
+    if (key === "j" || matchesKey(data, "down")) move(1);
+    else if (key === "k" || matchesKey(data, "up")) move(-1);
+    else if (key === "p") this.picked = "p";
+    else if (key === "o") { this.picked = "o"; this.write("missing"); }
+    else if (matchesKey(data, "enter")) {
+      const { picked } = this;
+      if (picked === "p") {
+        this.accepted = true;
+        this.finish("The user accepted the summary. Call plan_propose now.", "Accepted");
+      } else if (picked === "o") {
+        if (!this.missing) return this.write("missing");
+        const said = this.missing;
+        this.missing = "";
+        this.finish("The user did not accept the summary, and wrote: “" + said + "”. If this is a question, reply in the chat first. "
+          + "Correct what is wrong, or ask with plan_ask. Then call plan_summary again.", said);
+      } else if (picked?.startsWith("a:")) this.go(picked.slice(2));
+      else if (picked) {
+        const decision = summary!.decided[Number(picked.slice(2))], asked = this.behind(decision);
+        if (asked) return this.go(asked.id);
+        this.picked = "o";
+        this.write("missing", this.missing || decision.topic + ": ");
+      }
+    } else if (key.length === 1) this.picked = undefined;
   }
 
   /** The panel's own keys. Everything is taken while it has them, so that nothing falls into the draft. */
@@ -398,6 +542,7 @@ export class Interview {
         this.keepText();
         this.typing = undefined;
         if (what === "words" && !this.choice.words) this.choice.at = undefined;
+        if (what === "missing" && !this.missing) this.picked = undefined;
       } else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
         this.keepText();
         this.typing = undefined;
@@ -406,20 +551,27 @@ export class Interview {
       return true;
     }
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-      this.active = false;
-      this.folded = true;
+      if (this.looking) this.home();
+      else {
+        this.active = false;
+        this.folded = true;
+      }
     } else if (this.question) this.choose(data);
+    else if (this.round) this.read(data);
     this.redraw();
     return true;
   }
+
+  /** An answer is open, and something else waits behind it. */
+  private get looking() { return this.here !== undefined && this.answers.has(this.here) && !!(this.round?.summary || this.unanswered.length); }
 
   private choose(data: string) {
     const q = this.question!, c = this.choice;
     const count = q.options.length;
     const key = decodePrintableKey(data) ?? data;
-    const order = [...q.options.map((_, i) => i + 1), "o", "d", "e"] as const;
+    const order = [...q.options.map((_, i) => i + 1), "o", "d", ...(this.earlier(q) ? [] : ["e"] as const)] as const;
     const move = (by: number) => {
-      const now = c.at === undefined ? -1 : order.indexOf(c.at);
+      const now = c.at === undefined ? -1 : order.findIndex(item => item === c.at);
       c.at = order[now < 0 ? (by > 0 ? 0 : order.length - 1) : Math.max(0, Math.min(order.length - 1, now + by))];
     };
     const mark = (n: number) => { if (!c.marks.delete(n)) c.marks.add(n); };
@@ -432,10 +584,10 @@ export class Interview {
       c.at = Number(key);
       if (q.several) mark(c.at);
     } else if (key === "x" && q.several && typeof c.at === "number") mark(c.at);
-    else if (key === "o") { c.at = "o"; this.open("words"); }
-    else if (key === "d" || key === "e") c.at = key;
+    else if (key === "o") { c.at = "o"; this.write("words"); }
+    else if (key === "d" || key === "e" && !this.earlier(q)) c.at = key as "d" | "e";
     else if (key === "i") {
-      if (q.several ? c.marks.size : typeof c.at === "number") this.open("note");
+      if (q.several ? c.marks.size : typeof c.at === "number") this.write("note");
       else this.note = "Choose an option before you write a note.";
     } else if (key === "?") this.explain();
     else if (key.length === 1) c.at = undefined; // text for something else must not end in an answer
@@ -443,22 +595,33 @@ export class Interview {
 
   /** What Enter does now, in words. */
   private effect() {
-    const q = this.question!, c = this.choice;
     if (this.typing) return "keeps your text. Pi does not get it yet.";
-    if (c.at === "o") return c.words ? "answers with your text." : "opens the text field.";
-    if (c.at === "d") return "lets Pi decide.";
+    const q = this.question;
+    if (!q) {
+      const { picked } = this;
+      return !picked ? undefined : picked === "p" ? "lets Pi propose the steps." : picked.startsWith("a:") ? "opens this answer."
+        : picked === "o" ? this.missing ? "sends your text to Pi." : "opens the text field."
+        : this.behind(this.round!.summary!.decided[Number(picked.slice(2))]) ? "opens this question." : "opens the text field.";
+    }
+    const c = this.choice, { draft } = this;
     if (c.at === "e") return "ends the questions.";
-    const picks = q.several ? [...c.marks].sort() : typeof c.at === "number" ? [c.at] : [];
-    return picks.length ? "answers with " + named(picks) + (c.note ? " and your note" : "") + "." : undefined;
+    if (!draft) return c.at === "o" ? "opens the text field." : undefined;
+    if (this.earlier(q)) return this.same(draft) ? "keeps your answer." : "changes your answer.";
+    return draft.kind === "words" ? "answers with your text." : draft.kind === "you" ? "lets Pi decide."
+      : "answers with " + named(draft.options!) + (c.note ? " and your note" : "") + ".";
   }
 
   private get unanswered() { return this.round?.questions.filter(q => !this.answers.has(q.id)) ?? []; }
 
+  private mark(id: string) {
+    return id === this.question?.id ? MARKS.here : !this.answers.has(id) ? MARKS.open : MARKS[this.doubts.get(id) ?? "done"];
+  }
+
   /** One mark for each question of the interview, in the order in which Pi first asked it. */
   private stepper(room: number) {
     const { theme } = this.ctx.ui;
-    const marks = this.order.map(id => id === this.question?.id ? MARKS.here : this.answers.has(id) ? MARKS.done : MARKS.open);
-    return stepper(marks, this.next.length, room).replace(/[━┄]+|./gu, part => part === MARKS.here ? theme.bold(theme.fg("text", part))
+    const marks = this.order.map(id => this.mark(id));
+    return stepper(marks, this.next.length, room).replace(/[━┄]+|./gu, part => part === MARKS.here ? theme.bold(theme.fg("text", part)) : part === MARKS.check ? theme.bold(theme.fg("warning", part))
       : theme.fg(part === MARKS.done || /\d/.test(part) ? "success" : /[━┄]/.test(part) ? "dim" : "muted", part));
   }
 
@@ -466,15 +629,15 @@ export class Interview {
   keys() {
     if (this.typing) return ["Enter keep", "Ctrl-U delete all", "Esc back"];
     const q = this.question;
-    if (!q) return ["Esc prompt", "Space ? keys"];
+    if (!q) return this.round ? ["j k choose", ...(this.effect() ? [this.picked === "p" ? "Enter propose" : "Enter open"] : []), "Esc later", "Space ? keys"] : ["Esc prompt", "Space ? keys"];
     const c = this.choice;
     const picked = q.several ? c.marks.size > 0 : typeof c.at === "number";
     const choose = "1–" + q.options.length + (q.several ? " mark" : " choose");
     // The most important first. The panel itself names Enter and Esc, so they go first when there is no room.
-    return ["? explain", ...(this.round!.questions.length > 1 ? ["h l question"] : []), ...(picked ? ["i note"] : ["j k move"]),
-      ...(this.effect() ? ["Enter answer"] : []), choose, "Esc later", "Space ? keys"];
+    return ["? explain", ...(this.order.length > 1 ? ["h l question"] : []), ...(picked ? ["i note"] : ["j k move"]),
+      ...(this.effect() ? ["Enter answer"] : []), choose, this.looking ? "Esc back" : "Esc later", "Space ? keys"];
   }
-  get label() { return this.typing ? "INSERT" : "CHOOSE"; }
+  get label() { return this.typing ? "INSERT" : this.question ? "CHOOSE" : "PLANNING"; }
   get writes() { return !!this.typing; }
 
   /** One row, while it is put aside or the pane has no room for more. */
@@ -483,14 +646,15 @@ export class Interview {
     const fg = theme.fg.bind(theme);
     const q = this.question;
     const wide = width >= 44, inside = width - 2;
-    const key = !q || said ? "" : wide ? way : way.replace(/ open$/, "");
-    const text = said || (q ? wide ? q.topic : "" : this.explained ? "Pi explains" + (wide ? " " + this.explained.what : "") : wide ? "Pi reads your answer" : "Pi reads");
-    const title = q ? fg("warning", theme.bold("? Planning")) : fg("text", "Planning");
+    const waits = this.waiting;
+    const key = !waits || said ? "" : wide ? way : way.replace(/ open$/, "");
+    const text = said || (waits ? wide ? q?.topic ?? "Summary" : "" : this.explained ? "Pi explains" + (wide ? " " + this.explained.what : "") : wide ? "Pi reads your answer" : "Pi reads");
+    const title = waits ? fg("warning", theme.bold("? Planning")) : fg("text", "Planning");
     // A topic always gets the room of the longest one, so that the marks keep their form when you go to another question.
-    const beside = said ? visibleWidth(said) : q ? (wide ? 12 : 0) : visibleWidth(text);
+    const beside = said ? visibleWidth(said) : waits ? (wide ? 12 : 0) : visibleWidth(text);
     const steps = this.stepper(inside - visibleWidth(title) - 4 - beside - (key ? visibleWidth(key) + 2 : 0));
-    const left = title + "  " + (said ? "" : steps + "  ") + fg(q ? "text" : "muted", text);
-    return fill(lit ? "panel" : "base", " " + sides(left, q && !said ? binding(theme, key) : "", inside), width);
+    const left = title + "  " + (said ? "" : steps + "  ") + fg(waits ? "text" : "muted", text);
+    return fill(lit ? "panel" : "base", " " + sides(left, waits && !said ? binding(theme, key) : "", inside), width);
   }
 
   /** The rows above the prompt. rows: of the pane. room: how many it may take. draft: Enter belongs to the prompt. */
@@ -503,7 +667,8 @@ export class Interview {
   private bare(width: number) {
     const q = this.question;
     const lines = q ? [q.question, ...q.options.map((o, i) => (this.choice.at === i + 1 || this.choice.marks.has(i + 1) ? "> " : "  ") + (i + 1) + "  " + o.label),
-      "  o  Write your own answer   d  Let Pi decide   e  End the questions"] : ["Planning"];
+      "  o  Write your own answer   d  Let Pi decide   e  End the questions"] : this.round ? ["Summary", ...this.round.summary!.decided.map(d => "  " + d.topic + "  " + d.what),
+        (this.picked === "p" ? "> " : "  ") + "p  Let Pi propose the steps", "  o  Write what is missing or wrong"] : ["Planning"];
     return lines.map(line => truncateToWidth(line, width, "…", true));
   }
 
@@ -515,7 +680,8 @@ export class Interview {
     const fit = (most: number, levels: number) => {
       let lines: string[] = [];
       for (let level = 0; level <= levels; level++) {
-        lines = this.panel(width, level, lit, draft ? "Esc Space pq open" : way);
+        lines = this.round?.summary && !this.question ? this.review(width, level, lit, draft ? "Esc Space pq open" : way, most)
+          : this.panel(width, level, lit, draft ? "Esc Space pq open" : way);
         if (lines.length <= most) return lines;
       }
       return levels < 8 ? undefined : lines;
@@ -526,11 +692,9 @@ export class Interview {
     return lines.length > room && !this.active ? [this.strip(width, lit, way)] : lines;
   }
 
-  /** What gives way first: empty rows, consequences of what is not chosen, earlier answers, reasons, rows of the letters. */
-  private panel(width: number, level: number, lit: boolean, way: string) {
+  /** The surface that the panel and the summary are drawn on, with its first row. */
+  private sheet(width: number, level: number, lit: boolean, title: string, leave: string) {
     const { theme } = this.ctx.ui;
-    const fg = theme.fg.bind(theme);
-    const q = this.question;
     const on = this.active && lit;
     const paper = lit ? "panel" as const : "base" as const;
     const pad = width >= 50 ? 2 : 1;
@@ -546,12 +710,96 @@ export class Interview {
     const wrap = (text: string, indent = 0, chosen = false) => {
       for (const line of wrapTextWithAnsi(text, Math.max(8, inner - indent))) put(" ".repeat(indent) + line, chosen);
     };
-    const rule = ([left, line, right]: readonly string[]) => fill(paper, on ? edge(left + line.repeat(width - 2) + right) : "", width);
-
-    out.push(rule(EDGES.top));
-    const leave = this.active ? (this.typing ? "Esc back" : q ? "Esc later" : "Esc prompt") : q ? way : "";
+    const rule = ([left, line, right]: readonly string[]) => { out.push(fill(paper, on ? edge(left + line.repeat(width - 2) + right) : "", width)); };
+    rule(EDGES.top);
     const key = inner < 45 ? leave.replace(/ (later|back|open|prompt)$/, "") : leave;
-    put(sides(badge(theme, "Planning", on) + " " + this.stepper(inner - 13 - visibleWidth(key)), key && binding(theme, key), inner));
+    put(sides(badge(theme, title, on) + " " + this.stepper(inner - title.length - 5 - visibleWidth(key)), key && binding(theme, key), inner));
+    return { theme, fg: theme.fg.bind(theme), inner, out, put, gap, wrap, close: () => { rule(EDGES.bottom); return out; } };
+  }
+
+  /** The last row: what Enter does, which is never cut, and who gets it. */
+  private last(does: string, more: string, inner: number) {
+    const { theme } = this.ctx.ui;
+    const to = theme.fg("muted", "To ") + theme.bold(theme.fg("toolTitle", route(this.ctx).lead));
+    // The recipient gives way first, then the hint.
+    const text = [does + more, does].find(t => visibleWidth(t) <= inner) ?? truncateToWidth(does, inner, "…");
+    return visibleWidth(text) + visibleWidth(to) + 2 <= inner ? sides(text, to, inner) : text;
+  }
+
+  /**
+   * Before the steps: your answers, what Pi decided, and what waits. Empty rows give way first, then what waits
+   * becomes a count, then the headings, and in the end the list scrolls with the choice.
+   */
+  private review(width: number, level: number, lit: boolean, way: string, most: number) {
+    const { theme, fg, inner, out, put, gap, close } = this.sheet(width, level, lit, "Summary", !this.active ? way : this.typing ? "Esc back" : "Esc later");
+    const { decided, later, undecided } = this.round!.summary!;
+    const mine = this.valid.filter(a => a.kind !== "you");
+    const size = Math.max(0, ...[...mine, ...decided].map(({ topic }) => visibleWidth(topic))) + 2;
+    const rows: { text: string; chosen?: boolean }[] = [];
+    const heading = (text: string) => {
+      if (level >= 3) return;
+      if (rows.length && level < 1) rows.push({ text: "" });
+      rows.push({ text: fg("muted", text) });
+    };
+    const entry = (item: string, topic: string, said: string, right: string, why = "") => {
+      const chosen = this.picked === item;
+      const room = Math.max(8, inner - 2 - size - (right ? visibleWidth(right) + 1 : 0));
+      wrapTextWithAnsi(chosen ? theme.bold(fg("text", said)) : fg("text", said), room).forEach((line, i) => rows.push({
+        chosen, text: sides("  " + fg("muted", i ? " ".repeat(size) : topic + " ".repeat(size - visibleWidth(topic))) + line, i ? "" : fg("muted", right), inner),
+      }));
+      if (chosen && why) for (const line of wrapTextWithAnsi(fg("muted", why), Math.max(8, inner - 2 - size))) rows.push({ chosen, text: " ".repeat(2 + size) + line });
+    };
+    if (mine.length) heading("Your answers");
+    for (const a of mine) entry("a:" + a.id, a.topic, a.short, "", a.note && "Note: " + a.note);
+    if (decided.length) heading("Pi decided");
+    decided.forEach((d, i) => entry("d:" + i, d.topic, d.what, level >= 3 || inner < 45 ? "Pi" : this.behind(d) ? "by request" : "no question", d.why));
+    if (level < 2) for (const [name, texts] of [["Later", later], ["Undecided", undecided]] as const) {
+      if (texts.length) heading(name);
+      for (const text of texts) for (const line of wrapTextWithAnsi(fg("text", text), Math.max(8, inner - 2))) rows.push({ text: "  " + line });
+    } else {
+      const counts = [later.length && later.length + " later", undecided.length && undecided.length + " undecided"].filter(Boolean).join(" · ");
+      if (counts) rows.push({ text: "  " + fg("muted", counts) });
+    }
+
+    const foot = out.length;
+    gap();
+    const options: [string, string, string, string][] = [
+      ["p", "Let Pi propose the steps", "propose", "You read the steps in Neovim. Pi does not start a step."], ["o", "Write what is missing or wrong", "write", ""],
+    ];
+    if (level < 4) for (const [key, text, , means] of options) {
+      const chosen = this.picked === key;
+      put(fg("text", key + "  ") + (chosen ? theme.bold(fg("text", text)) : fg("text", text)), chosen);
+      if (chosen && means && level < 3) for (const line of wrapTextWithAnsi(fg("muted", means), Math.max(8, inner - 3))) put("   " + line, true);
+    } else put(options.map(([key, , short]) => this.picked === key ? fill("selection", theme.bold(fg("text", key + " " + short)), key.length + short.length + 1)
+      : binding(theme, key + " " + short)).join("   "));
+    if (this.typing === "missing" || this.missing) this.writing("missing", put, inner, 3, "");
+    gap();
+    const effect = this.effect();
+    put(this.last(effect ? fg("text", "Enter ") + fg("muted", effect) : fg("muted", "Choose an option."), "", inner));
+    const end = out.splice(foot);
+
+    const room = Math.max(3, most - foot - end.length - 1);
+    if (level >= 5 && rows.length > room) {
+      const at = Math.max(0, rows.findLastIndex(r => r.chosen));
+      // A reason that is longer than the room is cut at its end, never at the topic.
+      const top = Math.max(0, rows.findIndex(r => r.chosen));
+      const from = Math.max(0, Math.min(at - room + 2, rows.length - room + 1, top));
+      const cut = rows.length - room + 1;
+      rows.splice(from + room - 1);
+      rows.splice(0, from);
+      rows.push({ text: "  " + fg("muted", "… " + cut + " more rows. Use j k.") });
+    }
+    gap();
+    for (const { text, chosen } of rows) put(text, chosen);
+    out.push(...end);
+    return close();
+  }
+
+  /** What gives way first: empty rows, consequences of what is not chosen, earlier answers, reasons, rows of the letters. */
+  private panel(width: number, level: number, lit: boolean, way: string) {
+    const q = this.question;
+    const leave = this.active ? (this.typing || q && this.looking ? "Esc back" : q ? "Esc later" : "Esc prompt") : q ? way : "";
+    const { theme, fg, inner, put, gap, wrap, close } = this.sheet(width, level, lit, "Planning", leave);
     if (this.next.length && level < 5 && !this.explained) put(fg("muted", truncateToWidth("Maybe: " + this.next.join(", "), inner, "…")));
 
     // Each question is in one place: with its answer here, or in the row of topics below.
@@ -562,9 +810,13 @@ export class Interview {
     if (done.length && !this.explained && (level < 4 || !q)) {
       gap();
       const size = Math.max(...done.map(a => visibleWidth(a.topic))) + 2;
-      for (const a of done.slice(-6)) {
-        put((here(a.id) ? fg("text", MARKS.here + " ") : fg("success", MARKS.done + " ")) + fg(here(a.id) ? "text" : "muted", a.topic + " ".repeat(size - visibleWidth(a.topic)))
-          + fg("text", truncateToWidth(a.short, Math.max(4, inner - size - 2), "…")));
+      const at = done.findIndex(a => here(a.id)), last = Math.max(0, done.length - 6);
+      for (const a of done.slice(at < 0 ? last : Math.min(at, last)).slice(0, 6)) {
+        const mark = this.mark(a.id), doubt = this.doubts.get(a.id);
+        const state = doubt === "check" ? fg("warning", "to check") : doubt ? fg("muted", "not needed") : this.changed === a.id ? fg("muted", "new") : "";
+        const room = Math.max(4, inner - size - 2 - (state ? visibleWidth(state) + 1 : 0));
+        put(sides(fg(here(a.id) ? "text" : doubt === "check" ? "warning" : doubt ? "muted" : "success", mark + " ")
+          + fg(here(a.id) ? "text" : "muted", a.topic + " ".repeat(size - visibleWidth(a.topic))) + fg("text", truncateToWidth(a.short, room, "…")), state, inner));
       }
     } else if (topics) gap();
     if (topics) {
@@ -573,9 +825,11 @@ export class Interview {
     }
     if (!q) {
       gap();
-      wrap(fg("muted", this.explained ? "Pi explains " + this.explained.what + " in the chat. Then Pi asks " + (this.explained.what === "the question" ? "it" : "the question") + " again." : "Pi reads your answer. Then Pi asks more questions or proposes the steps."));
-      out.push(rule(EDGES.bottom));
-      return out;
+      wrap(fg("muted", this.explained ? "Pi explains " + this.explained.what + " in the chat. Then Pi asks " + (this.explained.what === "the question" ? "it" : "the question") + " again."
+        : this.accepted ? "Pi writes the steps. You read them in Neovim with Space pn."
+        : [...this.doubts.values()].includes("check") ? "Pi checks each answer with “?”. Then Pi keeps the answer, asks the question again, or marks the answer “not needed”."
+        : "Pi reads your answer. Then Pi asks more questions or shows the summary."));
+      return close();
     }
 
     const c = this.choice;
@@ -599,17 +853,22 @@ export class Interview {
       if (chosen && (this.typing === "note" || c.note)) this.writing("note", put, inner, indent, "Note: ");
     });
     if (q.several && (this.typing === "note" || c.note) && typeof c.at !== "number") this.writing("note", put, inner, 3, "Note: ");
-    if (q.suggest && (level < 6 || c.at === undefined)) {
+    const builds = this.earlier(q) ? this.dependents(q.id).map(id => "“" + this.asked.get(id)!.topic + "”") : [];
+    if (builds.length) {
+      gap();
+      wrap(fg("text", "If you change this answer, Pi checks " + builds.join(", ") + "."));
+    } else if (q.suggest && (level < 6 || c.at === undefined)) {
       gap();
       const picks = q.suggest.options;
       wrap(theme.bold(fg("toolTitle", picks.length ? "Pi suggests " + named(picks) + ". " : "Pi has no suggestion. ")) + fg("muted", q.suggest.because));
     }
     gap();
-    const first = (q.suggest?.options.length ? "Pi uses " + named(q.suggest.options) + "." : "Pi chooses an option.") + " Pi tells you its decisions before the steps.";
+    const first = (q.suggest?.options.length ? "Pi uses " + named(q.suggest.options) + "." : "Pi chooses an option.") + " The summary shows it under “Pi decided”.";
     const letters: ["o" | "d" | "e", string, string, string][] = [
       ["o", "Write your own answer or a question", "write", ""], ["d", "Let Pi decide", "let Pi decide", first],
-      ["e", "End the questions", "end", "Pi decides all other questions. Pi tells you its decisions before the steps."],
+      ["e", "End the questions", "end", "Pi decides all other questions. The summary shows each decision."],
     ];
+    if (this.earlier(q)) letters.pop();
     if (level < 7) for (const [key, text, , means] of letters) {
       const chosen = c.at === key;
       put(fg("text", key + "  ") + (chosen ? theme.bold(fg("text", text)) : fg("text", text)), chosen);
@@ -628,21 +887,17 @@ export class Interview {
       : fg("muted", q.several ? "Mark an option." : "Choose an option.");
     const about = typeof c.at !== "number" ? "the question" : q.several ? "option " + c.at : "it";
     const more = this.note || this.typing || inner < 45 ? "" : " " + fg("text", "?") + fg("muted", " explains " + about + ".");
-    const to = fg("muted", "To ") + theme.bold(fg("toolTitle", route(this.ctx).lead));
-    // The recipient gives way first, then the hint. What Enter does is never cut.
-    const last = [does + more, does].find(text => visibleWidth(text) <= inner) ?? truncateToWidth(does, inner, "…");
-    put(visibleWidth(last) + visibleWidth(to) + 2 <= inner ? sides(last, to, inner) : last);
-    out.push(rule(EDGES.bottom));
-    return out;
+    put(this.last(does, more, inner));
+    return close();
   }
 
-  private writing(what: "words" | "note", put: (text: string, chosen?: boolean) => void, inner: number, indent: number, before: string) {
+  private writing(what: "words" | "note" | "missing", put: (text: string, chosen?: boolean) => void, inner: number, indent: number, before: string) {
     const { theme } = this.ctx.ui;
     const typing = this.typing === what;
     const width = Math.max(8, inner - indent);
     if (!typing) this.field.focused = false;
     const field = typing ? this.field : Object.assign(new Field(), {});
-    if (!typing) field.setValue(before + this.choice[what]);
+    if (!typing) field.setValue(before + (what === "missing" ? this.missing : this.choice[what]));
     for (const line of field.rows(width - 1, typing, cell => "\x1b[7m" + cell + "\x1b[27m")) {
       put(" ".repeat(indent) + fill("base", theme.fg("text", line), width), true);
     }
@@ -651,6 +906,10 @@ export class Interview {
 
 const named = (picks: number[]) => (picks.length > 1 ? "options " : "option ") + list(picks);
 const list = (picks: number[]) => picks.length < 2 ? String(picks[0]) : picks.slice(0, -1).join(", ") + " and " + picks.at(-1);
+
+const VERDICTS = Type.Optional(Type.Array(Type.Object({
+  id: Type.String(), verdict: StringEnum(["keep", "not_needed"] as const),
+}), { description: "Only after the user changed an answer: what becomes of each answer that you must check. Ask the question again instead if the answer no longer fits" }));
 
 export function interview(pi: ExtensionAPI, current: () => Interview | undefined) {
   pi.on("session_start", (_event, ctx) => {
@@ -677,11 +936,13 @@ export function interview(pi: ExtensionAPI, current: () => Interview | undefined
             means: Type.String({ description: "Say what the user gets. Then say what it costs or does not include. At most 90 characters" }),
             short: Type.Optional(Type.String({ description: "At most 18 characters, for a list of several answers" })),
           }), { description: "2 to 4 different results. Put the smallest first, not your suggestion" }),
+          depends_on: Type.Optional(Type.Array(Type.String(), { description: "The ids of earlier answers that this question builds on. If the user changes one, the panel asks you to check this answer" })),
           suggest: Type.Optional(Type.Object({
             options: Type.Array(Type.Integer(), { description: "Numbers of your options, from 1. Empty if it is a matter of taste" }),
             because: Type.String({ description: "Give a reason from this code or this request. At most 90 characters" }),
           })),
         }), { description: "Ask only questions that do not depend on each other. Ask the other questions after the answer" }),
+        checked: VERDICTS,
         next: Type.Optional(Type.Array(Type.String(), { description: "Topics of questions that you expect after this round, at most 3, 12 characters each. Leave it empty if you expect none" })),
       }),
       executionMode: "sequential",
@@ -689,11 +950,59 @@ export function interview(pi: ExtensionAPI, current: () => Interview | undefined
       async execute(_id, args, signal, _update, ctx) {
         const asked = current();
         if (!asked) throw new Error("The question panel is not available. Ask in the chat, one question at a time.");
-        const questions = checked(args.questions as Question[], ctx);
-        const { text, answers } = await asked.ask(questions, (args.next ?? []).map(t => clean(t).slice(0, 12)).filter(Boolean).slice(0, 3), signal);
-        return { content: [{ type: "text", text }], details: { answers } };
+        const verdicts = (args.checked ?? []) as Verdict[];
+        const questions = checked(args.questions as Question[], verdicts, asked, ctx);
+        const { text, brief } = await asked.ask(questions, verdicts, (args.next ?? []).map(t => clean(t).slice(0, 12)).filter(Boolean).slice(0, 3), signal);
+        return { content: [{ type: "text", text }], details: { brief } };
+      },
+    });
+    pi.registerTool({
+      name: "plan_summary",
+      label: "Planning summary",
+      description: "Show the user a summary after the questions and before plan_propose. The panel adds the user's own answers, so do not repeat them. "
+        + "The user accepts the summary, changes an answer, or writes what is wrong. Write short sentences with one idea each.",
+      parameters: Type.Object({
+        decided: Type.Array(Type.Object({
+          topic: Type.String({ description: "If the user let you decide a question, its topic, unchanged. At most 12 characters" }),
+          what: Type.String({ description: "Your decision. At most 40 characters" }),
+          why: Type.String({ description: "The reason, from this code or this request. At most 90 characters" }),
+        }), { description: "Each decision that you made and that changes the steps, at most 8. Include decisions without a question" }),
+        later: Type.Optional(Type.Array(Type.String(), { description: "Results that the user wants after this plan, at most 6, 80 characters each" })),
+        undecided: Type.Optional(Type.Array(Type.String(), { description: "Questions that can wait, at most 5, 80 characters each. Write each one as a question" })),
+        checked: VERDICTS,
+      }),
+      executionMode: "sequential",
+      renderCall: args => new Text("plan_summary " + (Array.isArray(args.decided) ? args.decided.length : 0) + " by Pi", 0, 0),
+      async execute(_id, args, signal) {
+        const asked = current();
+        if (!asked) throw new Error("The summary panel is not available. Write the summary in the chat, and ask the user to accept it.");
+        const verdicts = (args.checked ?? []) as Verdict[];
+        const wrong = asked.unsettled(verdicts), say = reader(wrong);
+        const decided = args.decided.map((d, i) => {
+          const at = "decision " + (i + 1) + " ";
+          return { topic: say(at + "topic", d.topic, 12, 3), what: say(at + "what", d.what, 40, 20), why: say(at + "why", d.why, 90, 25) };
+        });
+        const gone = verdicts.filter(v => v.verdict === "not_needed").map(v => v.id);
+        for (const topic of asked.left(gone)) if (!decided.some(d => d.topic.toLowerCase() === topic.toLowerCase()))
+          wrong.push("decided does not have “" + topic + "”; the user let you decide it");
+        const texts = (name: string, all: string[] | undefined, most: number) => {
+          if ((all?.length ?? 0) > most) wrong.push(name + " has more than " + most + " lines");
+          return (all ?? []).map((text, i) => say(name + " " + (i + 1), text, 80, 25));
+        };
+        if (decided.length > 8) wrong.push("decided has more than 8 decisions; keep those that change the steps");
+        const later = texts("later", args.later, 6), undecided = texts("undecided", args.undecided, 5);
+        undecided.forEach((text, i) => { if (text && !text.endsWith("?")) wrong.push("undecided " + (i + 1) + " must be a question"); });
+        if (wrong.length) throw new Error("Not shown. Correct this and call plan_summary again:\n- " + wrong.join("\n- "));
+        const { text, brief } = await asked.summarize({ decided, later, undecided }, verdicts, signal);
+        return { content: [{ type: "text", text }], details: { brief } };
       },
     });
   });
   pi.on("agent_settled", () => current()?.settle());
+  // Work on a step has begun, so an interview that was left open must not hold up a later proposal.
+  pi.on("message_start", ({ message }) => {
+    if (message.role !== "user") return;
+    const text = typeof message.content === "string" ? message.content : message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+    if (/^Plan step: [^\n]+\n[^\n]*\bhandoff [0-9a-f]{8}\b/m.test(text)) current()?.reset();
+  });
 }

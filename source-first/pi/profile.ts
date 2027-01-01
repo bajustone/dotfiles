@@ -584,7 +584,7 @@ export default function sourceFirst(pi: ExtensionAPI) {
   });
   watch(pi);
   progress(pi, () => panel?.total);
-  proposal(pi, () => questions?.reset());
+  proposal(pi, () => questions?.open, () => questions?.reset());
   interview(pi, () => questions);
   // Only Source First's own Pi learns how to read these logs.
   pi.on("resources_discover", () => ({ skillPaths: [join(__dirname, "skills")] }));

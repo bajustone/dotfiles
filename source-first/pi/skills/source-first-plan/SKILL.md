@@ -57,7 +57,20 @@ Then write two or three sentences in the chat about what you found, also what yo
 - If the user asks a question, reply in the chat. Then ask your question again with the same `id`.
 - The user can ask for an explanation of a question or of an option. Write it in the chat, from facts in the source. Then ask the same questions again, with the same ids, texts and options. Change an option only if the explanation shows that it is wrong, and say so.
 - After about six answers, stop. Continue only if you must guess a step without an answer.
-- Before you propose the steps, tell the user each decision that you made without an answer.
+- If a question builds on an earlier answer, put the id of that answer in `depends_on`.
+
+**If the user changes an earlier answer**
+
+- The result names the answers that you must check. Read the source again where the change matters.
+- For each of these answers, use `checked`: `keep` if it still fits, `not_needed` if the plan does not use it now. If it must be different, ask the question again with the same `id`.
+- Ask only the open questions that you still need.
+
+**Show the summary**
+
+- After the last question, call `plan_summary`. `plan_propose` does not work before the user accepts it.
+- Put each decision that you made in `decided`, with its reason. Include the questions that the user let you decide, with the same topic, and decisions that nobody asked about.
+- Put the results that come after this plan in `later`, and the questions that can wait in `undecided`.
+- If the user writes what is wrong, correct it or ask. Then call `plan_summary` again.
 
 ## 2. Split
 
@@ -94,7 +107,7 @@ Propose at most ten steps, and fewer if you can. Give each later phase one line 
 
 ## 4. Propose
 
-Call `plan_propose`. Then say in one or two sentences what comes first and what you left out. The user reads it in Neovim with `Space pn`, and accepts or declines it. If they decline, ask what to change.
+Call `plan_propose` after the user accepts the summary. Use `later` and `undecided` from the summary. Then say in one or two sentences what comes first and what you left out. The user reads it in Neovim with `Space pn`, and accepts or declines it. If they decline, ask what to change.
 
 Do not start on a step. The user hands steps over one at a time.
 

@@ -323,8 +323,9 @@ The bridge uses an owner-only Unix socket directory and checks the tmux roles, l
 Type `/steps` and what you want in Pi, such as `/steps Vim motions in the terminal`. Without words it uses the conversation so far; you can also just ask Pi to turn it into a plan.
 
 1. **Pi reads the code, then asks.** [You choose from its options](#answer-the-questions).
-2. **It proposes small steps**: one result, one check and one change to review each. Only the next phase is split, into ten steps at most. Later phases and open questions get a line each under `## Later`.
-3. **`Space pn` shows the proposal** as it would be in your plan. `a` adds it, `x` declines it, `Esc` leaves it for later. Until `a`, nothing in your plan changes, and `u` takes it back. No step starts.
+2. **It shows a [summary](#change-an-answer-and-read-the-summary)**: your answers, what Pi decided, and what waits. You accept it before Pi writes the steps.
+3. **It proposes small steps**: one result, one check and one change to review each. Only the next phase is split, into ten steps at most. Later phases and open questions get a line each under `## Later`.
+4. **`Space pn` shows the proposal** as it would be in your plan. `a` adds it, `x` declines it, `Esc` leaves it for later. Until `a`, nothing in your plan changes, and `u` takes it back. No step starts.
 
 #### Answer the questions
 
@@ -338,14 +339,28 @@ One question at a time stands above Pi's prompt. Each option says what you get a
 | `o` | Write your own answer, or ask something back. `Enter` keeps the text, the next `Enter` answers. |
 | `d` / `e` | Let Pi decide this question / end the questions |
 | `i` | Write a note on what you chose |
-| `h` / `l` | The question before / after, in this round. You can change an answer until the last one. |
+| `h` / `l` | The question before / after, also of earlier rounds. `Esc` goes back to the open question. |
 | `Esc` | Put the question aside. One row stays. Your draft and your choices stay too. |
 
 - **The first row shows how far you are:** `✓━━✓━━◆━━○┄┄◌` is two questions with an answer, this one, one that is left, and one that Pi expects to ask. Nobody knows that last number for certain, so it is dashed. With several questions, a row names each one that is left. In a long interview, `✓9` is nine answers.
 - Pi waits without a time limit, and its tab says `needs you`. If you send a message instead, Pi replies first and then asks again.
 - **Pi investigates first, and each question comes from facts in your source.** The panel shows them with their file and line. A fact is rejected if Pi did not read that line in this conversation, or if the line changed since. This proves that Pi saw the line, not that it understood it.
 - Pi writes questions and plans in simple technical English: short sentences, one idea in each. A question that is too long, praises an option or asks two things is sent back to Pi.
-- An answer from an earlier round cannot be changed in the panel yet. Tell Pi in a message. A reload or `F8` ends the open questions; the answers that you gave stay in the conversation.
+- A reload or `F8` ends the open questions; the answers that you gave stay in the conversation.
+
+#### Change an answer, and read the summary
+
+**To change an answer**, open it with `h` while a question or the summary waits, choose, and press `Enter`. Your old answer is marked. Nothing is lost: answers that build on it get `?` and `to check`. Pi keeps each one, asks it again, or marks it `⊖ not needed`, and it cannot continue before it has done so. Questions that were still open go away, and Pi asks only those that it still needs. Which answers build on another is what Pi says; it also gets the list of all later answers.
+
+**The summary** comes after the last question, or when you end the questions with `e`.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, then `Enter` | Open an answer or a decision to change it. A chosen decision shows Pi's reason. |
+| `p`, then `Enter` | Accept it. Pi proposes the steps, and starts none. |
+| `o` | Write what is missing or wrong. Pi corrects it and shows the summary again. |
+
+Your answers in the summary are the ones that you gave, not Pi's account of them. A question that you let Pi decide must be there with its decision. Until you accept, `plan_propose` is refused.
 
 #### Good to know
 

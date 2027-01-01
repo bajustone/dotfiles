@@ -235,6 +235,9 @@ class Row implements Component {
       const answer = this.text().trim();
       if (answer && !answer.includes("\n") && visibleWidth(answer) <= 40) facts.push(fg("text", answer));
     }
+    // What you answered in a planning question stays readable in the chat.
+    const brief = this.done && this.name.startsWith("plan_") ? string((this.result?.details as Data | undefined)?.brief) : "";
+    if (brief) facts.push(fg("text", truncateToWidth(flat(brief), 36, "…")));
     const { truncation } = (this.result?.details ?? {}) as { truncation?: { truncated?: boolean } };
     if (this.done && truncation?.truncated) facts.push(fg("warning", "cut short"));
     const started = running.get(this.context.toolCallId);

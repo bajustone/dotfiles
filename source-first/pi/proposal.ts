@@ -51,7 +51,8 @@ function checked(p: Proposal): Proposal {
   return { title, objective, steps, later: list(p.later), undecided: list(p.undecided), replaces: p.replaces?.replace(/\.+$/, "") };
 }
 
-export function proposal(pi: ExtensionAPI, fresh: () => void) {
+/** open: why an interview does not allow steps yet. fresh: forget it. */
+export function proposal(pi: ExtensionAPI, open: () => string | undefined, fresh: () => void) {
   pi.on("session_start", (_event, ctx) => {
     const dir = planFolder(ctx);
     if (!dir) return;
@@ -78,6 +79,8 @@ export function proposal(pi: ExtensionAPI, fresh: () => void) {
       executionMode: "sequential",
       renderCall: args => new Text("plan_propose " + (args.title ?? "") + (Array.isArray(args.steps) ? " · " + args.steps.length + " steps" : ""), 0, 0),
       async execute(_id, args) {
+        const early = open();
+        if (early) throw new Error(early);
         const said = checked(args);
         try {
           mkdirSync(dir, { recursive: true, mode: 0o700 });
